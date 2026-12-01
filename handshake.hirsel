@@ -8,7 +8,7 @@ pub type ClientConfig {
 }
 
 pub type ServerConfig {
-    protocols: List[Bytes],
+    protocol: Bytes,
     suites: List[schedule.Suite13],
     identity: Identity,
     client_pins: Option[List[Pin]],
@@ -61,7 +61,8 @@ fn key_share(r: Random, group: secret.Group, mut public: Bytes) -> Result[secret
 pub fn start_client(random: Random, take config: ClientConfig) -> Result[(Handshake, Flight),
     Error] {
     let client_random = draw_random(random)
-    let parameters = write_parameters(config.parameters, Client)?
+    let mut parameters: Bytes = list.new()
+    write_parameters(mut parameters, config.parameters, Client)?
     let group = config.group
     let mut public: Bytes = list.with_capacity(65)
     let share = key_share(random, group, mut public)?
@@ -117,16 +118,23 @@ fn send(mut log: Transcript, mut out: Bytes, wire: Bytes) {
     list.append(mut out, wire)
 }
 
-/// Start a server from a complete Initial ClientHello. The server uses an offered share.
-pub fn accept_client(random: Random, config: ServerConfig, ids: PeerConnectionIds, wire: Bytes) ->
-    Result[(Handshake, Flight), Error] {
+/// Parse a complete Initial ClientHello, so the caller can select by its ALPN list
+/// before it builds the ServerConfig.
+pub fn read_offer(wire: Bytes) -> Result[ClientOffer, Error] {
     let message = only_message(wire)?
     if message.kind != CLIENT_HELLO {
         return Error(UnexpectedMessage)
     }
-    let offer = read_client_hello(message.body)?
+    read_client_hello(message.body)
+}
+
+/// Start a server from a complete Initial ClientHello and its parsed `offer`.
+/// `config.protocol` is the protocol the caller selected from `offer.alpn`. The server
+/// uses an offered share.
+pub fn accept_client(random: Random, config: ServerConfig, ids: PeerConnectionIds, wire: Bytes,
+    offer: ClientOffer) -> Result[(Handshake, Flight), Error] {
     let peer_parameters = read_parameters(offer.parameters, Client, ids)?
-    let alpn = choose_alpn(config.protocols, offer.alpn)?
+    let alpn: Bytes = clone(config.protocol)
     let suite = choose_suite(config.suites, offer.suites)?
     let (group, peer) = choose_share(offer)?
     let (chain, alg) = match config.identity {
@@ -146,8 +154,9 @@ pub fn accept_client(random: Random, config: ServerConfig, ids: PeerConnectionId
     record(mut log, initial)
     let mut keys = derive_keys(suite, Server, take share, peer, log)?
     let mut encrypted: Bytes = list.new()
-    send(mut log, mut encrypted, encrypted_extensions(alpn, write_parameters(config.parameters,
-        Server)?)?)
+    let mut parameters: Bytes = list.new()
+    write_parameters(mut parameters, config.parameters, Server)?
+    send(mut log, mut encrypted, encrypted_extensions(alpn, parameters)?)
     let (stage, pins) = match config.client_pins {
         Some(pins) => {
             send(mut log, mut encrypted, certificate_request()?)
@@ -195,7 +204,8 @@ fn receive_hello(mut h: Handshake, message: Message, wire: Bytes, mut flight: Fl
             None => return Error(LocalFailure),
         }
         retry_transcript(mut h.log, h.suite, wire)?
-        let parameters = write_parameters(c.parameters, Client)?
+        let mut parameters: Bytes = list.new()
+        write_parameters(mut parameters, c.parameters, Client)?
         let initial = client_hello(h.client_random, h.group, h.public, c.name, c.protocols,
             parameters, hello.cookie)?
         record(mut h.log, initial)

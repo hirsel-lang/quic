@@ -12,8 +12,8 @@ fn stream_transport(window: u64, stream_window: u64, send_bytes: u64) -> quic.Tr
 }
 
 fn stream_server(take t: quic.TransportConfig) -> quic.Endpoint {
-    result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), Some((p256_identity(false),
-        take t))))
+    result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(p256_identity(false),
+        take t)))
 }
 
 fn pattern(n: u64, seed: u64) -> Bytes {
@@ -30,7 +30,7 @@ fn pump(mut sender: quic.Endpoint, mut receiver: quic.Endpoint, from: Addr, now:
     mut wire: Bytes, mut packets: List[quic.Output], mut events: List[quic.Event]) -> u64 {
     list.clear(mut wire)
     list.clear(mut packets)
-    let _ = quic.poll(mut sender, now, mut wire, mut packets)
+    let _ = quic.poll(mut sender, mut wire, mut packets, now)
     let mut count = 0u64
     for output in packets {
         if let Transmit(..) = output {
@@ -40,7 +40,7 @@ fn pump(mut sender: quic.Endpoint, mut receiver: quic.Endpoint, from: Addr, now:
     quic.committed(mut sender, now, count)
     for output in packets {
         if let Transmit(at: at, len: len, ..) = output {
-            quic.receive_datagram(mut receiver, now, from, 0, mut wire, at, len, mut events)
+            quic.receive_datagram(mut receiver, mut events, now, from, 0, mut wire, at, len)
         }
     }
     count
@@ -80,26 +80,26 @@ fn application_ack_settings(tasks: Tasks) -> Result[(), ()] waits {
     let mut zero = endpoint_config()
     zero.ack.ack_every = 0
     if let Error(AckSetting(AckEvery)) = quic.endpoint(provide.random(22), take zero,
-        None) {} else {
+        list.new()) {} else {
         fail("ack_every zero must refuse")
     }
     let mut too_many = endpoint_config()
     too_many.ack.ack_every = 3
     if let Error(AckSetting(AckEvery)) = quic.endpoint(provide.random(22), take too_many,
-        None) {} else {
+        list.new()) {} else {
         fail("ack_every above two must refuse")
     }
     let mut bad_delay = endpoint_config()
     bad_delay.ack.max_ack_delay = 16384
     if let Error(AckSetting(AckDelay)) = quic.endpoint(provide.random(22), take bad_delay,
-        None) {} else {
+        list.new()) {} else {
         fail("an advertised max_ack_delay of 2^14 ms must refuse")
     }
     for ranges in[0u8, 65u8] {
         let mut bad_ranges = endpoint_config()
         bad_ranges.ack.ack_ranges = ranges
         if let Error(AckSetting(AckRanges)) = quic.endpoint(provide.random(22), take bad_ranges,
-            None) {} else {
+            list.new()) {} else {
             fail("ACK ranges must fit the funded history")
         }
     }
@@ -109,14 +109,14 @@ fn application_ack_settings(tasks: Tasks) -> Result[(), ()] waits {
         fail("the ACK history cannot be funded under 512 bytes")
     }
     let limits = std.data.Limits(input_bytes: 1024, depth: 16, nodes: 128, collection: 16,
-        decoded_bytes: 1024, comparison_bytes: 1024, diagnostics: 1)
+        decoded_bytes: 1024, comparison_bytes: 1024, diagnostics: 1, validation_steps: 0, validation_bytes: 0)
     let settings = result.unwrap(quic.read_ack_settings(
         b"quic.AckSettings(ack_every: Some(2), max_ack_delay: Some(7), ack_ranges: Some(16))",
         limits))
     let mut cfg = endpoint_config()
     cfg.ack = result.unwrap(quic.bind_ack(settings))
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), take cfg, Some((p256_identity(
-        false), stream_transport(65536, 4096, 65536)))))
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), take cfg, serving(
+        p256_identity(false), stream_transport(65536, 4096, 65536))))
     let mut client = qs3_client()
     let (id, _) = handshake_pair(mut client, mut server, stream_transport(65536, 4096, 65536))
     let peer = option.unwrap(quic.peer_params(client, id))
@@ -132,7 +132,7 @@ fn application_ack_settings(tasks: Tasks) -> Result[(), ()] waits {
     deliver(mut server, t, CLIENT_ADDR, first_ping[0], mut from_client)
     let mut wire: Bytes = list.with_capacity(1200)
     let mut tx: List[quic.Output] = list.with_capacity(4)
-    if quic.poll(mut server, t, mut wire, mut tx) != Some(t + 7000000) || wire != b"" {
+    if quic.poll(mut server, mut wire, mut tx, t) != Some(t + 7000000) || wire != b"" {
         fail("one application PING wakes for an ACK seven milliseconds later")
     }
     quic.committed(mut server, t, 0)
@@ -218,8 +218,8 @@ fn check_reliable_delivery() {
         fail("RESET_STREAM_AT did not report its code and final size")
     }
     let mut into: Bytes = list.with_capacity(256)
-    let (n, fin) = result.unwrap(quic.read(mut server, s, id, mut into))
-    if n != 40 || fin || into != list.slice(sent, 0, 40) {
+    let fin = result.unwrap(quic.read(mut server, s, id, mut into))
+    if list.len(into) != 40 || fin || into != list.slice(sent, 0, 40) {
         fail("bytes below the reliable size were not delivered exactly")
     }
     match quic.read(mut server, s, id, mut into) {
@@ -284,8 +284,8 @@ fn check_gap_cap() {
         fail("the retransmitted range was not taken")
     }
     let mut into: Bytes = list.with_capacity(8)
-    let (n, _) = result.unwrap(quic.read(mut server, s, stream, mut into))
-    if n != 3 || into != b"\x00\x01\x02" {
+    let _ = result.unwrap(quic.read(mut server, s, stream, mut into))
+    if list.len(into) != 3 || into != b"\x00\x01\x02" {
         fail("contiguous bytes after the gap closed")
     }
 }
@@ -331,12 +331,12 @@ fn record_flood(window: u64) -> List[Step] {
     let mut now = 0u64
     for _ in 0u64 .. 4000 {
         now += MS
-        quic.timeout(mut client, now, mut at_client)
-        quic.timeout(mut server, now, mut events)
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut events, now)
         list.push(mut steps, Tick(now))
         list.clear(mut wire)
         list.clear(mut packets)
-        let _ = quic.poll(mut client, now, mut wire, mut packets)
+        let _ = quic.poll(mut client, mut wire, mut packets, now)
         let mut sent = 0u64
         for output in packets {
             if let Transmit(..) = output {
@@ -347,8 +347,8 @@ fn record_flood(window: u64) -> List[Step] {
         for output in packets {
             if let Transmit(at: at, len: len, ..) = output {
                 list.push(mut steps, In(now, clone(list.slice(wire, at, at + len))))
-                quic.receive_datagram(mut server, now, CLIENT_ADDR, 0, mut wire, at, len,
-                    mut events)
+                quic.receive_datagram(mut server, mut events, now, CLIENT_ADDR, 0, mut wire, at,
+                    len)
             }
         }
         list.push(mut steps, Out(now))
@@ -394,17 +394,17 @@ fn replay_flood(steps: List[Step], window: u64, mut scratch: Bytes, mut wire: By
     let mut taken = 0u64
     for step in steps {
         match step {
-            Tick(now) => quic.timeout(mut server, now, mut events),
+            Tick(now) => quic.timeout(mut server, mut events, now),
             In(now, d) => {
                 list.clear(mut scratch)
                 list.append(mut scratch, d)
-                quic.receive_datagram(mut server, now, CLIENT_ADDR, 0, mut scratch, 0, list.len(d),
-                    mut events)
+                quic.receive_datagram(mut server, mut events, now, CLIENT_ADDR, 0, mut scratch, 0,
+                    list.len(d))
             },
             Out(now) => {
                 list.clear(mut wire)
                 list.clear(mut packets)
-                let _ = quic.poll(mut server, now, mut wire, mut packets)
+                let _ = quic.poll(mut server, mut wire, mut packets, now)
                 let mut sent = 0u64
                 for output in packets {
                     if let Transmit(..) = output {
@@ -488,7 +488,7 @@ fn send_until_refused(mut client: quic.Endpoint, c: quic.ConnectionHandle, id: q
     }
     list.clear(mut wire)
     list.clear(mut packets)
-    let _ = quic.poll(mut client, 3, mut wire, mut packets)
+    let _ = quic.poll(mut client, mut wire, mut packets, 3)
     let mut sent = 0u64
     for output in packets {
         if let Transmit(..) = output {
@@ -529,7 +529,7 @@ fn send_bound() {
     // Deliver what was sent; the server's acknowledgement must bring Writable.
     for output in packets {
         if let Transmit(at: at, len: len, ..) = output {
-            quic.receive_datagram(mut server, 4, CLIENT_ADDR, 0, mut wire, at, len, mut at_server)
+            quic.receive_datagram(mut server, mut at_server, 4, CLIENT_ADDR, 0, mut wire, at, len)
         }
     }
     let mut back: Bytes = list.with_capacity(64 * 1200)
@@ -562,7 +562,7 @@ fn stream_open_reports_blocked(bidi: bool, limit: u64) {
     }
     let mut wire: Bytes = list.with_capacity(1200)
     let mut packets: List[quic.Output] = list.with_capacity(2)
-    let _ = quic.poll(mut client, 2, mut wire, mut packets)
+    let _ = quic.poll(mut client, mut wire, mut packets, 2)
     quic.committed(mut client, 2, 0)
     // An abandoned poll leaves a notification owed at the same advertised limit.
     let mut at_server: List[quic.Event] = list.new()
@@ -719,11 +719,14 @@ fn unfunded_connection(take window: u64) -> bool {
 
 fn unfunded_listener(take window: u64) -> bool {
     let mut server = stream_server(stream_transport(window, 4096, 65536))
-    let mut wire = fixture_initial(b"12345678", b"abcdefgh", 0, b"\x01", 1200, Client)
+    let mut client = qs3_client()
+    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, stream_transport(4096, 4096, 65536)))
+    let hello = drain(mut client, 0)
     let mut events: List[quic.Event] = list.new()
-    quic.receive_datagram(mut server, 1, CLIENT_ADDR, 0, mut wire, 0, 1200, mut events)
-    return quic.live_connections(server) == 0 && quic.drop_count(server, ReceiveBuffer) == 1 &&
-        list.len(events) == 0 && list.len(drain(mut server, 2)) == 0
+    deliver(mut server, 1, CLIENT_ADDR, hello[0], mut events)
+    return list.len(hello) == 1 && quic.live_connections(server) == 0 && quic.drop_count(server,
+        ReceiveBuffer) == 1 && list.len(events) == 0 && list.len(drain(mut server, 2)) == 0
 }
 
 /// bug: receive pages first charge the task after the peer completes TLS.
@@ -744,7 +747,7 @@ fn receive_reservation_precedes_tls(tasks: Tasks) -> Result[(), ()] waits {
 fn route_reservation_refuses(take count: u32) -> bool {
     let mut config = endpoint_config()
     config.limits.connections = count
-    if let Error(Capacity(short)) = quic.endpoint(provide.random(17), take config, None) {
+    if let Error(Capacity(short)) = quic.endpoint(provide.random(17), take config, list.new()) {
         return short.requested > short.available
     }
     false
@@ -759,7 +762,7 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
     for mtu in[1199u16, 65528u16] {
         let mut cfg = endpoint_config()
         cfg.max_mtu = mtu
-        if let Error(Config) = quic.endpoint(provide.random(17), take cfg, None) {} else {
+        if let Error(Config) = quic.endpoint(provide.random(17), take cfg, list.new()) {} else {
             fail("the controller requires a valid QUIC UDP payload ceiling")
         }
     }
@@ -767,7 +770,7 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
         let mut cfg = endpoint_config()
         cfg.cid.cid_len = len
         if let Error(CidSetting(CidLength)) = quic.endpoint(provide.random(17), take cfg,
-            None) {} else {
+            list.new()) {} else {
             fail("unsupported member CID length")
         }
     }
@@ -775,7 +778,7 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
         let mut cfg = endpoint_config()
         cfg.cid.active_cids = active
         if let Error(CidSetting(ActiveCids)) = quic.endpoint(provide.random(17), take cfg,
-            None) {} else {
+            list.new()) {} else {
             fail("the advertised limit must fit a QUIC varint and allow at least two CIDs")
         }
     }
@@ -784,14 +787,14 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
     overflow.cid.active_cids = (1u64 << 62) - 1
     overflow.limits.connections = 5
     if let Error(CidSetting(CidPopulation)) = quic.endpoint(provide.random(17), take overflow,
-        None) {} else {
+        list.new()) {} else {
         fail("the live route reservation exceeded u64")
     }
     let mut crowded = endpoint_config()
     crowded.cid.cid_len = 3
     crowded.limits.connections = 33
     if let Error(CidSetting(CidPopulation)) = quic.endpoint(provide.random(17), take crowded,
-        None) {} else {
+        list.new()) {} else {
         fail("264 routes cannot fit in 256 CID values")
     }
     let routes = task.spawn(tasks, bytes 262144, 65536u32, route_reservation_refuses)
@@ -799,7 +802,7 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
         fail("524288 route entries cannot fit in 256 KiB")
     }
     let limits = std.data.Limits(input_bytes: 1024, depth: 16, nodes: 128, collection: 16,
-        decoded_bytes: 1024, comparison_bytes: 1024, diagnostics: 1)
+        decoded_bytes: 1024, comparison_bytes: 1024, diagnostics: 1, validation_steps: 0, validation_bytes: 0)
     if let Ok(_) = quic.read_flow_settings(
         b"quic.FlowSettings(max_gaps: Some(65536), congestion_controller: None)", limits) {
         fail("gap count exceeded its u16 representation")
@@ -809,8 +812,8 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
         fail("unknown congestion controller")
     }
     let oversized = stream_transport(1u64 << 42, 4096, 4096)
-    if let Error(ReceiveWindow) = quic.endpoint(provide.random(17), endpoint_config(), Some((
-        p256_identity(false), take oversized))) {} else {
+    if let Error(ReceiveWindow) = quic.endpoint(provide.random(17), endpoint_config(), serving(
+        p256_identity(false), take oversized)) {} else {
         fail("receive pages must fit the pool's u32 page numbers")
     }
     let mut client = qs3_client()
@@ -833,8 +836,8 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
     let mut transport = stream_transport(65536, 4096, 65536)
     transport.flow = quic.bind_flow(result.unwrap(quic.read_flow_settings(
         b"quic.FlowSettings(max_gaps: Some(0), congestion_controller: Some(NewReno))", limits)))
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), take server_config, Some((
-        p256_identity(false), take transport))))
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), take server_config, serving(
+        p256_identity(false), take transport)))
     let (c, _) = handshake_pair(mut client, mut server, stream_transport(65536, 4096, 65536))
     if option.unwrap(quic.peer_params(client, c)).active_cid_limit != 2 || list.len(quic.peer_cid(
         client, c)) != 4 {
@@ -850,5 +853,160 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
     if quic.drop_count(server, Gaps) != 1 {
         fail("a receiver configured for in-order data accepted an out-of-order byte")
     }
+    Ok(())
+}
+
+/// What one poll put on the wire, as its receiver opened it.
+type Burst {
+    packets: u64,
+    stream_packets: u64,
+    stream_bytes: u64,
+    ack: bool,
+    max_data: bool
+}
+
+/// One poll of sender at now, every datagram committed. Delivered datagrams are sorted by
+/// the frames the receiver opened; with `lose` none is delivered.
+fn gated_poll(mut sender: quic.Endpoint, mut receiver: quic.Endpoint, from: Addr, now: u64,
+    lose: bool, mut events: List[quic.Event]) -> Burst {
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let _ = quic.poll(mut sender, mut wire, mut packets, now)
+    let mut b = Burst(packets: 0, stream_packets: 0, stream_bytes: 0, ack: false, max_data: false)
+    for output in packets {
+        if let Transmit(..) = output {
+            b.packets += 1
+        }
+    }
+    quic.committed(mut sender, now, b.packets)
+    if lose {
+        return b
+    }
+    for output in packets {
+        if let Transmit(at: at, len: len, ..) = output {
+            quic.receive_datagram(mut receiver, mut events, now, from, 0, mut wire, at, len)
+            let (has_stream, has_ack, has_max_data) = quic.received_frames(receiver)
+            if has_stream {
+                b.stream_packets += 1
+                b.stream_bytes += len
+            }
+            b.ack = b.ack || has_ack
+            b.max_data = b.max_data || has_max_data
+        }
+    }
+    b
+}
+
+/// The gate is closed until T = 50 ms with a 3,000-byte grant, and 5,000 stream bytes
+/// wait behind it. Every full packet is 1,200 bytes (max_mtu, QUIC-10 padding), so the
+/// grant pays for two (2,400) and leaves 600, less than the third. A further 2,400 pays
+/// for two more, and the last, short packet fits a 1,200-byte grant.
+fn release_gate_holds_then_grants() {
+    let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, stream_transport(4 * KIB, 4 * KIB, 64 *
+        KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let opens = 50 * MS
+    result.unwrap(quic.release_gate(mut client, c, opens, 3000))
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let sent = pattern(5000, 3)
+    if result.unwrap(quic.write(mut client, c, id, sent, false)) != 5000 {
+        fail("a write within credit came back short")
+    }
+    // The server's 3,000 bytes make the client owe an ACK and, once read, MAX_DATA: more
+    // than half of its 4,096-byte window.
+    let back = result.unwrap(quic.open(mut server, s, true))
+    if result.unwrap(quic.write(mut server, s, back, pattern(3000, 4), false)) != 3000 {
+        fail("the server's write came back short")
+    }
+    let _ = gated_poll(mut server, mut client, SERVER_ADDR, 2 * MS, false, mut at_client)
+    let mut into: Bytes = list.with_capacity(8 * KIB)
+    let _ = result.unwrap(quic.read(mut client, c, back, mut into))
+    if list.len(into) != 3000 {
+        fail("the client did not read the server's bytes")
+    }
+    let early = gated_poll(mut client, mut server, CLIENT_ADDR, 2 * MS, false, mut at_server)
+    if early.stream_packets != 0 || !early.ack || !early.max_data {
+        fail("a closed gate must hold STREAM frames and pass ACK and MAX_DATA")
+    }
+    let before = gated_poll(mut client, mut server, CLIENT_ADDR, opens - 1, false, mut at_server)
+    if before.stream_packets != 0 || quic.release_grant(client, c) != Some(3000) {
+        fail("a poll before the gate's instant sent stream data or spent the grant")
+    }
+    let first = gated_poll(mut client, mut server, CLIENT_ADDR, opens, false, mut at_server)
+    if first.stream_packets != 2 || first.stream_bytes != 2400 || quic.release_grant(client, c) !=
+        Some(600) {
+        fail("a 3,000-byte grant must release exactly two 1,200-byte packets")
+    }
+    let _ = gated_poll(mut server, mut client, SERVER_ADDR, opens + MS, false, mut at_client)
+    let spent = gated_poll(mut client, mut server, CLIENT_ADDR, opens + MS, false, mut at_server)
+    if spent.stream_packets != 0 || quic.release_grant(client, c) != Some(600) {
+        fail("a packet larger than the unspent grant was sent")
+    }
+    result.unwrap(quic.release_gate(mut client, c, 0, 2400))
+    let second = gated_poll(mut client, mut server, CLIENT_ADDR, opens + 2 * MS, false,
+        mut at_server)
+    if second.stream_packets != 2 || second.stream_bytes != 2400 || quic.release_grant(client, c) !=
+        Some(0) {
+        fail("a 2,400-byte grant must release exactly two 1,200-byte packets")
+    }
+    result.unwrap(quic.release_gate(mut client, c, 0, 1200))
+    let last = gated_poll(mut client, mut server, CLIENT_ADDR, opens + 3 * MS, false, mut at_server)
+    if last.stream_packets != 1 || last.stream_bytes > 1200 {
+        fail("the last packet did not leave within its grant")
+    }
+    list.clear(mut into)
+    let _ = result.unwrap(quic.read(mut server, s, id, mut into))
+    if list.len(into) != 5000 || into != sent {
+        fail("the released packets did not deliver the stream")
+    }
+}
+
+/// A stream packet is lost and the gate closes. The PTO still fires and its probe leaves
+/// without the stream data, which goes out only when the gate grants it.
+fn release_gate_holds_retransmission() {
+    let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, 16 * KIB, 64 *
+        KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let sent = pattern(1000, 6)
+    if result.unwrap(quic.write(mut client, c, id, sent, false)) != 1000 {
+        fail("a write within credit came back short")
+    }
+    let lost = gated_poll(mut client, mut server, CLIENT_ADDR, 2 * MS, true, mut at_server)
+    if lost.packets != 1 {
+        fail("1,000 stream bytes must leave in one packet")
+    }
+    let late = 2 * MS + 3 * quic.pto_ns(client, c)
+    result.unwrap(quic.release_gate(mut client, c, late + 1000 * MS, 1200))
+    quic.timeout(mut client, mut at_client, late)
+    let probe = gated_poll(mut client, mut server, CLIENT_ADDR, late, false, mut at_server)
+    if probe.packets == 0 || probe.stream_packets != 0 {
+        fail("a closed gate must hold a retransmission while the probe still leaves")
+    }
+    result.unwrap(quic.release_gate(mut client, c, late, 1200))
+    let again = gated_poll(mut client, mut server, CLIENT_ADDR, late, false, mut at_server)
+    let mut into: Bytes = list.with_capacity(2 * KIB)
+    let _ = result.unwrap(quic.read(mut server, s, id, mut into))
+    if again.stream_packets != 1 || list.len(into) != 1000 || into != sent {
+        fail("the granted retransmission did not deliver the stream")
+    }
+}
+
+/// bug: Stream data, a loss retransmission or a PTO probe's stream data leaves while the
+/// connection's release gate is closed or beyond its byte grant, so a caller pacing a
+/// link cannot bound a burst. Or the gate also holds ACK and credit frames or stops timers.
+/// oracle: QUIC-10 release gate by hand: max_mtu 1,200 makes every full packet 1,200
+/// bytes, so grants of 3,000, 2,400 and 1,200 release 2, 2 and 1 packets and leave 600,
+/// 0 and the short packet's remainder.
+@test
+fn release_gate_holds_stream_packets() -> Result[(), ()] {
+    release_gate_holds_then_grants()
+    release_gate_holds_retransmission()
     Ok(())
 }

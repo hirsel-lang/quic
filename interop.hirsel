@@ -34,7 +34,7 @@ fn say(out: Stdout, tag: String, b: Bytes) waits {
     let mut line = string.from(tag)
     if list.len(b) != 0 {
         string.push(mut line, " ")
-        string.push(mut line, std.hex.encode(b))
+        std.hex.encode(mut line, b)
     }
     string.push(mut line, "\n")
     result.unwrap(stdout.write(out, line))
@@ -46,7 +46,7 @@ fn say_numbers(out: Stdout, tag: String, numbers: List[u64]) waits {
         let mut b: Bytes = list.with_capacity(8)
         list.put_word_be(mut b, n)
         string.push(mut line, " ")
-        string.push(mut line, std.hex.encode(b))
+        std.hex.encode(mut line, b)
     }
     string.push(mut line, "\n")
     result.unwrap(stdout.write(out, line))
@@ -80,7 +80,8 @@ fn identity(r: Random) -> (quic.handshake.Identity, Bytes) {
     let key = result.unwrap(secret.p256_key(r, "sign(p256)", mut point))
     let start = option.unwrap(std.time.from_unix(1704067200, 0))
     let end = option.unwrap(std.time.from_unix(2524608000, 0))
-    let der = result.unwrap(std.x509_build.self_signed_p256(key, r, point, 1, "localhost", start,
+    let mut der: Bytes = list.new()
+    result.unwrap(std.x509_build.self_signed_p256(mut der, key, r, point, 1, "localhost", start,
         end))
     let mut chain: List[Bytes] = list.with_capacity(1)
     list.push(mut chain, clone(der))
@@ -88,7 +89,8 @@ fn identity(r: Random) -> (quic.handshake.Identity, Bytes) {
 }
 
 fn pins(text: String) -> List[quic.handshake.Pin] {
-    let digest = option.unwrap(std.hex.decode(string.as_bytes(text)))
+    let mut digest: Bytes = list.new()
+    assert(std.hex.decode(mut digest, string.as_bytes(text)))
     let mut d: Inline[u8, 32] =[0; 32]
     for i in 0u64 .. 32 {
         d[i] = digest[i]
@@ -144,7 +146,8 @@ fn step_transfer(mut e: quic.Endpoint, mut t: Transfer, client: bool, mut buf: B
     }
     while !t.received {
         list.clear(mut buf)
-        let (n, fin) = result.unwrap(quic.read(mut e, c, s, mut buf))
+        let fin = result.unwrap(quic.read(mut e, c, s, mut buf))
+        let n = list.len(buf)
         std.sha256.add(mut t.hash, buf, 0, n)
         t.count += n
         if fin {
@@ -153,9 +156,9 @@ fn step_transfer(mut e: quic.Endpoint, mut t: Transfer, client: bool, mut buf: B
             let mut b: Bytes = list.with_capacity(8)
             list.put_word_be(mut b, t.count)
             string.push(mut line, " ")
-            string.push(mut line, std.hex.encode(b))
+            std.hex.encode(mut line, b)
             string.push(mut line, " ")
-            string.push(mut line, std.hex.encode(digest_bytes(std.sha256.finish(t.hash))))
+            std.hex.encode(mut line, digest_bytes(std.sha256.finish(t.hash)))
             string.push(mut line, "\n")
             result.unwrap(stdout.write(out, line))
             if client {
@@ -258,7 +261,7 @@ fn flush(mut e: quic.Endpoint, mut socket: UdpSocket, clock: Clock) -> Option[u6
         let now = host.mono_ns(clock)
         let mut out: Bytes = list.with_capacity(16 * 1500)
         let mut outputs: List[quic.Output] = list.with_capacity(16)
-        next = quic.poll(mut e, now, mut out, mut outputs)
+        next = quic.poll(mut e, mut out, mut outputs, now)
         let mut tx: List[UdpTx] = list.with_capacity(16)
         for o in outputs {
             if let Transmit(to: to, at: at, len: len, ecn: ecn, ..) = o {
@@ -303,7 +306,7 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         hash: std.sha256.start(), count: 0, received: false, sending: client, sent: 0, done: false)
     let mut e = if client {
         let port: u16 = result.unwrap(int.parse(argument(a, 1)))
-        let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), None))
+        let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
         let c = result.unwrap(quic.connect(mut e, host.mono_ns(clock), std.net.localhost(port),
             "localhost", pins(argument(a, 2)), None, transport(None, transfer)))
         if transfer {
@@ -323,8 +326,10 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
             Some(v) => string.from(v) == "retry",
             None => false,
         }
-        result.unwrap(quic.endpoint(r, endpoint_config(r, retry), Some((take id, transport(
-            take client_pins, transfer)))))
+        let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
+        list.push(mut profiles, quic.ListenerProfile(identity: take id, transport: transport(
+            take client_pins, transfer)))
+        result.unwrap(quic.endpoint(r, endpoint_config(r, retry), take profiles))
     }
     let mut data: Bytes = list.with_capacity(16 * 2048)
     let mut packets: List[UdpPacket] = list.with_capacity(16)
@@ -358,10 +363,10 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         for p in packets {
             let UdpPacket(peer, at: start, len, truncated, ecn) = p
             if !truncated {
-                quic.receive_datagram(mut e, at, peer, ecn, mut data, start, len, mut events)
+                quic.receive_datagram(mut e, mut events, at, peer, ecn, mut data, start, len)
             }
         }
-        quic.timeout(mut e, host.mono_ns(clock), mut events)
+        quic.timeout(mut e, mut events, host.mono_ns(clock))
         for event in events {
             if transfer {
                 match event {

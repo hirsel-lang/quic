@@ -59,7 +59,8 @@ fn steer_config(member: u64) -> quic.EndpointConfig {
 fn steer_client(take plan: SteerEnd) -> SteerClient waits {
     let SteerEnd(clock, socket: take given, index) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(40 + index), endpoint_config(), None))
+    let mut e = result.unwrap(quic.endpoint(provide.random(40 + index), endpoint_config(),
+        list.new()))
     let _ = result.unwrap(quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()), None,
         steer_transport()))
     let mut data = pattern(STEER_BYTES, 30 + index)
@@ -83,7 +84,7 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
                 let _ = result.unwrap(quic.write(mut e, c, id, b"", true))
                 fin_sent = true
             }
-            let (_, fin) = result.unwrap(quic.read(mut e, c, id, mut echo))
+            let fin = result.unwrap(quic.read(mut e, c, id, mut echo))
             if !rotated && list.len(echo) >= STEER_BYTES / 2 {
                 rotated = true
                 trace.before = quic.peer_cid(e, c)
@@ -97,7 +98,7 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
                 quic.close(mut e, c, 0, b"")
             }
         }
-        result.unwrap(quic.drive(mut e, clock, mut socket, STEER_END, mut events))
+        result.unwrap(quic.drive(mut e, clock, mut socket, mut events, STEER_END))
         if trace.done {
             break
         }
@@ -125,8 +126,8 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
 fn steer_server(take plan: SteerEnd) -> SteerServer waits {
     let SteerEnd(clock, socket: take given, index: member) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(17 + member), steer_config(member), Some(
-        (p256_identity(false), steer_transport()))))
+    let mut e = result.unwrap(quic.endpoint(provide.random(17 + member), steer_config(member),
+        serving(p256_identity(false), steer_transport())))
     let mut echoes: List[Echo] = list.new()
     let mut trace = SteerServer(member: member, served: list.new(), unknown: 0, moved: 0)
     let mut events: List[quic.Event] = list.new()
@@ -135,9 +136,9 @@ fn steer_server(take plan: SteerEnd) -> SteerServer waits {
             let c = echoes[i].c
             let s = echoes[i].s
             let mut buf: Bytes = list.with_capacity(64 * KIB)
-            let (_, fin) = match quic.read(mut e, c, s, mut buf) {
+            let fin = match quic.read(mut e, c, s, mut buf) {
                 Ok(got) => got,
-                Error(_) => (0, false),
+                Error(_) => false,
             }
             if !echoes[i].named && list.len(buf) > 0 {
                 echoes[i].named = true
@@ -157,7 +158,7 @@ fn steer_server(take plan: SteerEnd) -> SteerServer waits {
                 }
             }
         }
-        result.unwrap(quic.drive(mut e, clock, mut socket, STEER_END, mut events))
+        result.unwrap(quic.drive(mut e, clock, mut socket, mut events, STEER_END))
         for i in 0u64 .. list.len(echoes) {
             if let Some((at, _, _, _, _)) = quic.path_state(e, echoes[i].c) {
                 match echoes[i].peer {
@@ -292,8 +293,8 @@ fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
 fn retired_cids_exhaust_member_space() -> Result[(), ()] {
     let mut config = endpoint_config()
     config.cid.cid_len = 3
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), take config, Some((
-        p256_identity(false), transport_config(None)))))
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), take config, serving(
+        p256_identity(false), transport_config(None))))
     let mut client = qs3_client()
     let (c, _) = handshake_pair(mut client, mut server, transport_config(None))
     let mut seen: Map[Bytes, bool] = map.new()
