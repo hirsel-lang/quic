@@ -127,8 +127,8 @@ type SentFrame =
     | RetireSent(u64)
     | Raw
 
-/// Who queued a datagram: an owner the caller chose (WebTransport uses its session and
-/// generation) and the owner's own tag. drop_datagrams matches both (QUIC-7).
+/// A caller-chosen owner and a tag scoped to that owner.
+/// `drop_datagrams` matches both (QUIC-7).
 pub type DatagramTag: key {
     owner: u64,
     tag: u64
