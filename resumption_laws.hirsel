@@ -8,12 +8,22 @@ const EARLY_PAYLOAD: FrozenBytes = b"first request"
 
 const LATE_PAYLOAD: FrozenBytes = b"after Finished"
 
-fn ticket_transport() -> quic.TransportConfig {
-    stream_transport(65536, 32768, 32768)
+fn ticket_transport(protocol: String) -> quic.TransportConfig {
+    let mut transport = stream_transport(65536, 32768, 32768)
+    transport.alpn[0] = clone(protocol)
+    take transport
 }
 
-fn ticket_key(raw: Bytes) -> Secret {
-    result.unwrap(secret.seal(clone(raw), "wrap aead(chacha20-poly1305)"))
+@test
+fn ticket_protector_requires_tls_ticket_authority(random: Random) -> Result[(), ()] {
+    let wrong = result.unwrap(
+        secret.seal(b"former QUIC wrapping key 4234b!!", "wrap aead(chacha20-poly1305)"))
+    if let Ok(_) = handshake.ticket_protector(wrong) {
+        fail("the ticket protector accepted a wrap/AEAD key")
+    }
+    let key = result.unwrap(secret.ticket_key(random))
+    let _ = result.unwrap(handshake.ticket_protector(key))
+    Ok(())
 }
 
 fn ticket_row(key: Secret, at: u64) -> handshake.TicketKey {
@@ -22,17 +32,17 @@ fn ticket_row(key: Secret, at: u64) -> handshake.TicketKey {
 
 fn install_ticket_keys(mut e: quic.Endpoint, key: Secret, at: u64, old: Option[Secret]) {
     let mut keys: List[handshake.TicketKey] = list.with_capacity(2)
-    list.push(mut keys, ticket_row(key, at))
     if let Some(prior) = old {
         list.push(mut keys, ticket_row(prior, KEY_EPOCH))
     }
+    list.push(mut keys, ticket_row(key, at))
     result.unwrap(quic.set_ticket_keys(mut e, take keys))
 }
 
 fn ticket_listener(random: Random, clock: Clock, take identity: handshake.Identity, key: Secret,
-    at: u64) -> quic.Endpoint {
-    let mut endpoint = result.unwrap(
-        quic.endpoint(random, endpoint_config(), serving(take identity, ticket_transport())))
+    at: u64, protocol: String) -> quic.Endpoint {
+    let mut endpoint = result.unwrap(quic.endpoint(random, endpoint_config(),
+        serving(take identity, ticket_transport(protocol))))
     let mut policy = handshake.ticket_defaults()
     policy.replay_entries = 4
     result.unwrap(quic.enable_tickets(mut endpoint, clock, policy))
@@ -47,7 +57,7 @@ fn ticket_client(random: Random) -> quic.Endpoint {
 fn initial_ticket(mut s: quic.Endpoint, random: Random, now: u64) -> handshake.ClientSession {
     let mut client = ticket_client(random)
     let id = result.unwrap(quic.connect(mut client, now, SERVER_ADDR, "server",
-        cert_pin(old_digest()), None, ticket_transport()))
+        cert_pin(old_digest()), None, ticket_transport("h3")))
     let mut client_events: List[quic.Event] = list.new()
     let mut server_events: List[quic.Event] = list.new()
     for i in 0u64 .. 20 {
@@ -105,10 +115,10 @@ fn handshake_wire_size(f: FlightPackets) -> u64 {
 }
 
 fn reconnect_with_ticket(mut s: quic.Endpoint, random: Random, take ticket: handshake.ClientSession,
-    now: u64, resumed: bool) {
+    now: u64, name: String, protocol: String, resumed: bool) {
     let mut client = ticket_client(random)
-    let id = result.unwrap(quic.connect_resuming(mut client, now, SERVER_ADDR, "server",
-        cert_pin(old_digest()), None, ticket_transport(), None, take ticket, false))
+    let id = result.unwrap(quic.connect_resuming(mut client, now, SERVER_ADDR, clone(name),
+        cert_pin(old_digest()), None, ticket_transport(protocol), None, take ticket, false))
     let mut server_events: List[quic.Event] = list.new()
     let mut client_events: List[quic.Event] = list.new()
     let offered = ticket_flight(mut client, now)
@@ -121,8 +131,7 @@ fn reconnect_with_ticket(mut s: quic.Endpoint, random: Random, take ticket: hand
     let answer = ticket_flight(mut s, now + MS)
     let encrypted = handshake_wire_size(answer)
     if resumed {
-        // Even the certificate DER alone is longer than the encrypted flight. The
-        // server has also been given a key whose policy forbids CertificateVerify.
+        // Even the certificate DER alone is longer than the encrypted flight.
         assert(encrypted > 0 && encrypted < list.len(cert_old()))
         assert(list.len(answer.wire) <= 3 * list.len(offered.wire))
     } else {
@@ -147,29 +156,53 @@ fn reconnect_with_ticket(mut s: quic.Endpoint, random: Random, take ticket: hand
 }
 
 @test
-fn ticket_rotation_and_cross_process_resumption() -> Result[(), ()] {
-    let old_key = ticket_key(b"first fixture ticket key 4234b!!")
-    let next_key = ticket_key(b"other fixture ticket key 4234b!!")
+fn ticket_rotation_and_cross_process_resumption(random: Random) -> Result[(), ()] {
+    let old_key = result.unwrap(secret.ticket_key(random))
+    let next_key = result.unwrap(secret.ticket_key(random))
     let (wall_time, take start) = provide.clock(0, KEY_EPOCH)
     let mut timer = take start
-    let mut issuer = ticket_listener(provide.random(41), wall_time, p256_identity(false), old_key,
-        KEY_EPOCH)
-    let old = initial_ticket(mut issuer, provide.random(42), 0)
-    let expired = initial_ticket(mut issuer, provide.random(43), 20 * MS)
-    let rotation = KEY_EPOCH + HOURS_12_MS
+    let mut issuer = ticket_listener(random, wall_time, p256_identity(false), old_key, KEY_EPOCH,
+        "h3")
+    let old = initial_ticket(mut issuer, random, 0)
+    let expired = handshake.share_session_for_law(old)
+    let retired = handshake.share_session_for_law(old)
+    let rotation = KEY_EPOCH + HOURS_12_MS / 2
+    let now = (rotation - KEY_EPOCH) * MS
     clock.set_wall(mut timer, rotation)
-    let mut peer = ticket_listener(provide.random(44), wall_time,
-        p256_identity_for(false, "sign(p256)"), next_key, rotation)
+    let mut peer = ticket_listener(random, wall_time, p256_identity(false), next_key, rotation,
+        "h3")
     install_ticket_keys(mut peer, next_key, rotation, Some(secret.share(old_key)))
-    reconnect_with_ticket(mut peer, provide.random(45), take old, HOURS_12_MS * MS, true)
+    reconnect_with_ticket(mut peer, random, take old, now, "server", "h3", true)
+    let fresh = initial_ticket(mut peer, random, now + 20 * MS)
+    install_ticket_keys(mut peer, next_key, rotation, None)
+    reconnect_with_ticket(mut peer, random, take retired, now + 40 * MS, "server", "h3", false)
+    reconnect_with_ticket(mut peer, random, take fresh, now + 60 * MS, "server", "h3", true)
     clock.set_wall(mut timer, KEY_EPOCH + HOURS_24_MS)
-    let mut expired_peer = ticket_listener(provide.random(46), wall_time, p256_identity(false),
-        next_key, rotation)
+    let mut expired_peer = ticket_listener(random, wall_time, p256_identity(false), next_key,
+        rotation, "h3")
     install_ticket_keys(mut expired_peer, next_key, rotation, Some(secret.share(old_key)))
-    // The client's clock is behind the server. It still offers the old ticket,
-    // yet only the full handshake can complete at the decrypt boundary.
-    reconnect_with_ticket(mut expired_peer, provide.random(47), take expired, HOURS_12_MS * MS,
-        false)
+    // The client still offers the old ticket. Only the full handshake can
+    // complete at the server's decrypt boundary.
+    reconnect_with_ticket(mut expired_peer, random, take expired, now, "server", "h3", false)
+    Ok(())
+}
+
+@test
+fn ticket_refusals_fall_back_to_an_authenticated_handshake(random: Random) -> Result[(), ()] {
+    let key = result.unwrap(secret.ticket_key(random))
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut issuer = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+    let saved = initial_ticket(mut issuer, random, 0)
+    let wrong_name = handshake.ticket_in_scope_for_law(saved, b"other", b"h3")
+    reconnect_with_ticket(mut issuer, random, take wrong_name, 40 * MS, "other", "h3", false)
+    // Flip the last encrypted metadata byte, then a byte in the host tag.
+    let changed_metadata = handshake.flip_ticket_byte_for_law(saved, 17)
+    reconnect_with_ticket(mut issuer, random, take changed_metadata, 60 * MS, "server", "h3", false)
+    let changed_tag = handshake.flip_ticket_byte_for_law(saved, 1)
+    reconnect_with_ticket(mut issuer, random, take changed_tag, 80 * MS, "server", "h3", false)
+    let mut other = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "hq")
+    let wrong_alpn = handshake.ticket_in_scope_for_law(saved, b"server", b"hq")
+    reconnect_with_ticket(mut other, random, take wrong_alpn, 100 * MS, "server", "hq", false)
     Ok(())
 }
 
@@ -294,18 +327,18 @@ fn receive_sim_flight(mut socket: UdpSocket, mut e: quic.Endpoint, clock: Clock,
 }
 
 @test
-fn zero_rtt_replay_is_issuer_local(tasks: Tasks) -> Result[(), ()] waits {
-    let key = ticket_key(b"fixture replay ticket key 4234b!")
-    let (clock, _) = provide.clock(0, KEY_EPOCH)
-    let mut issuer = ticket_listener(provide.random(71), clock, p256_identity(false), key,
-        KEY_EPOCH)
-    let saved = initial_ticket(mut issuer, provide.random(72), 0)
+fn zero_rtt_replay_is_issuer_local(tasks: Tasks, random: Random) -> Result[(), ()] waits {
+    let key = result.unwrap(secret.ticket_key(random))
+    let (wall_time, take start) = provide.clock(0, KEY_EPOCH)
+    let mut timer = take start
+    let mut issuer = ticket_listener(random, wall_time, p256_identity(false), key, KEY_EPOCH, "h3")
+    let saved = initial_ticket(mut issuer, random, 0)
     let reused = handshake.share_session_for_law(saved)
-    let mut other = ticket_listener(provide.random(73), clock,
-        p256_identity_for(false, "sign(p256)"), key, KEY_EPOCH)
-    let mut client = ticket_client(provide.random(74))
+    let mut other = ticket_listener(random, wall_time, p256_identity_for(false, "sign(p256)"), key,
+        KEY_EPOCH, "h3")
+    let mut client = ticket_client(random)
     let c = result.unwrap(quic.connect_resuming(mut client, 100 * MS, std.net.localhost(24104),
-        "server", cert_pin(old_digest()), None, ticket_transport(), None, take saved, true))
+        "server", cert_pin(old_digest()), None, ticket_transport("h3"), None, take saved, true))
     write_ticket_request(mut client, c, bytebuf.as_bytes(EARLY_PAYLOAD))
     let mut issuer_events: List[quic.Event] = list.new()
     let mut other_events: List[quic.Event] = list.new()
@@ -323,9 +356,12 @@ fn zero_rtt_replay_is_issuer_local(tasks: Tasks) -> Result[(), ()] waits {
     assert(list.len(other_events) == 0)
     fallback_after_early_rejection(mut other, mut client, c, std.net.localhost(24104),
         mut other_events, 220 * MS)
-    let mut fresh = ticket_client(provide.random(75))
+    let rotated = result.unwrap(secret.ticket_key(random))
+    clock.set_wall(mut timer, KEY_EPOCH + 1)
+    install_ticket_keys(mut issuer, rotated, KEY_EPOCH + 1, Some(secret.share(key)))
+    let mut fresh = ticket_client(random)
     let fresh_id = result.unwrap(quic.connect_resuming(mut fresh, 300 * MS, SERVER_ADDR, "server",
-        cert_pin(old_digest()), None, ticket_transport(), None, take reused, true))
+        cert_pin(old_digest()), None, ticket_transport("h3"), None, take reused, true))
     write_ticket_request(mut fresh, fresh_id, bytebuf.as_bytes(EARLY_PAYLOAD))
     list.clear(mut issuer_events)
     pipe(mut fresh, mut issuer, CLIENT_ADDR, 300 * MS, mut issuer_events)
@@ -365,13 +401,14 @@ fn fallback_after_early_rejection(mut server: quic.Endpoint, mut client: quic.En
 }
 
 @test
-fn opaque_tickets_resume_with_host_random(random: Random, fixture_key: Secret) -> Result[(), ()] {
+fn opaque_tickets_resume_with_host_random(random: Random) -> Result[(), ()] {
+    let key = result.unwrap(secret.ticket_key(random))
     let (clock, _) = provide.clock(0, KEY_EPOCH)
-    let mut issuer = ticket_listener(random, clock, p256_identity(false), fixture_key, KEY_EPOCH)
+    let mut issuer = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
     let ticket = initial_ticket(mut issuer, random, 0)
     assert(handshake.ticket_psk_refuses_guest_key_for_law(ticket))
-    let mut other = ticket_listener(random, clock, p256_identity_for(false, "sign(p256)"),
-        fixture_key, KEY_EPOCH)
-    reconnect_with_ticket(mut other, random, take ticket, 40 * MS, true)
+    let mut other = ticket_listener(random, clock, p256_identity_for(false, "sign(p256)"), key,
+        KEY_EPOCH, "h3")
+    reconnect_with_ticket(mut other, random, take ticket, 40 * MS, "server", "h3", true)
     Ok(())
 }

@@ -6,6 +6,20 @@ pub fn share_session_for_law(s: ClientSession) -> ClientSession {
         early_data: s.early_data)
 }
 
+pub fn ticket_in_scope_for_law(s: ClientSession, name: Bytes, alpn: Bytes) -> ClientSession {
+    let mut saved = share_session_for_law(s)
+    saved.name = clone(name)
+    saved.alpn = clone(alpn)
+    take saved
+}
+
+pub fn flip_ticket_byte_for_law(s: ClientSession, from_end: u64) -> ClientSession {
+    let mut saved = share_session_for_law(s)
+    let at = list.len(saved.ticket) - from_end
+    saved.ticket[at] = saved.ticket[at] ^ 1
+    take saved
+}
+
 pub fn ticket_psk_refuses_guest_key_for_law(s: ClientSession) -> bool {
     let guest = result.unwrap(secret.seal(b"guest-known test key of 32 bytes", "wrap"))
     let mut out: Bytes = list.with_capacity(128)

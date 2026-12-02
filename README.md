@@ -22,11 +22,12 @@ address and name.
 
 Enable session tickets with `quic.enable_tickets` and supply the full rotating key
 set with `quic.set_ticket_keys`. Each row has an issuance time in Unix
-milliseconds and a `handshake.TicketProtector` created from a host-granted Secret
-with `wrap aead(chacha20-poly1305)` rights. Use host randomness for serving
-endpoints. The newest active key seals tickets. All keys in the decrypt window
-can open them for the same server name and ALPN. The endpoint keeps its replay
-history across key rotations.
+milliseconds and a `handshake.TicketProtector` created from an opaque
+`tls_ticket` Secret. Mint that Secret with `secret.ticket_key` and a host `Random`,
+or supply the same key as a host grant on each peer. Use host randomness for
+serving endpoints. The newest active key seals tickets. All keys in the decrypt
+window can open them for the same server name, ALPN and QUIC version. The endpoint
+keeps its replay history across key rotations.
 
 | `TicketPolicy` field | Default |
 | --- | --- |
@@ -47,8 +48,6 @@ Received stream and datagram events carry `early_data`. A `Readable` event
 carries the flag for the life of a stream once any of its data or FIN arrived
 in 0-RTT. The application decides which requests it can process early.
 
-Run the package laws with a disposable key for the host-grant opacity fixture.
-
 ```sh
-HIRSEL_QUIC_TEST_TICKET_KEY='quic opacity law fixture key v1!' hirsel test . --locked
+hirsel test . --locked
 ```

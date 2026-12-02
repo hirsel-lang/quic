@@ -81,12 +81,7 @@ pkg_v1.Package(
             ("resumption_laws.hirsel", "laws"),
         ],
         root_limit: Some(67108864),
-        grants: [
-            Tasks,
-            Random,
-            Secret(parameter: "fixture_key", source: Environment("HIRSEL_QUIC_TEST_TICKET_KEY"),
-                policy: "wrap aead(chacha20-poly1305)"),
-        ],
+        grants: [Tasks, Random],
         runs: [],
     )),
 )
