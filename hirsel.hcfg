@@ -53,6 +53,7 @@ pkg_v1.Package(
             ("bbr2_laws.hirsel", "laws"),
             ("pto_laws.hirsel", "laws"),
             ("stream_laws.hirsel", "laws"),
+            ("cold_transfer_laws.hirsel", "laws"),
             ("reset_laws.hirsel", "laws"),
             ("amplification_laws.hirsel", "laws"),
             ("retry_laws.hirsel", "laws"),

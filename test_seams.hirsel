@@ -32,8 +32,8 @@ pub fn ack_history_refuses_short_limit(take ranges: u64) -> bool {
 
 /// Read a STREAMS_BLOCKED frame from the last opened 1-RTT packet.
 pub fn received_streams_blocked(e: Endpoint) -> Option[(bool, u64)] {
-    let mut frames = result.unwrap(codec.frames(e.plain, codec.Span(at: 0, len: list.len(e.plain)),
-        OneRtt, 0))
+    let mut frames = result.unwrap(
+        codec.frames(e.plain, codec.Span(at: 0, len: list.len(e.plain)), OneRtt, 0))
     let mut ranges: List[codec.AckRange] = list.new()
     while let Some(frame) = result.unwrap(codec.next_frame(mut frames, mut ranges, e.plain)) {
         if let StreamsBlocked(bidi: bidi, limit: limit) = frame {
@@ -45,8 +45,8 @@ pub fn received_streams_blocked(e: Endpoint) -> Option[(bool, u64)] {
 
 /// Read PATH_RESPONSE from the last opened 1-RTT packet.
 pub fn received_path_response(e: Endpoint) -> Option[Bytes] {
-    let mut frames = result.unwrap(codec.frames(e.plain, codec.Span(at: 0, len: list.len(e.plain)),
-        OneRtt, 0))
+    let mut frames = result.unwrap(
+        codec.frames(e.plain, codec.Span(at: 0, len: list.len(e.plain)), OneRtt, 0))
     let mut ranges: List[codec.AckRange] = list.new()
     while let Some(frame) = result.unwrap(codec.next_frame(mut frames, mut ranges, e.plain)) {
         if let PathResponse(data) = frame {
@@ -202,8 +202,8 @@ pub fn received_frames(e: Endpoint) -> (bool, bool, bool) {
     let mut stream = false
     let mut ack = false
     let mut max_data = false
-    let mut frames = result.unwrap(codec.frames(e.plain, codec.Span(at: 0, len: list.len(e.plain)),
-        OneRtt, 0))
+    let mut frames = result.unwrap(
+        codec.frames(e.plain, codec.Span(at: 0, len: list.len(e.plain)), OneRtt, 0))
     let mut ranges: List[codec.AckRange] = list.new()
     while let Some(frame) = result.unwrap(codec.next_frame(mut frames, mut ranges, e.plain)) {
         match frame {

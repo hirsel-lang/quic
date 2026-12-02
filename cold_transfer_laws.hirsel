@@ -1,0 +1,162 @@
+const COLD_STREAMS: u64 = 168
+
+const COLD_REQUEST: u64 = 512
+
+const COLD_RESPONSE: u64 = 810
+
+const COLD_ONE_WAY: u64 = 20
+
+type ColdDatagram {
+    wire: Bytes,
+    ecn: u8
+}
+
+fn cold_deliver(mut peer: quic.Endpoint, from: Addr, now: u64, mut pending: List[ColdDatagram],
+    mut events: List[quic.Event]) {
+    for i in 0u64 .. list.len(pending) {
+        let len = list.len(pending[i].wire)
+        quic.receive_datagram(mut peer, mut events, now, from, pending[i].ecn, mut pending[i].wire,
+            0, len)
+    }
+    list.clear(mut pending)
+}
+
+fn cold_send(mut peer: quic.Endpoint, now: u64, mut pending: List[ColdDatagram], mut wire: Bytes,
+    mut tx: List[quic.Output]) -> u64 {
+    list.clear(mut wire)
+    list.clear(mut tx)
+    let _ = quic.poll(mut peer, mut wire, mut tx, now)
+    for p in tx {
+        if let Transmit(at: at, len: len, ecn: ecn, ..) = p {
+            list.push(mut pending,
+                ColdDatagram(wire: clone(list.slice(wire, at, at + len)), ecn: ecn))
+        }
+    }
+    let n = list.len(pending)
+    quic.committed(mut peer, now, n)
+    n
+}
+
+fn cold_transport(algorithm: quic.Controller) -> quic.TransportConfig {
+    let mut t = stream_transport(256 * KIB, KIB, 256 * KIB)
+    t.max_streams_bidi = COLD_STREAMS
+    t.flow.congestion_controller = algorithm
+    take t
+}
+
+fn cold_case(algorithm: quic.Controller) -> (u64, u64) {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17),
+        endpoint_config_with_ack(quic.ack_defaults()),
+        serving(p256_identity(false), cold_transport(algorithm))))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39),
+        endpoint_config_with_ack(quic.ack_defaults()), list.new()))
+    let c = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, cold_transport(algorithm)))
+    let mut to_client: List[List[ColdDatagram]] = list.with_capacity(COLD_ONE_WAY)
+    let mut to_server: List[List[ColdDatagram]] = list.with_capacity(COLD_ONE_WAY)
+    for _ in 0u64 .. COLD_ONE_WAY {
+        list.push(mut to_client, list.new())
+        list.push(mut to_server, list.new())
+    }
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut tx: List[quic.Output] = list.with_capacity(65)
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut requests: List[Bytes] = list.with_capacity(COLD_STREAMS)
+    let mut responses: List[Bytes] = list.with_capacity(COLD_STREAMS)
+    let mut done: List[bool] = list.with_capacity(COLD_STREAMS)
+    for _ in 0u64 .. COLD_STREAMS {
+        list.push(mut requests, list.with_capacity(COLD_REQUEST))
+        list.push(mut responses, list.with_capacity(COLD_RESPONSE))
+        list.push(mut done, false)
+    }
+    let mut packets = 0u64
+    let mut completed = 0u64
+    for ms in 0u64 .. 1000 {
+        let now = ms * MS
+        let slot = ms % COLD_ONE_WAY
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut at_server, now)
+        cold_deliver(mut client, SERVER_ADDR, now, mut to_client[slot], mut at_client)
+        cold_deliver(mut server, CLIENT_ADDR, now, mut to_server[slot], mut at_server)
+        for ev in at_client {
+            match ev {
+                Connected(..) => {
+                    for i in 0u64 .. COLD_STREAMS {
+                        let id = result.unwrap(quic.open(mut client, c, true))
+                        let expected: quic.StreamId = StreamId(i * 4)
+                        assert(id == expected)
+                        assert(result.unwrap(
+                            quic.write(mut client, c, id, pattern(COLD_REQUEST, i), true)) ==
+                            COLD_REQUEST)
+                    }
+                },
+                Readable(_, id) => {
+                    let quic.StreamId(raw) = id
+                    let i = raw / 4
+                    if !done[i] && result.unwrap(quic.read(mut client, c, id, mut responses[i])) {
+                        let expected = pattern(COLD_RESPONSE, i + COLD_STREAMS)
+                        assert(responses[i] == expected && std.sha256.hash(responses[i]) ==
+                            std.sha256.hash(expected))
+                        done[i] = true
+                        completed += 1
+                    }
+                },
+                Closed(..) => fail("client closed before the cold transfer finished"),
+                _ => (),
+            }
+        }
+        for ev in at_server {
+            match ev {
+                Readable(s, id) => {
+                    let quic.StreamId(raw) = id
+                    let i = raw / 4
+                    if list.len(requests[i]) < COLD_REQUEST && result.unwrap(
+                        quic.read(mut server, s, id, mut requests[i])) {
+                        assert(requests[i] == pattern(COLD_REQUEST, i))
+                        assert(result.unwrap(quic.write(mut server, s, id,
+                            pattern(COLD_RESPONSE, i + COLD_STREAMS), true)) == COLD_RESPONSE)
+                    }
+                },
+                Closed(..) => fail("server closed before the cold transfer finished"),
+                _ => (),
+            }
+        }
+        if completed == COLD_STREAMS {
+            return (ms, packets)
+        }
+        list.clear(mut at_client)
+        list.clear(mut at_server)
+        packets += cold_send(mut client, now, mut to_server[slot], mut wire, mut tx)
+        packets += cold_send(mut server, now, mut to_client[slot], mut wire, mut tx)
+    }
+    fail("cold transfer did not finish in one simulated second")
+}
+
+/// Time advances by 1 ms and a datagram arrives exactly 20 ticks after it was sent.
+/// Both peers start cold. Stream IDs and every byte in each finished body are checked.
+@test
+fn cold_transfer_168_streams_at_40ms_rtt() -> Result[(), ()] {
+    let (cubic_ms, cubic_packets) = cold_case(Cubic)
+    let (bbr_ms, bbr_packets) = cold_case(Bbr2)
+    let rtt = 2 * COLD_ONE_WAY
+    // RFC 9002 §7.2 starts at ten 1,200-byte datagrams. Each full ACK-clocked
+    // slow-start flight can double the window. The ideal ignores framing bytes.
+    let mut remaining = COLD_STREAMS * COLD_RESPONSE
+    let mut window = 10 * 1200u64
+    let mut flights = 0u64
+    while remaining > 0 {
+        remaining -= order.min(window, remaining)
+        window *= 2
+        flights += 1
+    }
+    // The first response arrives after the handshake and request, at two RTTs.
+    // Allow half an RTT of pacing beyond the ideal for CUBIC and one RTT for BBRv2.
+    let ideal = (1 + flights) * rtt
+    if cubic_ms > ideal + COLD_ONE_WAY || bbr_ms > ideal + rtt || cubic_packets > 250 ||
+        bbr_packets > 250 {
+        fail(
+            "Cubic \(cubic_ms) ms \(cubic_packets) packets, BBRv2 \(bbr_ms) ms \(bbr_packets) packets")
+    }
+    Ok(())
+}

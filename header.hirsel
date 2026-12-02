@@ -187,9 +187,10 @@ pub fn read_open_header(input: Bytes, h: Header) -> Result[OpenHeader, CodecErro
     let payload_at = h.body.at + len
     let n = uint(input, Span(at: h.body.at, len: len))
     let short = h.kind == OneRtt
-    Ok(OpenHeader(number: Number(truncated: n, size: size), aad: Span(at: h.packet.at,
-        len: payload_at - h.packet.at), payload: Span(at: payload_at, len: h.body.len - len),
-        spin: short && (first & 0x20) != 0, key_phase: short && (first & 0x04) != 0))
+    Ok(OpenHeader(number: Number(truncated: n, size: size),
+        aad: Span(at: h.packet.at, len: payload_at - h.packet.at),
+        payload: Span(at: payload_at, len: h.body.len - len), spin: short && (first & 0x20) != 0,
+        key_phase: short && (first & 0x04) != 0))
 }
 
 /// Reserved bits are a connection error only after packet authentication (RFC 9000 §17).

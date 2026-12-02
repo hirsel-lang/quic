@@ -169,8 +169,8 @@ fn receive_reset(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, 
                     release = order.max(r.read, prev.reliable) - order.max(r.read, reliable)
                     trim_runs_above(mut r.runs, reliable)
                     release_pages_from(mut st.pool, mut r, reliable)
-                    r.reset = Some(StreamReset(code: code, reliable: reliable,
-                        final_size: final_size))
+                    r.reset = Some(
+                        StreamReset(code: code, reliable: reliable, final_size: final_size))
                 }
             },
             None => {

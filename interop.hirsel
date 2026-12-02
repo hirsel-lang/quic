@@ -81,8 +81,8 @@ fn identity(r: Random) -> (quic.handshake.Identity, Bytes) {
     let start = option.unwrap(std.time.from_unix(1704067200, 0))
     let end = option.unwrap(std.time.from_unix(2524608000, 0))
     let mut der: Bytes = list.new()
-    result.unwrap(std.x509_build.self_signed_p256(mut der, key, r, point, 1, "localhost", start,
-        end))
+    result.unwrap(
+        std.x509_build.self_signed_p256(mut der, key, r, point, 1, "localhost", start, end))
     let mut chain: List[Bytes] = list.with_capacity(1)
     list.push(mut chain, clone(der))
     let server_key = result.unwrap(secret.narrow(key, "tls_serve"))
@@ -197,8 +197,9 @@ fn endpoint_config(r: Random, retry: bool) -> quic.EndpointConfig {
         Always
     } else {
         Never
-    }), ack: quic.ack_defaults(), path: quic.path_defaults(), reset_key: result.unwrap(secret.seal(
-        take reset, "mac")), token_key: result.unwrap(secret.seal(take token, "kdf")),
+    }), ack: quic.ack_defaults(), path: quic.path_defaults(),
+        reset_key: result.unwrap(secret.seal(take reset, "mac")),
+        token_key: result.unwrap(secret.seal(take token, "kdf")),
         limits: quic.EndpointLimits(connections: 4, unvalidated: 4, datagram_bytes: 0))
 }
 
@@ -328,8 +329,8 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
             None => false,
         }
         let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
-        list.push(mut profiles, quic.ListenerProfile(identity: Some(take id), transport: transport(
-            take client_pins, transfer)))
+        list.push(mut profiles, quic.ListenerProfile(identity: Some(take id),
+            transport: transport(take client_pins, transfer)))
         result.unwrap(quic.endpoint(r, endpoint_config(r, retry), take profiles))
     }
     let mut data: Bytes = list.with_capacity(16 * 2048)

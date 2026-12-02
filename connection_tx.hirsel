@@ -174,9 +174,15 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
         closed = true
     } else {
         let ack_owed = s.ack_pending && !s.ack_staged
-        let piggyback_ack = !ack_owed && kind != OneRtt && list.len(s.received) > 0 && (send ||
-            probe) && can_elicit && ((cap > 32 && (list.len(s.resend) != 0 || list.len(
-            s.crypto_out) > s.crypto_committed)) || (probe && cap > 16))
+        let want_piggyback = if kind == OneRtt {
+            // Use an already scheduled data packet instead of a separate delayed ACK.
+            s.ack_due != None
+        } else {
+            (cap > 32 && (list.len(s.resend) != 0 || list.len(s.crypto_out) >
+                s.crypto_committed)) || (probe && cap > 16)
+        }
+        let piggyback_ack = !ack_owed && !s.ack_staged && list.len(s.received) > 0 && (send ||
+            probe) && can_elicit && want_piggyback
         if ack_owed || piggyback_ack {
             // RFC 9000 §13.2.5: the delay since the largest packet arrived, in units of
             // 2^ack_delay_exponent microseconds. RFC 9002 §5.3 lets Initial and
@@ -194,8 +200,8 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
             }
             let mut count = list.len(s.received)
             while count > 0 {
-                if let Ok(()) = codec.write_ack_ranges(mut buf, delay, list.slice(s.received, 0,
-                    count), ecn, end - list.len(buf)) {
+                if let Ok(()) = codec.write_ack_ranges(mut buf, delay,
+                    list.slice(s.received, 0, count), ecn, end - list.len(buf)) {
                     ack = true
                     break
                 }
@@ -227,8 +233,8 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
                 }
             } else if list.len(s.crypto_out) > s.crypto_committed && room > 0 {
                 let len = order.min(list.len(s.crypto_out) - s.crypto_committed, room)
-                let frame: codec.Frame = Crypto(offset: s.crypto_committed, data: codec.Span(
-                    at: s.crypto_committed, len: len))
+                let frame: codec.Frame = Crypto(offset: s.crypto_committed,
+                    data: codec.Span(at: s.crypto_committed, len: len))
                 if let Ok(()) = codec.write_frame(mut buf, frame, s.crypto_out) {
                     crypto_end += len
                     eliciting = true

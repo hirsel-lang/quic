@@ -50,7 +50,7 @@ fn short_trigger(n: u64) -> Bytes {
 /// A long-header (Handshake, version 1) trigger of `n` bytes for no connection.
 fn long_trigger(n: u64) -> Bytes {
     let mut d = short_trigger(n)
-    let prefix =[0xe0u8, 0u8, 0u8, 0u8, 1u8, 8u8]
+    let prefix = [0xe0u8, 0u8, 0u8, 0u8, 1u8, 8u8]
     for i in 0u64 .. order.min(n, 6) {
         d[i] = prefix[i]
     }
@@ -141,8 +141,8 @@ fn stateless_reset_redraws_rejected_length() -> Result[(), ()] {
     list.push(mut draws, 1)
     list.fill(mut draws, 7, 0)
     list.fill(mut draws, 28, 0)
-    let mut sampled = result.unwrap(quic.endpoint(provide.random_tape(take draws),
-        endpoint_config(), list.new()))
+    let mut sampled = result.unwrap(
+        quic.endpoint(provide.random_tape(take draws), endpoint_config(), list.new()))
     let mut sampled_events: List[quic.Event] = list.new()
     deliver(mut sampled, 1, CLIENT_ADDR, short_trigger(46), mut sampled_events)
     let sampled_replies = drain(mut sampled, 1)
@@ -172,8 +172,8 @@ fn reset_lengths() {
                 fail("exactly one reset per short-header trigger")
             }
             check_reset_length(n, list.len(replies[0]))
-            if replies[0][0] & 0xc0 != 0x40 || tail(replies[0]) != expected_token(clone(list.slice(
-                trigger, 1, 9))) {
+            if replies[0][0] & 0xc0 != 0x40 || tail(replies[0]) != expected_token(
+                clone(list.slice(trigger, 1, 9))) {
                 fail("the reset ends in the token of the trigger's CID")
             }
         }

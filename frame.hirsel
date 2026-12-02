@@ -186,15 +186,15 @@ fn frame_body(input: Bytes, mut c: Cursor, t: u64, mut ack_ranges: List[AckRange
             let stream = varint(input, mut c)?
             Ok(MaxStreamData(stream: stream, limit: varint(input, mut c)?))
         },
-        0x12 ..= 0x13 => Ok(MaxStreams(bidi: t == 0x12, limit: stream_limit(varint(input,
-            mut c)?)?)),
+        0x12 ..= 0x13 => Ok(
+            MaxStreams(bidi: t == 0x12, limit: stream_limit(varint(input, mut c)?)?)),
         0x14 => Ok(DataBlocked(varint(input, mut c)?)),
         0x15 => {
             let stream = varint(input, mut c)?
             Ok(StreamDataBlocked(stream: stream, limit: varint(input, mut c)?))
         },
-        0x16 ..= 0x17 => Ok(StreamsBlocked(bidi: t == 0x16, limit: stream_limit(varint(input,
-            mut c)?)?)),
+        0x16 ..= 0x17 => Ok(
+            StreamsBlocked(bidi: t == 0x16, limit: stream_limit(varint(input, mut c)?)?)),
         0x18 => read_new_cid(input, mut c),
         0x19 => Ok(RetireConnectionId(varint(input, mut c)?)),
         0x1a => Ok(PathChallenge(take_span(mut c, 8)?)),

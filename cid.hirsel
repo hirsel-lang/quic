@@ -62,8 +62,8 @@ fn no_cids() -> Cids {
 
 /// Seq 0, the CID the handshake used, issued with the connection.
 fn first_cid(mut cids: Cids, id: CidKey) {
-    list.push(mut cids.issued, IssuedCid(seq: 0, id: id, frame: [0; 47], frame_len: 0,
-        pending: false))
+    list.push(mut cids.issued,
+        IssuedCid(seq: 0, id: id, frame: [0; 47], frame_len: 0, pending: false))
     cids.next_seq = 1
 }
 

@@ -65,9 +65,9 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
     push_path_frame(mut c.application.challenge_out, 0x1a, challenge)
     c.application.hold_data = true
     let pto = recovery.pto(c.recovery)
-    c.probe = Some(PathProbe(challenge: take challenge, prior: prior, resend_at: deadline_after(now,
-        pto), deadline: deadline_after(now, order.max(int.saturating_mul(3, pto),
-        SIX_INITIAL_RTT))))
+    c.probe = Some(PathProbe(challenge: take challenge, prior: prior,
+        resend_at: deadline_after(now, pto),
+        deadline: deadline_after(now, order.max(int.saturating_mul(3, pto), SIX_INITIAL_RTT))))
 }
 
 /// The current address is validated: stream data flows again.
@@ -195,8 +195,8 @@ fn stage_path_replies(mut staged: List[Staged], mut c: Connection, slot: u64, no
         let p = StagedPacket(number: number, size: size, crypto_at: at, crypto_end: at,
             resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
             path_reply: Some(i), mtu_probe: false, stream: false, frame_start: 0, frame_len: 0)
-        list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to,
-            packet: p))
+        list.push(mut staged,
+            Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to, packet: p))
         list.push(mut tx, Transmit(to: reply.to, at: start, len: size, ecn: ecn, send_at: now))
         if reply.to == c.peer {
             current_room -= order.min(current_room, size)

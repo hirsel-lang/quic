@@ -219,8 +219,8 @@ fn stage_level(mut staged: List[Staged], mut staged_frames: List[SentFrame], mut
     let more = p.frame_len > 0
     let eliciting = p.eliciting
     list.push(mut staged, Packet(slot: slot, handle: handle, kind: kind, to: peer, packet: p))
-    list.push(mut tx, Transmit(to: peer, at: start, len: list.len(out) - start, ecn: ecn,
-        send_at: now))
+    list.push(mut tx,
+        Transmit(to: peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now))
     (size, more, eliciting)
 }
 
@@ -431,8 +431,8 @@ fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, to: Addr, 
                     }
                     list.push(mut c.streams.inflight_frames, f)
                 }
-                list.push(mut c.streams.inflight, SentPacket(number: p.number, start: start,
-                    len: p.frame_len))
+                list.push(mut c.streams.inflight,
+                    SentPacket(number: p.number, start: start, len: p.frame_len))
             }
         },
     }

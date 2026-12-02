@@ -28,10 +28,10 @@ pub type AckPolicy: cross {
 }
 
 pub type AckSettings {
-    /// Default 1 packet. Application ACKs may wait for a second ack-eliciting packet.
+    /// Default 2 packets. Application ACKs may wait for a second ack-eliciting packet.
     /// A value outside 1 through 2 refuses with AckEvery. Initial and Handshake always ACK immediately.
     ack_every: Option[u8],
-    /// Default 25 milliseconds. The local advertised limit is 0 through 16,383.
+    /// Default 2 milliseconds. The local advertised limit is 0 through 16,383.
     /// A value outside that range refuses with AckDelay. Zero makes application ACKs immediate.
     max_ack_delay: Option[u16],
     /// Default 64 retained packet-number ranges in each space. Values outside 1 through 64
@@ -360,9 +360,10 @@ fn new_connection(handle: ConnectionHandle, side: schedule.Side, peer: Addr, tak
         streams: no_streams(path.stream_tie_order), reset: b"", peer_reset: None,
         validated: !server, path_received: 0, path_sent: 0, keys: no_key_update(), probe: None,
         path_replies: list.new(), probing_only: false, stream_packets: 0, mtu: base_mtu(),
-        path: path, datagram_due: None, release_due: None, tx_payload: list.with_capacity(order.max(
-        int.widen(mtu), BASE_MTU)), rx_ack_ranges: list.with_capacity(64),
-        ack_acked: list.with_capacity(order.min(cap, 128)), ack_lost: list.with_capacity(16))
+        path: path, datagram_due: None, release_due: None,
+        tx_payload: list.with_capacity(order.max(int.widen(mtu), BASE_MTU)),
+        rx_ack_ranges: list.with_capacity(64), ack_acked: list.with_capacity(order.min(cap, 128)),
+        ack_lost: list.with_capacity(16))
     refresh_idle(mut c, now)
     Ok(take c)
 }

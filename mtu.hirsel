@@ -49,10 +49,10 @@ pub fn bind_path(settings: PathSettings) -> Result[PathPolicy, PathError] {
         Some(value) => value,
         None => d.datagram_expiry,
     }
-    let path = PathPolicy(datagram_expiry: expiry, stream_tie_order: setting_default(
-        settings.stream_tie_order, d.stream_tie_order), pmtu_probes: setting_default(
-        settings.pmtu_probes, d.pmtu_probes), reprobe_ns: setting_default(settings.reprobe_ns,
-        d.reprobe_ns))
+    let path = PathPolicy(datagram_expiry: expiry,
+        stream_tie_order: setting_default(settings.stream_tie_order, d.stream_tie_order),
+        pmtu_probes: setting_default(settings.pmtu_probes, d.pmtu_probes),
+        reprobe_ns: setting_default(settings.reprobe_ns, d.reprobe_ns))
     check_path_settings(path)?
     Ok(path)
 }
@@ -233,7 +233,7 @@ fn stage_mtu_probe(mut staged: List[Staged], mut c: Connection, now: u64, slot: 
         resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
         path_reply: None, mtu_probe: true, stream: false, frame_start: 0, frame_len: 0)
     list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: c.peer, packet: p))
-    list.push(mut tx, Transmit(to: c.peer, at: start, len: list.len(out) - start, ecn: ecn,
-        send_at: now))
+    list.push(mut tx,
+        Transmit(to: c.peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now))
     false
 }

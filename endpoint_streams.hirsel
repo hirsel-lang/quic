@@ -173,8 +173,8 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
     let mut waiting = false
     let mut stream_blocked = false
     if let Some(mut s) = st.list[i].send {
-        n = order.min(order.min(list.len(data), memory), order.min(headroom(s.credit, s.written),
-            connection))
+        n = order.min(order.min(list.len(data), memory),
+            order.min(headroom(s.credit, s.written), connection))
         if n > 0 {
             if list.len(s.pieces) == list.capacity(s.pieces) && s.head > 0 {
                 compact_pieces(mut s)
@@ -182,8 +182,8 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
             let mut owned: Bytes = list.with_capacity(n)
             list.append(mut owned, list.slice(data, 0, n))
             charge = round8(n)
-            list.push(mut s.pieces, Piece(offset: s.written, len: n, data: Owned(take owned),
-                charge: charge))
+            list.push(mut s.pieces,
+                Piece(offset: s.written, len: n, data: Owned(take owned), charge: charge))
             s.written += n
             active = true
         }
@@ -251,8 +251,8 @@ fn write_shared_in(mut st: Streams, id: u64, take data: PayloadSlice, fin: bool,
                 compact_pieces(mut s)
             }
             let slice = option.unwrap(payload_trim_range(take data, 0, n))
-            list.push(mut s.pieces, Piece(offset: s.written, len: n, data: Held(take slice),
-                charge: charge))
+            list.push(mut s.pieces,
+                Piece(offset: s.written, len: n, data: Held(take slice), charge: charge))
             s.written += n
             active = true
         }

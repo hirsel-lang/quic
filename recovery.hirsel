@@ -132,11 +132,12 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         smoothed_rtt: INITIAL_RTT, rttvar: INITIAL_RTT / 2, min_rtt: 0, first_sample: None,
         max_ack_delay: 0, confirmed: false, handshake_keys: false, handshake_acked: false,
         pto_count: 0, timer: None, tracks: take tracks, window: initial, ssthresh: None,
-        recovery_start: None, in_flight: 0, app_limited: false, cubic: Cubic(w_max: 0, k_ms: 0,
-        epoch: None, cwnd_epoch: 0, w_est: 0, prior: 0), hystart: Hystart(phase: SlowStart,
-        window_end: None, last_min: None, current_min: None, samples: 0), bbr: bbr_new(0),
-        ecn: Testing, next_seq: 0, tokens: BURST_PACKETS * mss, refilled: None, collapsed: false,
-        newly_buf: list.new(), lost_buf: list.new(), ack_range_checks: 0)
+        recovery_start: None, in_flight: 0, app_limited: false,
+        cubic: Cubic(w_max: 0, k_ms: 0, epoch: None, cwnd_epoch: 0, w_est: 0, prior: 0),
+        hystart: Hystart(phase: SlowStart, window_end: None, last_min: None, current_min: None,
+        samples: 0), bbr: bbr_new(0, initial), ecn: Testing, next_seq: 0, tokens: BURST_PACKETS *
+        mss, refilled: None, collapsed: false, newly_buf: list.new(), lost_buf: list.new(),
+        ack_range_checks: 0)
 }
 
 /// Total ACK-range comparisons performed by `on_ack`.
@@ -172,7 +173,7 @@ pub fn new_path(mut r: Recovery) {
     r.cubic = Cubic(w_max: 0, k_ms: 0, epoch: None, cwnd_epoch: 0, w_est: 0, prior: 0)
     r.hystart = Hystart(phase: SlowStart, window_end: None, last_min: None, current_min: None,
         samples: 0)
-    r.bbr = bbr_new(r.next_seq)
+    r.bbr = bbr_new(r.next_seq, r.window)
     r.ecn = Testing
     r.tokens = BURST_PACKETS * r.mss
     r.refilled = None
@@ -313,8 +314,8 @@ pub fn on_sent(mut r: Recovery, now: u64, space: u64, number: u64, size: u64, el
     r.tracks[space].last_number = Some(number)
     let inflight = r.in_flight
     let delivery: Option[BbrSample] = match r.algorithm {
-        Bbr2 if space == APPLICATION && in_flight && eliciting && !probe => Some(bbr_sent(mut r.bbr,
-            now, inflight, size, r.app_limited)),
+        Bbr2 if space == APPLICATION && in_flight && eliciting && !probe => Some(
+            bbr_sent(mut r.bbr, now, inflight, size, r.app_limited)),
         _ => None,
     }
     list.push(mut r.tracks[space].sent, Sent(number: number, prev: prev, seq: seq, time: now,
@@ -562,7 +563,7 @@ fn on_lost(mut r: Recovery, now: u64) {
                         r.window = 2 * r.mss
                         r.recovery_start = None
                         r.cubic.epoch = None
-                        r.bbr = bbr_new(r.next_seq)
+                        r.bbr = bbr_new(r.next_seq, r.window)
                         r.collapsed = true
                         return
                     }
@@ -730,6 +731,10 @@ fn bbr_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
         }
     }
     if let Some((delivery, sent)) = latest {
+        // Startup compares the delivery rate with the pacing rate already in use.
+        if r.bbr.rate == 0 {
+            r.bbr.rate = bbr_pacing_rate(r)
+        }
         let rtt = if sampled {
             r.latest_rtt
         } else {
@@ -739,7 +744,7 @@ fn bbr_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
     }
 }
 
-fn slow_start(r: Recovery) -> bool {
+fn slow_start(r: Recovery) -> bool noalloc {
     match r.ssthresh {
         Some(s) => r.window < s,
         None => true,
@@ -812,8 +817,8 @@ fn hystart_sample(mut r: Recovery) {
             let Some(last) = r.hystart.last_min else {
                 return
             }
-            let thresh = order.max(MIN_RTT_THRESH, order.min(last / MIN_RTT_DIVISOR,
-                MAX_RTT_THRESH))
+            let thresh = order.max(MIN_RTT_THRESH,
+                order.min(last / MIN_RTT_DIVISOR, MAX_RTT_THRESH))
             if current >= last + thresh {
                 r.hystart.phase = Css(rounds: 0, baseline: current)
             }
@@ -863,6 +868,14 @@ fn cubic_k(w_max: u64, cwnd_epoch: u64, mss: u64) -> u64 noalloc {
     }
     let (high, low) = int.mul_wide(w_max - cwnd_epoch, 2500000000)
     cube_root(div_wide(high, low, mss))
+}
+
+fn mul_div(n: u64, mul: u64, div: u64) -> u64 noalloc {
+    let (hi, lo) = int.mul_wide(n, mul)
+    if hi == 0 {
+        return lo / div
+    }
+    div_wide(hi, lo, div)
 }
 
 fn div_wide(high: u64, low: u64, d: u64) -> u64 noalloc {
@@ -1018,37 +1031,49 @@ fn tokens_at(r: Recovery, now: u64) -> u64 noalloc {
         return r.tokens
     }
     let elapsed = now - at
-    if let Bbr2 = r.algorithm {
-        let rate = bbr_pacing_rate(r)
-        return order.min(cap, int.saturating_add(r.tokens, bbr_mul_div(rate, elapsed, BBR_SECOND)))
-    }
-    if elapsed >= r.smoothed_rtt {
-        return cap
-    }
-    order.min(cap, r.tokens + r.window * elapsed / order.max(r.smoothed_rtt, 1))
+    let (numerator, denominator) = pacing_rate(r)
+    order.min(cap, int.saturating_add(r.tokens, mul_div(numerator, elapsed, denominator)))
 }
 
-/// The pacer (RFC 9002 §7.7): a bucket of 10 packets refilled at one window per
-/// smoothed RTT. None when `size` more after `pending` can go now, else the time.
+/// Pace the window-based controllers at two windows per RTT during slow start and
+/// at RFC 9002 §7.7's 1.25 gain in congestion avoidance. BBRv2 uses its delivery model.
+/// The bucket and congestion window cap bursts at both rates.
+fn pacing_rate(r: Recovery) -> (u64, u64) noalloc {
+    if let Bbr2 = r.algorithm {
+        return (bbr_pacing_rate(r), BBR_SECOND)
+    }
+    let credit = if slow_start(r) {
+        int.saturating_mul(2, r.window)
+    } else {
+        int.saturating_add(r.window, r.window / 4)
+    }
+    (credit, order.max(r.smoothed_rtt, 1))
+}
+
+/// None when `size` more bytes after `pending` can leave now, otherwise the earliest time.
 pub fn pacing_delay(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u64] noalloc {
     let tokens = tokens_at(r, now)
     if tokens >= pending + size {
         return None
     }
     let short = pending + size - tokens
-    if let Bbr2 = r.algorithm {
-        let rate = bbr_pacing_rate(r)
-        let delay = 1 + (short * BBR_SECOND - 1) / rate
-        return Some(int.saturating_add(now, delay))
+    let (numerator, denominator) = pacing_rate(r)
+    let (hi, lo) = int.mul_wide(short, denominator)
+    let before = if hi == 0 {
+        (lo - 1) / numerator
+    } else if lo != 0 {
+        div_wide(hi, lo - 1, numerator)
+    } else {
+        div_wide(hi - 1, 0xffffffffffffffff, numerator)
     }
-    Some(now + (short * r.smoothed_rtt + r.window - 1) / r.window)
+    Some(int.saturating_add(now, int.saturating_add(before, 1)))
 }
 
 fn bbr_pacing_rate(r: Recovery) -> u64 noalloc {
     if r.bbr.rate != 0 {
         return r.bbr.rate
     }
-    order.max(1u64, bbr_mul_div(r.window, 2770000000, order.max(r.smoothed_rtt, 1)))
+    order.max(1u64, mul_div(r.window, 2770000000, order.max(r.smoothed_rtt, 1)))
 }
 
 fn pace(mut r: Recovery, now: u64, size: u64) noalloc {

@@ -30,12 +30,12 @@ fn amp_end(take plan: AmpEnd) -> AmpTrace waits {
     let mut socket = take given
     let mut e = if client {
         let mut c = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
-        let _ = result.unwrap(quic.connect(mut c, 0, SIM_SERVER, "server", cert_pin(old_digest()),
-            None, long_idle()))
+        let _ = result.unwrap(
+            quic.connect(mut c, 0, SIM_SERVER, "server", cert_pin(old_digest()), None, long_idle()))
         take c
     } else {
-        result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(large_identity(),
-            long_idle())))
+        result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+            serving(large_identity(), long_idle())))
     }
     let mut trace = AmpTrace(steps: list.new())
     let mut events: List[quic.Event] = list.new()
@@ -119,10 +119,10 @@ fn amplification_never_exceeds_three(tasks: Tasks) -> Result[(), ()] waits {
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
     let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
-    let client_task = task.spawn(tasks, bytes 16777216, AmpEnd(client: true, clock,
-        socket: take client_socket), amp_end)
-    let server_task = task.spawn(tasks, bytes 16777216, AmpEnd(client: false, clock,
-        socket: take server_socket), amp_end)
+    let client_task = task.spawn(tasks, bytes 16777216,
+        AmpEnd(client: true, clock, socket: take client_socket), amp_end)
+    let server_task = task.spawn(tasks, bytes 16777216,
+        AmpEnd(client: false, clock, socket: take server_socket), amp_end)
     let _ = result.unwrap(task.join(take client_task))
     let s = result.unwrap(task.join(take server_task))
     result.unwrap(task.join(take served))
@@ -208,8 +208,8 @@ fn drain_sizes(mut e: quic.Endpoint, now: u64) -> List[u64] {
 /// trailing zero padding), and §14.1 (servers pad only ack-eliciting Initial packets).
 @test
 fn padded_initial_datagram_credits_full_udp_length() -> Result[(), ()] {
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(
-        large_identity(), long_idle())))
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(large_identity(), long_idle())))
     let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
     let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
         None, long_idle()))

@@ -176,11 +176,21 @@ fn write_frame_from(mut s: Send, id: u64, room: u64, turn: u64, mut payload: Byt
     } else {
         headroom(s.written, s.next)
     }
-    let header = 1 + varint_width(id) + varint_width(offset) + 2
-    if room <= header {
+    let fixed = if offset == 0 {
+        1 + varint_width(id)
+    } else {
+        1 + varint_width(id) + varint_width(offset)
+    }
+    if room <= fixed {
         return false
     }
-    let len = order.min(order.min(ready, room - header), STREAM_FRAME_MAX)
+    let with_length = room - fixed
+    let data_room = if with_length <= 65 {
+        order.min(63u64, with_length - 1)
+    } else {
+        with_length - 2
+    }
+    let len = order.min(order.min(ready, data_room), STREAM_FRAME_MAX)
     let last = !retransmit || list.len(s.resend) == 1
     let fin = s.fin_pending && last && offset + len == s.written && (retransmit || s.next + len ==
         s.written)
@@ -302,8 +312,8 @@ fn control_frames(mut st: Streams, is_confirmed: bool, cap: u64, mut payload: By
         MaxStreamsSent(true), cap, mut payload, mut frames) {
         st.bidi_limit_pending = false
     }
-    if st.uni_limit_pending && control(MaxStreams(bidi: false, limit: st.uni_limit), MaxStreamsSent(
-        false), cap, mut payload, mut frames) {
+    if st.uni_limit_pending && control(MaxStreams(bidi: false, limit: st.uni_limit),
+        MaxStreamsSent(false), cap, mut payload, mut frames) {
         st.uni_limit_pending = false
     }
     send_stream_limit_notice(mut st.local_bidi_notice, true, st.local_bidi_limit, cap, mut payload,
@@ -388,7 +398,7 @@ fn fill_streams(mut st: Streams, is_confirmed: bool, data: bool, cap: u64, mut p
     }
     control_frames(mut st, is_confirmed, cap, mut payload, mut frames)
     let mut preferred: Option[u64] = None
-    while cap - list.len(payload) > 4 {
+    while cap - list.len(payload) >= 3 {
         let stream = if data {
             next_stream(mut st, preferred)
         } else {

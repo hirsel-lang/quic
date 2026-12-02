@@ -128,16 +128,16 @@ fn apply_frame(mut c: Connection, now: u64, kind: codec.PacketKind, f: codec.Fra
             }
             Ok(ElicitsAck)
         },
-        TransportClose(code: code, frame_type: frame, ..) => Ok(PeerClose(Transport(code: code,
-            frame: frame))),
+        TransportClose(code: code, frame_type: frame, ..) => Ok(
+            PeerClose(Transport(code: code, frame: frame))),
         ApplicationClose(code: code, ..) => Ok(PeerClose(Application(code: code))),
         NewToken(token) => {
             if let Server = c.side {
                 return Error(Wire(0x0a, 0x07))
             }
             if let Some(name) = c.server_name {
-                c.address_token = Some(AddressToken(peer: c.peer, name: clone(name), wire: span(
-                    input, token)))
+                c.address_token = Some(
+                    AddressToken(peer: c.peer, name: clone(name), wire: span(input, token)))
             }
             Ok(ElicitsAck)
         },
@@ -306,8 +306,8 @@ fn accept_packet(mut c: Connection, now: u64, h: codec.Header, opened: OpenedPac
     match apply_packet(mut c, now, h.kind, plain, opened, from, datagram_len, profiles, random, mtu,
         ecn, mut events) {
         Ok(()) => (),
-        Error(Wire(code, frame)) => refuse(mut c, now, code, frame, Transport(code: code,
-            frame: frame), mut events),
+        Error(Wire(code, frame)) => refuse(mut c, now, code, frame,
+            Transport(code: code, frame: frame), mut events),
         Error(Tls(e)) => refuse(mut c, now, handshake.error_code(e), 0, tls_reason(e), mut events),
         Error(Lost(reason)) => return Error(reason),
     }

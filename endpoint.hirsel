@@ -528,8 +528,8 @@ pub fn connect_with_address_token(mut e: Endpoint, now: u64, to: Addr, take name
     let handle = reserve_handle(e)?
     let pages = receive_pages(t)?
     let original = random_id(e.random, 8)
-    let mut c = new_connection(handle, Client, to, next_local_id(e.issuer, e.config.member), clone(
-        original), clone(original), take original, take t, e.config.max_mtu, e.config.ack,
+    let mut c = new_connection(handle, Client, to, next_local_id(e.issuer, e.config.member),
+        clone(original), clone(original), take original, take t, e.config.max_mtu, e.config.ack,
         e.config.path, now)?
     if payload_room(Initial, c.peer_id, c.local_id, incoming_token, 1200) <= 17 {
         return Error(Config)

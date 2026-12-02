@@ -31,8 +31,8 @@ fn open_initial(mut wire: Bytes, receiver: schedule.Side, number: u64) -> (codec
         fail("RFC 9001 Initial packet number")
     }
     let opener = result.unwrap(schedule.opener(keys, Initial))
-    let len = result.unwrap(packet.open(opener, 0, number, mut wire, opened.aad.at,
-        opened.payload.at, b""))
+    let len = result.unwrap(
+        packet.open(opener, 0, number, mut wire, opened.aad.at, opened.payload.at, b""))
     (take h, codec.Span(at: opened.payload.at, len: len))
 }
 
@@ -166,7 +166,7 @@ fn retry_vector() {
 fn invalid_parameter_vectors() {
     let empty_ids = handshake.PeerConnectionIds(initial_source: b"", original_destination: None,
         retry_source: None)
-    let values: Inline[Bytes, 8] =[b"\x0f\x00\x0f\x00", b"\x0f\x00\x21\x00\x40\x21\x00",
+    let values: Inline[Bytes, 8] = [b"\x0f\x00\x0f\x00", b"\x0f\x00\x21\x00\x40\x21\x00",
         b"\x0f\x00\x00\x00", b"\x0f\x00\x03\x02\x44\xaf", b"\x0f\x00\x1d\x01\x00",
         b"\x0f\x00\x0e\x01\x01", b"\x0f\x00\x0a\x01\x15", b"\x0f\x00\x04\x02\x01\x00"]
     for bad in values {
@@ -175,9 +175,9 @@ fn invalid_parameter_vectors() {
             fail("invalid or duplicate transport parameter")
         }
     }
-    let retry_ids = handshake.PeerConnectionIds(initial_source: b"\xa1", original_destination: Some(
-        b"\xa2"), retry_source: Some(b"\xa3"))
-    let vectors: Inline[Bytes, 4] =[b"\x0f\x01\xa1\x00\x01\xa4\x10\x01\xa3",
+    let retry_ids = handshake.PeerConnectionIds(initial_source: b"\xa1",
+        original_destination: Some(b"\xa2"), retry_source: Some(b"\xa3"))
+    let vectors: Inline[Bytes, 4] = [b"\x0f\x01\xa1\x00\x01\xa4\x10\x01\xa3",
         b"\x0f\x01\xa1\x10\x01\xa3", b"\x0f\x01\xa1\x00\x01\xa2\x10\x01\xa4",
         b"\x0f\x01\xa1\x00\x01\xa2"]
     for bad in vectors {

@@ -128,8 +128,8 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
     // A PTO alone never changes the window (RFC 9002 §7.5).
     send(mut r, 600 * MS, 7, 1200)
     some("tail PTO", recovery.timer(r), 867343750)
-    let probes =[867343750u64, 1402031250u64, 2471406250u64]
-    let next =[1402031250u64, 2471406250u64, 4610156250u64]
+    let probes = [867343750u64, 1402031250u64, 2471406250u64]
+    let next = [1402031250u64, 2471406250u64, 4610156250u64]
     for i in 0u64 .. 3 {
         if let TimeoutProbe(s) = recovery.on_timeout(mut r, mut lost, probes[i]) {
             eq("probe space", s, recovery.APPLICATION)
@@ -236,7 +236,7 @@ fn cubic_matches_rfc9438() -> Result[(), ()] {
     //   1200 / CSS_GROWTH_DIVISOR 4 = 300: 33900, and ends CSS round 1.
     // rounds 4-7: 9 ACKs * 300 = +2700 each, RTT 120 >= baseline so CSS continues.
     //   End of round 7 is the fifth CSS round (CSS_ROUNDS): ssthresh = cwnd = 44700.
-    let expected =[13200u64, 24000u64, 33900u64, 36600u64, 39300u64, 42000u64, 44700u64]
+    let expected = [13200u64, 24000u64, 33900u64, 36600u64, 39300u64, 42000u64, 44700u64]
     for round in 1u64 .. 8 {
         let rtt = if round <= 2 {
             100 * MS
@@ -306,12 +306,12 @@ fn long_idle() -> quic.TransportConfig {
 fn sim_endpoint(client: bool) -> quic.Endpoint {
     if client {
         let mut e = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
-        let _ = result.unwrap(quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()),
-            None, long_idle()))
+        let _ = result.unwrap(
+            quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()), None, long_idle()))
         take e
     } else {
-        result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(p256_identity(
-            false), long_idle())))
+        result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+            serving(p256_identity(false), long_idle())))
     }
 }
 
@@ -418,16 +418,16 @@ fn loss_recovery_under_sim_udp(tasks: Tasks) -> Result[(), ()] waits {
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
     let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
-    let client_task = task.spawn(tasks, bytes 16777216, SimEnd(client: true, clock,
-        socket: take client_socket), sim_end)
-    let server_task = task.spawn(tasks, bytes 16777216, SimEnd(client: false, clock,
-        socket: take server_socket), sim_end)
+    let client_task = task.spawn(tasks, bytes 16777216,
+        SimEnd(client: true, clock, socket: take client_socket), sim_end)
+    let server_task = task.spawn(tasks, bytes 16777216,
+        SimEnd(client: false, clock, socket: take server_socket), sim_end)
     let c = result.unwrap(task.join(take client_task))
     let s = result.unwrap(task.join(take server_task))
     result.unwrap(task.join(take served))
     // Sends at 0, then PTOs at 999 (1 probe), 999 + 1998 = 2997 (2 probes) and
     // 2997 + 3996 = 6993 ms (2 probes).
-    let expected =[0u64, 999 * MS, 2997 * MS, 2997 * MS, 6993 * MS, 6993 * MS]
+    let expected = [0u64, 999 * MS, 2997 * MS, 2997 * MS, 6993 * MS, 6993 * MS]
     if list.len(c.sends) < 6 {
         fail("the client did not probe its lost Initial three times")
     }
@@ -486,8 +486,8 @@ fn send_all(mut e: quic.Endpoint, now: u64, server: bool, drop_done: bool, mut d
                 if server && drop_done && !dropped && first & 0x80 == 0 {
                     dropped = true
                 } else {
-                    list.push(mut path, Datagram(at: now + 10 * MS, to_server: !server, data: clone(
-                        list.slice(out, at, at + len))))
+                    list.push(mut path, Datagram(at: now + 10 * MS, to_server: !server,
+                        data: clone(list.slice(out, at, at + len))))
                 }
             }
         }
@@ -516,8 +516,8 @@ fn connected(events: List[quic.Event]) -> bool {
 /// RFC 9000 §13.3 (HANDSHAKE_DONE is sent again until acknowledged).
 @test
 fn handshake_done_is_retransmitted() -> Result[(), ()] {
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(
-        p256_identity(false), long_idle())))
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), long_idle())))
     let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
     let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
         None, long_idle()))
@@ -679,10 +679,10 @@ fn q9_flush(mut e: quic.Endpoint, mut socket: UdpSocket, now: u64, case: u64, mu
 fn q9_client(take plan: Q9Plan) -> Q9Trace waits {
     let Q9Plan(clock, socket: take given, case) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(50 + case), endpoint_config(),
-        list.new()))
-    let _ = result.unwrap(quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()), None,
-        q9_transport()))
+    let mut e = result.unwrap(
+        quic.endpoint(provide.random(50 + case), endpoint_config(), list.new()))
+    let _ = result.unwrap(
+        quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()), None, q9_transport()))
     let burst = match case {
         0 => 4u64,
         1 => 2u64,
@@ -770,8 +770,8 @@ fn q9_client(take plan: Q9Plan) -> Q9Trace waits {
 fn q9_server(take plan: Q9Plan) -> u64 waits {
     let Q9Plan(clock, socket: take given, ..) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(
-        p256_identity(false), q9_transport())))
+    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), q9_transport())))
     let mut opened = 0u64
     let mut events: List[quic.Event] = list.new()
     while host.mono_ns(clock) < Q9_END {
@@ -813,8 +813,8 @@ fn q9_end_to_end(tasks: Tasks) waits {
     for case in 0u64 .. 3 {
         let at = Addr(ip: V4(10, 0, 0, int.narrow(16 + case)), port: 4433)
         let (take socket, _) = result.unwrap(host.udp_bind(vnet, at, SIM_SOCKET))
-        list.push(mut clients, task.spawn(tasks, bytes 4194304, Q9Plan(clock, socket: take socket,
-            case: case), q9_client))
+        list.push(mut clients, task.spawn(tasks, bytes 4194304,
+            Q9Plan(clock, socket: take socket, case: case), q9_client))
     }
     // Joined last case first: traces[2 - case].
     let mut traces: List[Q9Trace] = list.new()
@@ -834,7 +834,7 @@ fn q9_end_to_end(tasks: Tasks) waits {
     // T + 20. p1's chunk leaves again at once; its ACK at T + 40 is for a packet sent at
     // T + 20 <= the recovery start, so no growth (B.5), and nothing is in flight after.
     let mut single: List[u64] = list.new()
-    for v in[0u64, 0u64, 0u64, 0u64, 20u64] {
+    for v in [0u64, 0u64, 0u64, 0u64, 20u64] {
         list.push(mut single, v * MS)
     }
     q9_case("single loss: sends from T, or cwnd 6000 at T + 20", traces[2], single, 20, 6000)
@@ -845,7 +845,7 @@ fn q9_end_to_end(tasks: Tasks) waits {
     // T + 66, so p2 is lost then (A.10) while p3 already settled the chunk. The PTO left
     // the window alone (§7.5); the loss halves it to 6000.
     let mut tail_sends: List[u64] = list.new()
-    for v in[0u64, 0u64, 46u64] {
+    for v in [0u64, 0u64, 46u64] {
         list.push(mut tail_sends, v * MS)
     }
     q9_case("tail loss: sends from T, or cwnd 6000 at T + 66", traces[1], tail_sends, 66, 6000)
@@ -857,7 +857,7 @@ fn q9_end_to_end(tasks: Tasks) waits {
     // the first RTT sample spanning 322 ms > 3 * 46 = 138 ms (§7.6.2): cwnd =
     // kMinimumWindow 2400 and the recovery period ends. The probes settled p1's chunk.
     let mut persistent: List[u64] = list.new()
-    for v in[0u64, 46u64, 138u64, 138u64, 322u64, 322u64, 690u64, 690u64] {
+    for v in [0u64, 46u64, 138u64, 138u64, 322u64, 322u64, 690u64, 690u64] {
         list.push(mut persistent, v * MS)
     }
     q9_case("persistent congestion: sends from T, or cwnd 2400 at T + 710", traces[0], persistent,

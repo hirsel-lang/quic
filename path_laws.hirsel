@@ -274,8 +274,8 @@ fn rebind_client(take plan: MovingEnd) -> RebindClient waits {
         quic.timeout(mut e, mut events, now)
         if let Some((c, id)) = stream {
             if written < REBIND_BYTES {
-                written += result.unwrap(quic.write(mut e, c, id, list.slice(data, written,
-                    REBIND_BYTES), false))
+                written += result.unwrap(
+                    quic.write(mut e, c, id, list.slice(data, written, REBIND_BYTES), false))
             } else if !fin_sent {
                 let _ = result.unwrap(quic.write(mut e, c, id, b"", true))
                 fin_sent = true
@@ -314,8 +314,8 @@ fn rebind_client(take plan: MovingEnd) -> RebindClient waits {
 fn rebind_server(take plan: RebindEnd) -> RebindServer waits {
     let RebindEnd(clock, socket: take given) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(
-        p256_identity(false), rebind_transport())))
+    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), rebind_transport())))
     let mut conn: Option[quic.ConnectionHandle] = None
     let mut stream: Option[quic.StreamId] = None
     let mut pending: Bytes = list.new()
@@ -403,8 +403,8 @@ fn port_rebind(tasks: Tasks) waits {
     let client_socket = result.unwrap(host.udp_open(vnet, false, SIM_SOCKET))
     let (take spare_socket, _) = result.unwrap(host.udp_bind(vnet, MOVED_SIM, SIM_SOCKET))
     let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
-    let client_task = task.spawn(tasks, bytes 16777216, MovingEnd(clock, socket: take client_socket,
-        spare: take spare_socket), rebind_client)
+    let client_task = task.spawn(tasks, bytes 16777216,
+        MovingEnd(clock, socket: take client_socket, spare: take spare_socket), rebind_client)
     let server_task = task.spawn(tasks, bytes 16777216, RebindEnd(clock,
         socket: take server_socket), rebind_server)
     let c = result.unwrap(task.join(take client_task))

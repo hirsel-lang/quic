@@ -267,8 +267,8 @@ pub fn max_datagram_payload(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     let Some(conn) = e.connections[i] else {
         return 0
     }
-    let room = order.min(conn.streams.peer_datagram, empty_packet_room(conn, int.widen(
-        e.config.max_mtu)))
+    let room = order.min(conn.streams.peer_datagram,
+        empty_packet_room(conn, int.widen(e.config.max_mtu)))
     if room < 2 {
         return 0
     }

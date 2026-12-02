@@ -259,8 +259,9 @@ fn client_retry(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: By
         let packet = list.slice(wire, h.packet.at, h.body.at)
         let tag = list.slice(wire, h.body.at, h.body.at + h.body.len)
         let mut empty: Bytes = list.new()
-        if let Error(_) = secret.aead_open(key, Aes128Gcm, Public(clone(bytebuf.as_bytes(
-            RETRY_NONCE))), retry_aad(c.original_id, packet), tag, mut empty) {
+        if let Error(_) = secret.aead_open(key, Aes128Gcm,
+            Public(clone(bytebuf.as_bytes(RETRY_NONCE))), retry_aad(c.original_id, packet), tag,
+            mut empty) {
             dropped(mut e.drops, PacketProtection)
             return
         }

@@ -26,7 +26,7 @@ fn bbr_test_transport() -> quic.TransportConfig {
 }
 
 fn bbr_test_send(mut socket: UdpSocket, to: Addr, wire: Bytes, ecn: u8) waits {
-    let tx: List[UdpTx] =[UdpTx(to, at: 0, len: list.len(wire), ecn, dscp: 0)]
+    let tx: List[UdpTx] = [UdpTx(to, at: 0, len: list.len(wire), ecn, dscp: 0)]
     if result.unwrap(host.udp_send(mut socket, wire, tx, Never)) != 1 {
         fail("bottleneck datagram did not leave")
     }
@@ -104,8 +104,8 @@ fn bbr_test_client(take plan: BbrTestEnd) -> () waits {
 fn bbr_test_server(take plan: BbrTestEnd) -> u64 waits {
     let BbrTestEnd(clock, socket: take given) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(
-        p256_identity(false), bbr_test_transport())))
+    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), bbr_test_transport())))
     let mut events: List[quic.Event] = list.new()
     let mut out: Bytes = list.with_capacity(64 * 1536)
     let mut delivered = 0u64
