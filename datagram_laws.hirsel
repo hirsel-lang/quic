@@ -274,7 +274,7 @@ fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
 // anything over 1,496, which drive drops.
 const MTU_PATH: u64 = 1496
 
-const MTU_SOCKET: UdpOptions = UdpOptions(slots: 64, slot_bytes: 1752)
+const MTU_SOCKET: UdpOptions = UdpOptions(slots: 64, slot_bytes: 1752, recv_bytes: 0, send_bytes: 0)
 
 const MTU_END: u64 = 10000 * MS
 
