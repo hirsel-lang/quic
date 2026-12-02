@@ -6,6 +6,7 @@ pub type Error: key =
     | UnsupportedExtension
     | ProtocolVersion
     | HandshakeFailure
+    | UnrecognizedName
     | NoApplicationProtocol
     | PinMismatch
     | BadCertificate
@@ -31,6 +32,7 @@ pub fn error_code(error: Error) -> u64 {
         ProtocolVersion => 0x146,
         MissingExtension => 0x16d,
         UnsupportedExtension => 0x16e,
+        UnrecognizedName => 0x170,
         CertificateRequired => 0x174,
         NoApplicationProtocol => 0x178,
     }

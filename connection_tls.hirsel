@@ -42,6 +42,29 @@ fn select_profile(profiles: List[Listener], offered: List[Bytes]) -> Option[u64]
     None
 }
 
+fn select_identity(profile: Listener, name: Option[String]) -> Option[handshake.Identity] {
+    if let Some(host) = name {
+        let mut key = string.from(host)
+        string.make_ascii_lower(mut key)
+        if let Some(identity) = map.get(profile.identities, key) {
+            return Some(share_identity(identity))
+        }
+        if let Some((label, suffix)) = std.string.split_once(key, ".") {
+            if let Ok(_) = std.dns.name(label) {
+                let mut wildcard = string.from("*.")
+                string.push(mut wildcard, suffix)
+                if let Some(identity) = map.get(profile.identities, wildcard) {
+                    return Some(share_identity(identity))
+                }
+            }
+        }
+    }
+    match profile.default_identity {
+        Some(identity) => Some(share_identity(identity)),
+        None => None,
+    }
+}
+
 /// The complete ClientHello selects the listener profile. Its transport, receive pool,
 /// client pins and identity apply from here on. Nothing of a profile applies earlier.
 fn accept_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Random, mtu: u16,
@@ -51,6 +74,16 @@ fn accept_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ran
         return Error(Tls(NoApplicationProtocol))
     }
     let profile = profiles[chosen]
+    let name = match offer.name {
+        Some(offered) => {
+            let sni = string.from_utf8(clone(offered)) ?=> |_| Tls(UnrecognizedName)
+            Some(take sni)
+        },
+        None => None,
+    }
+    let Some(take identity) = select_identity(profile, name) else {
+        return Error(Tls(UnrecognizedName))
+    }
     if let Error(_) = reserve_pool(mut c.streams, profile.receive_pages) {
         start_draining(mut c, now)
         return Error(Lost(ReceiveBuffer))
@@ -66,14 +99,14 @@ fn accept_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ran
         p.stateless_reset_token = Some(clone(c.reset))
     }
     let config = handshake.ServerConfig(protocol: clone(profile.alpn), suites: suites(),
-        identity: share_identity(profile.id), client_pins: clone(c.transport.client_pins),
-        parameters: take p)
+        identity: take identity, client_pins: clone(c.transport.client_pins), parameters: take p)
     let (initial_state, flight) = handshake.accept_client(random, config, ids, wire, offer) ?=> Tls
     let mut h = take initial_state
     if !install_handshake(mut c.encrypted, mut h) {
         return Error(Tls(LocalFailure))
     }
     c.tls = Some(take h)
+    c.server_name = take name
     queue_flight(mut c, take flight)
     Ok(())
 }

@@ -1,5 +1,7 @@
 pub type Pin = Spki(Inline[u8, 32]) | Cert(Inline[u8, 32])
 
+/// A DER certificate chain, leaf first, and its private key. Serving requires
+/// tls_serve. Client authentication requires sign for the matching algorithm.
 pub type Identity: send = Identity(chain: List[Bytes], key: Secret, alg: SignAlg)
 
 fn check_pins(certificate: Bytes, pins: List[Pin]) -> Result[Pin, Error] {
@@ -128,9 +130,12 @@ fn certificate_verify(id: Identity, random: Random, of: schedule.Side, hash: Byt
         Identity(key: key, alg: alg, ..) => (key, alg),
     }
     let scheme = signature_code(alg)?
-    let message = verify_content(of, hash)
     let mut raw: Bytes = list.with_capacity(64)
-    if let Error(_) = secret.sign(key, alg, random, message, mut raw) {
+    let signed = match of {
+        Server => secret.sign_tls_server_verify(key, alg, random, hash, mut raw),
+        Client => secret.sign(key, alg, random, verify_content(Client, hash), mut raw),
+    }
+    if let Error(_) = signed {
         return Error(LocalFailure)
     }
     let signature = match alg {

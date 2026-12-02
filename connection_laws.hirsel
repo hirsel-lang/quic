@@ -22,7 +22,7 @@ fn transport_config(take pins: Option[List[handshake.Pin]]) -> quic.TransportCon
 fn serving(take identity: handshake.Identity, take transport: quic.TransportConfig) -> List[
     quic.ListenerProfile] {
     let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
-    list.push(mut profiles, quic.ListenerProfile(identity: take identity,
+    list.push(mut profiles, quic.ListenerProfile(identity: Some(take identity),
         transport: take transport))
     take profiles
 }
@@ -66,7 +66,7 @@ fn client_pin_case(take required: List[handshake.Pin], with_identity: bool, expe
     let mut server = qs3_server(Some(take required))
     let mut client = qs3_client()
     let identity: Option[handshake.Identity] = if with_identity {
-        Some(p256_identity(true))
+        Some(p256_identity_for(true, "sign(p256)"))
     } else {
         None
     }
@@ -160,9 +160,9 @@ fn profile_transport(take alpn: String, idle_ms: u32, bidi: u64, uni: u64, datag
 // streams and no datagrams, idles at 7 s and pins the old leaf.
 fn profile_server() -> quic.Endpoint {
     let mut profiles: List[quic.ListenerProfile] = list.with_capacity(2)
-    list.push(mut profiles, quic.ListenerProfile(identity: p256_identity(false),
+    list.push(mut profiles, quic.ListenerProfile(identity: Some(p256_identity(false)),
         transport: profile_transport("law-a", 5000, 0, 0, 1200, Some(cert_pin(rotated_digest())))))
-    list.push(mut profiles, quic.ListenerProfile(identity: p256_identity(false),
+    list.push(mut profiles, quic.ListenerProfile(identity: Some(p256_identity(false)),
         transport: profile_transport("law-b", 7000, 3, 2, 0, Some(cert_pin(old_digest())))))
     result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), take profiles))
 }
@@ -180,7 +180,7 @@ fn profile_dial(take offer: List[String], rotated: bool) -> ProfileDial {
     let mut t = transport_config(None)
     t.alpn = take offer
     let handle = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
-        old_digest()), Some(p256_identity(rotated)), take t))
+        old_digest()), Some(p256_identity_for(rotated, "sign(p256)")), take t))
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     for now in 1u64 .. 8 {
@@ -639,5 +639,126 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
     if probes == 0 {
         fail("indexed PTO timer did not fire for reused-slot connection")
     }
+    Ok(())
+}
+
+fn tls_serve_only(take identity: handshake.Identity, digest: Inline[u8, 32]) {
+    {
+        let Identity(key: key, alg: alg, ..) = view identity
+        let mut signature: Bytes = list.with_capacity(64)
+        let Error(Denied) = secret.sign(key, alg, provide.random(89), b"arbitrary message",
+            mut signature) else {
+            fail("server key can sign outside TLS")
+        }
+    }
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(
+        take identity, transport_config(None))))
+    let mut client = qs3_client()
+    let handle = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(digest),
+        None, transport_config(None)))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    for now in 1u64 .. 8 {
+        pipe(mut client, mut server, CLIENT_ADDR, now, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, now, mut at_client)
+    }
+    assert(list.len(at_server) == 1)
+    if let Closed(_, Transport(code: 1, frame: 0)) = at_server[0] {
+        fail("server CertificateVerify failed with a tls_serve-only key")
+    }
+    let _ = connected_peer(at_server[0])
+    assert(list.len(at_client) == 1)
+    assert(connected_peer(at_client[0]) == handle)
+    let Some(Cert(served_pin)) = quic.peer_pin(client, handle) else {
+        fail("missing authenticated certificate pin")
+    }
+    assert(served_pin == digest)
+}
+
+@test
+fn connection_tls_serve_only_p256() -> Result[(), ()] {
+    tls_serve_only(p256_identity_for(false, "tls_serve"), old_digest())
+    Ok(())
+}
+
+@test
+fn connection_tls_serve_only_ed25519() -> Result[(), ()] {
+    tls_serve_only(ed25519_identity("tls_serve"), std.sha256.hash(cert_ed25519()))
+    Ok(())
+}
+
+fn sni_dial(mut server: quic.Endpoint, mut clock: u64, name: String, pin: Inline[u8, 32],
+    expected: Option[String], accepted: bool) {
+    let mut client = result.unwrap(quic.endpoint(provide.random(clock), endpoint_config(),
+        list.new()))
+    let handle = result.unwrap(quic.connect(mut client, clock, SERVER_ADDR, string.from(name),
+        cert_pin(pin), None, transport_config(None)))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    for _ in 0u64 .. 7 {
+        clock += 1000000
+        pipe(mut client, mut server, CLIENT_ADDR, clock, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, clock, mut at_client)
+    }
+    assert(list.len(at_server) == 1 && list.len(at_client) == 1)
+    if accepted {
+        let peer = connected_peer(at_server[0])
+        assert(quic.server_name(server, peer) == expected)
+        assert(connected_peer(at_client[0]) == handle)
+        let Some(Cert(served_pin)) = quic.peer_pin(client, handle) else {
+            fail("missing authenticated certificate pin")
+        }
+        assert(served_pin == pin)
+        quic.close(mut server, peer, 0, list.new())
+        pipe(mut server, mut client, SERVER_ADDR, clock, mut at_client)
+    } else {
+        let Closed(_, Transport(code: server_code, frame: 0)) = at_server[0] else {
+            fail("unmatched SNI did not close the server handshake")
+        }
+        let Closed(_, Transport(code: peer_code, frame: 0)) = at_client[0] else {
+            fail("unmatched SNI did not send a QUIC CRYPTO_ERROR")
+        }
+        assert(server_code == 0x170 && peer_code == 0x170)
+    }
+    clock += 5001000000
+    list.clear(mut at_server)
+    quic.timeout(mut server, mut at_server, clock)
+}
+
+/// SNI chooses the pinned leaf at the UDP entry point, even when the exact name
+/// overlaps a wildcard. Removing the exact match exposes the wildcard again.
+@test
+fn connection_selects_live_sni_identity_and_reports_name() -> Result[(), ()] {
+    let mut profiles: List[quic.ListenerProfile] = list.with_capacity(2)
+    list.push(mut profiles, quic.ListenerProfile(identity: None, transport: transport_config(None)))
+    list.push(mut profiles, quic.ListenerProfile(identity: None, transport: profile_transport(
+        "other", 5000, 0, 0, 0, None)))
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        take profiles))
+    result.unwrap(quic.set_sni_identity(mut server, "other", "first.example.test", Some(
+        p256_identity(false))))
+    let mut clock = 0u64
+    sni_dial(mut server, mut clock, "first.example.test", old_digest(), None, false)
+    result.unwrap(quic.set_sni_identity(mut server, "h3", "*.example.test", Some(p256_identity(
+        false))))
+    result.unwrap(quic.set_sni_identity(mut server, "h3", "FIRST.example.test", Some(p256_identity(
+        true))))
+    sni_dial(mut server, mut clock, "First.Example.Test", rotated_digest(), Some(
+        "First.Example.Test"), true)
+    sni_dial(mut server, mut clock, "second.example.test", old_digest(), Some(
+        "second.example.test"), true)
+    sni_dial(mut server, mut clock, "a.b.example.test", old_digest(), None, false)
+    sni_dial(mut server, mut clock, "", old_digest(), None, false)
+    result.unwrap(quic.set_sni_identity(mut server, "h3", "first.example.test", Some(p256_identity(
+        false))))
+    sni_dial(mut server, mut clock, "first.example.test", old_digest(), Some("first.example.test"),
+        true)
+    result.unwrap(quic.set_sni_identity(mut server, "h3", "first.example.test", None))
+    result.unwrap(quic.set_sni_identity(mut server, "h3", "*.example.test", Some(p256_identity(
+        true))))
+    sni_dial(mut server, mut clock, "first.example.test", rotated_digest(), Some(
+        "first.example.test"), true)
+    result.unwrap(quic.set_identity(mut server, "h3", Some(p256_identity(false))))
+    sni_dial(mut server, mut clock, "", old_digest(), None, true)
     Ok(())
 }

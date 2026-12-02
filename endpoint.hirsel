@@ -143,7 +143,8 @@ fn heap_pop_due(mut h: DeadlineHeap, now: u64, mut out: List[u64]) {
 /// One listener profile, keyed by its ALPN protocol ID.
 type Listener {
     alpn: Bytes,
-    id: handshake.Identity,
+    default_identity: Option[handshake.Identity],
+    identities: Map[String, handshake.Identity],
     transport: TransportConfig,
     receive_pages: u64,
 }
@@ -207,8 +208,12 @@ fn listeners(profiles: List[ListenerProfile]) -> Result[List[Listener], QuicErro
             }
         }
         let pages = receive_pages(p.transport)?
-        list.push(mut out, Listener(alpn: take alpn, id: share_identity(p.identity),
-            transport: clone(p.transport), receive_pages: pages))
+        let identity = match p.identity {
+            Some(id) => Some(share_identity(id)),
+            None => None,
+        }
+        list.push(mut out, Listener(alpn: take alpn, default_identity: take identity,
+            identities: map.new(), transport: clone(p.transport), receive_pages: pages))
     }
     Ok(take out)
 }
@@ -532,11 +537,38 @@ fn slot_at(e: Endpoint, id: ConnectionHandle) -> Option[u64] noalloc {
     None
 }
 
-/// Replace the identity of the profile `alpn` selects. `Config` if no profile has it.
-pub fn set_identity(mut e: Endpoint, alpn: String, take id: handshake.Identity) -> Result[(),
-    QuicError] {
+/// Set or clear the default identity for new handshakes under this ALPN.
+pub fn set_identity(mut e: Endpoint, alpn: String, take id: Option[handshake.Identity]) -> Result[
+    (), QuicError] {
     let i = profile_at(e, alpn)?
-    e.profiles[i].id = take id
+    e.profiles[i].default_identity = take id
+    Ok(())
+}
+
+/// Install or replace the identity for an ASCII DNS name, or pass None to remove it.
+/// A leading "*." covers one label. Names are case-insensitive and omit the final dot.
+/// Config means the ALPN or name is invalid. The update applies to new handshakes.
+pub fn set_sni_identity(mut e: Endpoint, alpn: String, name: String, take id: Option[
+    handshake.Identity]) -> Result[(), QuicError] {
+    let i = profile_at(e, alpn)?
+    let host = match std.string.strip_prefix(name, "*.") {
+        Some(suffix) => suffix,
+        None => view name,
+    }
+    let text = string.as_bytes(host)
+    let n = list.len(text)
+    if n == 0 || text[n - 1] == b'.' {
+        return Error(Config)
+    }
+    let _ = std.dns.name(host) ?=> |_| Config
+    let mut key = string.from(name)
+    string.make_ascii_lower(mut key)
+    match take id {
+        Some(take identity) => map.insert(mut e.profiles[i].identities, take key, take identity),
+        None => {
+            let _ = map.remove(mut e.profiles[i].identities, key)
+        },
+    }
     Ok(())
 }
 
@@ -546,6 +578,17 @@ pub fn set_client_pins(mut e: Endpoint, alpn: String, take pins: Option[List[han
     let i = profile_at(e, alpn)?
     e.profiles[i].transport.client_pins = take pins
     Ok(())
+}
+
+/// The server name offered by the peer on a server connection, preserving its ASCII case.
+pub fn server_name(e: Endpoint, id: ConnectionHandle) -> Option[String] {
+    let Some(i) = slot_at(e, id) else {
+        return None
+    }
+    let Some(c) = e.connections[i] else {
+        return None
+    }
+    clone(c.server_name)
 }
 
 pub fn peer_pin(e: Endpoint, id: ConnectionHandle) -> Option[handshake.Pin] {

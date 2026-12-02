@@ -74,9 +74,10 @@ pub type TransportConfig {
 }
 
 /// One protocol a listening endpoint serves. `transport.alpn` holds exactly the
-/// protocol ID that selects the profile.
+/// protocol ID that selects the profile. The optional default identity answers
+/// names without an installed match and clients that omit the server name.
 pub type ListenerProfile {
-    identity: handshake.Identity,
+    identity: Option[handshake.Identity],
     transport: TransportConfig
 }
 
@@ -244,6 +245,7 @@ pub opaque type Connection {
     transport: TransportConfig,
     params: Option[handshake.TransportParameters],
     peer_pin: Option[handshake.Pin],
+    server_name: Option[String],
     handshake_done: bool,
     done_acked: bool,
     life: Life,
@@ -351,12 +353,12 @@ fn new_connection(handle: ConnectionHandle, side: schedule.Side, peer: Addr, tak
         peer_id: take peer_id, authenticated: false, initial: take initial,
         encrypted: take encrypted, application: take application, ack_wait_ns: wait_ns,
         local_ack_delay_ms: ms, tls: None, transport: take transport, params: None, peer_pin: None,
-        handshake_done: false, done_acked: false, life: Open, deadline: None, idle_rearmed: false,
-        recovery: take rec, wake: None, streams: no_streams(path.stream_tie_order), reset: b"",
-        peer_reset: None, validated: !server, path_received: 0, path_sent: 0, keys: no_key_update(),
-        probe: None, path_replies: list.new(), probing_only: false, stream_packets: 0,
-        mtu: base_mtu(), path: path, datagram_due: None, release_due: None,
-        tx_payload: list.with_capacity(order.max(int.widen(mtu), BASE_MTU)),
+        server_name: None, handshake_done: false, done_acked: false, life: Open, deadline: None,
+        idle_rearmed: false, recovery: take rec, wake: None, streams: no_streams(
+        path.stream_tie_order), reset: b"", peer_reset: None, validated: !server, path_received: 0,
+        path_sent: 0, keys: no_key_update(), probe: None, path_replies: list.new(),
+        probing_only: false, stream_packets: 0, mtu: base_mtu(), path: path, datagram_due: None,
+        release_due: None, tx_payload: list.with_capacity(order.max(int.widen(mtu), BASE_MTU)),
         rx_ack_ranges: list.with_capacity(64), ack_acked: list.with_capacity(order.min(cap, 128)),
         ack_lost: list.with_capacity(16))
     refresh_idle(mut c, now)
