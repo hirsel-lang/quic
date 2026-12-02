@@ -517,7 +517,7 @@ pub fn connect(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins
     Ok(handle)
 }
 
-fn slot_at_mut(mut e: Endpoint, id: ConnectionHandle) -> Option[u64] {
+fn slot_at_mut(mut e: Endpoint, id: ConnectionHandle) -> Option[u64] noalloc {
     if let Some(i) = map.get(e.handle_slots, id) {
         e.slot_visits += 1
         return Some(i)
@@ -525,7 +525,7 @@ fn slot_at_mut(mut e: Endpoint, id: ConnectionHandle) -> Option[u64] {
     None
 }
 
-fn slot_at(e: Endpoint, id: ConnectionHandle) -> Option[u64] {
+fn slot_at(e: Endpoint, id: ConnectionHandle) -> Option[u64] noalloc {
     if let Some(i) = map.get(e.handle_slots, id) {
         return Some(i)
     }

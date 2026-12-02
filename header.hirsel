@@ -31,12 +31,12 @@ pub type OpenHeader {
     key_phase: bool
 }
 
-fn connection_id(input: Bytes, mut c: Cursor) -> Result[Span, CodecError] {
+fn connection_id(input: Bytes, mut c: Cursor) -> Result[Span, CodecError] noalloc {
     let len: u64 = int.widen(octet(input, mut c)?)
     take_span(mut c, len)
 }
 
-fn rest(c: Cursor) -> Span {
+fn rest(c: Cursor) -> Span noalloc {
     Span(at: c.at, len: c.end - c.at)
 }
 
@@ -44,7 +44,7 @@ fn rest(c: Cursor) -> Span {
 /// long packet. A short, Retry, VN or unsupported-version packet consumes the remainder.
 /// When a packet boundary is available, advance past it even on a header refusal.
 pub fn read_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8) -> Result[Header,
-    CodecError] {
+    CodecError] noalloc {
     let start = at
     let mut c = cursor(input, at, end)?
     let first = octet(input, mut c)?
@@ -118,7 +118,7 @@ pub fn read_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8) -> Re
 /// The stateless part of the first-packet classifier. A server can send VN for
 /// OtherVersion. A client still needs its connection state to decide whether to accept VN.
 pub fn read_first_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8, server: bool) ->
-    Result[Header, CodecError] {
+    Result[Header, CodecError] noalloc {
     let c = cursor(input, at, end)?
     let len = c.end - c.at
     if len < 21 {
@@ -137,7 +137,7 @@ pub fn read_first_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8,
 /// Read a subsequent packet. A coalesced packet with another destination is ignored
 /// (RFC 9000 §12.2). As in read_header, a known boundary advances the cursor.
 pub fn read_coalesced_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8,
-    first_destination: Span) -> Result[Header, CodecError] {
+    first_destination: Span) -> Result[Header, CodecError] noalloc {
     let mut first = cursor(input, first_destination.at, at)?
     let original = take_span(mut first, first_destination.len)?
     let h = read_header(input, mut at, end, short_cid_len)?
@@ -152,12 +152,12 @@ pub fn read_coalesced_header(input: Bytes, mut at: u64, end: u64, short_cid_len:
     Ok(h)
 }
 
-fn numbered(kind: PacketKind) -> bool {
+fn numbered(kind: PacketKind) -> bool noalloc {
     kind == Initial || kind == ZeroRtt || kind == Handshake || kind == OneRtt
 }
 
 /// Sample is wholly inside this packet, even when another packet follows it.
-pub fn sample(h: Header) -> Result[Span, CodecError] {
+pub fn sample(h: Header) -> Result[Span, CodecError] noalloc {
     if !numbered(h.kind) {
         return Error(NoPacketNumber)
     }
@@ -170,7 +170,7 @@ pub fn sample(h: Header) -> Result[Span, CodecError] {
 /// Call after removing header protection in the original buffer. Authenticate with aad
 /// before acting on reserved bits or recording this packet number as received.
 /// The payload still includes the AEAD tag.
-pub fn read_open_header(input: Bytes, h: Header) -> Result[OpenHeader, CodecError] {
+pub fn read_open_header(input: Bytes, h: Header) -> Result[OpenHeader, CodecError] noalloc {
     if !numbered(h.kind) {
         return Error(NoPacketNumber)
     }
@@ -193,7 +193,7 @@ pub fn read_open_header(input: Bytes, h: Header) -> Result[OpenHeader, CodecErro
 }
 
 /// Reserved bits are a connection error only after packet authentication (RFC 9000 §17).
-pub fn check_reserved_bits(kind: PacketKind, first: u8) -> Result[(), CodecError] {
+pub fn check_reserved_bits(kind: PacketKind, first: u8) -> Result[(), CodecError] noalloc {
     if !numbered(kind) {
         return Error(NoPacketNumber)
     }
@@ -208,7 +208,7 @@ pub fn check_reserved_bits(kind: PacketKind, first: u8) -> Result[(), CodecError
     Ok(())
 }
 
-fn packet_number_len(n: Number) -> Result[u64, CodecError] {
+fn packet_number_len(n: Number) -> Result[u64, CodecError] noalloc {
     let size: u64 = int.widen(n.size)
     if size < 1 || size > 4 || n.truncated >= (1u64 << (8 * size)) {
         return Error(PacketNumber)

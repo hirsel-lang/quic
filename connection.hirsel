@@ -379,7 +379,7 @@ fn amplification_blocked(c: Connection) -> bool {
     amplification_room(c) < BASE_MTU
 }
 
-fn open_life(c: Connection) -> bool {
+fn open_life(c: Connection) -> bool noalloc {
     match c.life {
         Open => true,
         _ => false,

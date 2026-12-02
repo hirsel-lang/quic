@@ -1,7 +1,9 @@
 fn varint_vector(wire: Bytes, canonical: Bytes, expected: u64) {
     let mut at = 0u64
-    if result.unwrap(codec.read_varint(wire, mut at, list.len(wire))) != expected || at != list.len(
-        wire) {
+    let decoded = result.unwrap(result.unwrap(bound bytes 0 {
+        codec.read_varint(wire, mut at, list.len(wire))
+    }))
+    if decoded != expected || at != list.len(wire) {
         fail("RFC 9000 varint decode")
     }
     let mut out: Bytes = list.new()

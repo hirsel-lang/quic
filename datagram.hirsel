@@ -8,16 +8,16 @@
 const DATAGRAM_COST: u64 = 2 * 2 * bytes[QueuedDatagram]
 
 /// Whether a DATAGRAM frame of type 0x31 with a `len`-byte payload fits in `room` bytes.
-pub fn datagram_payload_fits(room: u64, len: u64) -> bool {
+pub fn datagram_payload_fits(room: u64, len: u64) -> bool noalloc {
     len < room && room - len >= 1 + varint_width(len)
 }
 
 /// Largest complete DATAGRAM frame in a short-header packet at the base path MTU.
-pub fn base_datagram_frame_room(cid: CidPolicy) -> u64 {
+pub fn base_datagram_frame_room(cid: CidPolicy) -> u64 noalloc {
     BASE_MTU - short_header_size(int.widen(cid.cid_len)) - PACKET_TAG_BYTES
 }
 
-fn next_datagram(st: Streams) -> Option[u64] {
+fn next_datagram(st: Streams) -> Option[u64] noalloc {
     let mut best: Option[u64] = None
     for i in 0u64 .. list.len(st.datagrams) {
         let d = st.datagrams[i]
@@ -59,7 +59,7 @@ fn write_datagram(mut st: Streams, k: u64, cap: u64, mut payload: Bytes, mut fra
     true
 }
 
-fn staged_at(st: Streams, seq: u64) -> Option[u64] {
+fn staged_at(st: Streams, seq: u64) -> Option[u64] noalloc {
     for i in 0u64 .. list.len(st.staged_datagrams) {
         if st.staged_datagrams[i].seq == seq {
             return Some(i)
@@ -76,7 +76,7 @@ fn unstage_datagram(mut st: Streams, seq: u64) {
 }
 
 /// A committed packet's datagram is gone for good: its memory is released and it counts.
-fn sent_datagram(mut st: Streams, seq: u64) {
+fn sent_datagram(mut st: Streams, seq: u64) noalloc {
     st.datagrams_sent += 1
     if let Some(i) = staged_at(st, seq) {
         st.held -= st.staged_datagrams[i].charge
@@ -123,7 +123,7 @@ fn datagram_wake(st: Streams) -> Option[u64] {
 
 /// Remove every datagram of `owner` from `l`, only those tagged `tag` when it is given;
 /// returns how many and the memory freed.
-fn remove_owned(mut l: List[QueuedDatagram], owner: u64, tag: Option[u64]) -> (u64, u64) {
+fn remove_owned(mut l: List[QueuedDatagram], owner: u64, tag: Option[u64]) -> (u64, u64) noalloc {
     let mut count = 0u64
     let mut freed = 0u64
     let mut i = 0u64
@@ -209,18 +209,19 @@ pub fn send_datagram(mut e: Endpoint, c: ConnectionHandle, take data: FramedSlic
 /// Remove every queued datagram tagged `tag` (owner and tag both), those in a polled but
 /// uncommitted suffix included, and return how many. A datagram already committed is not
 /// recalled.
-pub fn drop_datagrams(mut e: Endpoint, c: ConnectionHandle, tag: DatagramTag) -> u64 {
+pub fn drop_datagrams(mut e: Endpoint, c: ConnectionHandle, tag: DatagramTag) -> u64 noalloc {
     drop_matching(mut e, c, tag.owner, Some(tag.tag))
 }
 
 /// Remove every queued datagram whose owner is `owner`, whatever its tag, as drop_datagrams
 /// does (QUIC-7). A session layer calls it when the owner ends, so nothing it queued
 /// outlives it.
-pub fn drop_owner_datagrams(mut e: Endpoint, c: ConnectionHandle, owner: u64) -> u64 {
+pub fn drop_owner_datagrams(mut e: Endpoint, c: ConnectionHandle, owner: u64) -> u64 noalloc {
     drop_matching(mut e, c, owner, None)
 }
 
-fn drop_matching(mut e: Endpoint, c: ConnectionHandle, owner: u64, tag: Option[u64]) -> u64 {
+fn drop_matching(mut e: Endpoint, c: ConnectionHandle, owner: u64, tag: Option[u64]) ->
+    u64 noalloc {
     let Some(i) = slot_at_mut(mut e, c) else {
         return 0
     }

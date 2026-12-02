@@ -4,7 +4,7 @@ type OpenedPacket {
     phase: KeyPhase
 }
 
-fn packet_level(kind: codec.PacketKind) -> packet.Space {
+fn packet_level(kind: codec.PacketKind) -> packet.Space noalloc {
     match kind {
         Initial => Initial,
         Handshake => Handshake,
@@ -80,7 +80,7 @@ fn open_with(opener: packet.Opener, number: u64, sealed: Bytes, aad_len: u64, mu
 
 const PACKET_TAG_BYTES: u64 = 16
 
-fn short_header_size(cid_len: u64) -> u64 {
+fn short_header_size(cid_len: u64) -> u64 noalloc {
     1 + cid_len + 4
 }
 
@@ -88,7 +88,7 @@ fn short_header_size(cid_len: u64) -> u64 {
 /// §17.3.1's short header, or §17.2's long header whose Length is at most `limit`, each
 /// with a 4-byte packet number.
 fn header_size(kind: codec.PacketKind, dest: Bytes, source: Bytes, token: Bytes, limit: u64) ->
-    u64 {
+    u64 noalloc {
     if kind == OneRtt {
         return short_header_size(list.len(dest))
     }

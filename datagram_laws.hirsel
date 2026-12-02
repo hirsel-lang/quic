@@ -820,8 +820,9 @@ fn datagram_bytes_exact_through_commit_abandon_drop_and_retry() -> Result[(), ()
     let mut client = qs3_client()
     let (c, s) = handshake_pair(mut client, mut server, dg_transport(1024 * KIB))
     let id = result.unwrap(quic.open(mut client, c, true))
-    result.unwrap(quic.priority(mut client, c, id, quic.Priority(urgency: 0, then_high: 0, order: 0,
-        then: 0)))
+    result.unwrap(result.unwrap(bound bytes 0 {
+        quic.priority(mut client, c, id, quic.Priority(urgency: 0, then_high: 0, order: 0, then: 0))
+    }))
     let body = pattern(3000, 5)
     if result.unwrap(quic.write(mut client, c, id, body, true)) != 3000 {
         fail("the stream write was short")

@@ -90,7 +90,7 @@ fn goes_before(a: Send, a_id: u64, b: Send, b_id: u64, lead_a: bool, lead_b: boo
 
 /// One schedule for streams and datagrams (QUIC-1): lower (urgency, order, then_high, then) first,
 /// then the earlier turn.
-fn ranks_before(a: PriorityKey, a_turn: u64, b: PriorityKey, b_turn: u64) -> bool {
+fn ranks_before(a: PriorityKey, a_turn: u64, b: PriorityKey, b_turn: u64) -> bool noalloc {
     let a_urgency = a.urgency_and_then_high >> 1
     let b_urgency = b.urgency_and_then_high >> 1
     if a_urgency != b_urgency {
@@ -108,7 +108,7 @@ fn ranks_before(a: PriorityKey, a_turn: u64, b: PriorityKey, b_turn: u64) -> boo
     a_turn < b_turn
 }
 
-fn varint_width(n: u64) -> u64 {
+fn varint_width(n: u64) -> u64 noalloc {
     if n < 64 {
         1
     } else if n < 16384 {

@@ -1,6 +1,6 @@
 // The QUIC-1 stream calls. Each reaches a connection by handle once the handshake has
 // its transport parameters; before then, or once closing, a call is StreamState.
-fn stream_slot(mut e: Endpoint, c: ConnectionHandle) -> Result[u64, QuicError] {
+fn stream_slot(mut e: Endpoint, c: ConnectionHandle) -> Result[u64, QuicError] noalloc {
     let Some(i) = slot_at_mut(mut e, c) else {
         return Error(UnknownConnection)
     }
@@ -530,7 +530,7 @@ pub fn stop(mut e: Endpoint, c: ConnectionHandle, s: StreamId, code: u64) -> Res
 }
 
 pub fn priority(mut e: Endpoint, c: ConnectionHandle, s: StreamId, p: Priority) -> Result[(),
-    QuicError] {
+    QuicError] noalloc {
     let key = priority_key(p)?
     let i = stream_slot(mut e, c)?
     let StreamId(id) = s

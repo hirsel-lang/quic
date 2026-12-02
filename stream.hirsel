@@ -18,7 +18,7 @@ type PriorityKey {
     then: u64
 }
 
-fn priority_key(p: Priority) -> Result[PriorityKey, QuicError] {
+fn priority_key(p: Priority) -> Result[PriorityKey, QuicError] noalloc {
     if p.urgency > 7 || p.then_high > 1 {
         return Error(Config)
     }
@@ -280,15 +280,15 @@ fn start_streams(mut st: Streams, t: TransportConfig, p: handshake.TransportPara
     st.inflight_frames = list.with_capacity(cap)
 }
 
-fn uni(id: u64) -> bool {
+fn uni(id: u64) -> bool noalloc {
     (id & 2) != 0
 }
 
-fn local_stream(st: Streams, id: u64) -> bool {
+fn local_stream(st: Streams, id: u64) -> bool noalloc {
     ((id & 1) != 0) == st.side_server
 }
 
-fn find(st: Streams, id: u64) -> Option[u64] {
+fn find(st: Streams, id: u64) -> Option[u64] noalloc {
     option.copied(map.get(st.stream_index, id))
 }
 

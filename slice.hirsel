@@ -20,18 +20,19 @@ pub opaque type FramedSlice: send + cross {
 }
 
 /// Whether [at, at + len) lies within `size` bytes; `at + len` is never formed.
-fn range_ok(size: u64, at: u64, len: u64) -> bool {
+fn range_ok(size: u64, at: u64, len: u64) -> bool noalloc {
     at <= size && len <= size - at
 }
 
 /// The whole of `backing`.
-pub fn payload_whole(take backing: Shared[Bytes]) -> PayloadSlice {
+pub fn payload_whole(take backing: Shared[Bytes]) -> PayloadSlice noalloc {
     let len = list.len(backing)
     PayloadSlice(backing: take backing, at: 0, len: len)
 }
 
 /// Bytes [at, at + len) of `backing`, or None when the range does not lie within it.
-pub fn payload_slice(take backing: Shared[Bytes], at: u64, len: u64) -> Option[PayloadSlice] {
+pub fn payload_slice(take backing: Shared[Bytes], at: u64, len: u64) -> Option[
+    PayloadSlice] noalloc {
     if !range_ok(list.len(backing), at, len) {
         return None
     }
@@ -44,7 +45,7 @@ pub fn payload_share(s: PayloadSlice) -> PayloadSlice {
 }
 
 /// The slice without its first `n` bytes, or None when it is shorter than `n`.
-pub fn payload_trim_front(take s: PayloadSlice, n: u64) -> Option[PayloadSlice] {
+pub fn payload_trim_front(take s: PayloadSlice, n: u64) -> Option[PayloadSlice] noalloc {
     if n > s.len {
         return None
     }
@@ -54,7 +55,8 @@ pub fn payload_trim_front(take s: PayloadSlice, n: u64) -> Option[PayloadSlice] 
 
 /// Bytes [offset, offset + len) of the slice, relative to its current start, or None when
 /// the range does not lie within it.
-pub fn payload_trim_range(take s: PayloadSlice, offset: u64, len: u64) -> Option[PayloadSlice] {
+pub fn payload_trim_range(take s: PayloadSlice, offset: u64, len: u64) -> Option[
+    PayloadSlice] noalloc {
     if !range_ok(s.len, offset, len) {
         return None
     }
@@ -62,38 +64,38 @@ pub fn payload_trim_range(take s: PayloadSlice, offset: u64, len: u64) -> Option
     Some(PayloadSlice(backing: take backing, at: at + offset, len: len))
 }
 
-pub fn payload_len(s: PayloadSlice) -> u64 {
+pub fn payload_len(s: PayloadSlice) -> u64 noalloc {
     s.len
 }
 
 /// The slice's bytes, readable while `s` is held.
-pub fn payload_bytes(s: PayloadSlice) -> View[Bytes] in s {
+pub fn payload_bytes(s: PayloadSlice) -> View[Bytes] in s noalloc {
     list.slice(s.backing, s.at, s.at + s.len)
 }
 
 /// What a holder of `s` keeps alive (MEM-24): the backing's storage at its capacity and
 /// its Shared node, whatever the range's length. Aliases are not netted: each holder in a
 /// budget is charged the whole backing.
-pub fn payload_retained_bytes(s: PayloadSlice) -> u64 {
+pub fn payload_retained_bytes(s: PayloadSlice) -> u64 noalloc {
     retained(s.backing)
 }
 
-fn retained(b: Shared[Bytes]) -> u64 {
+fn retained(b: Shared[Bytes]) -> u64 noalloc {
     round8(list.capacity(b)) + round8(bytes[Bytes] + 40)
 }
 
-fn round8(n: u64) -> u64 {
+fn round8(n: u64) -> u64 noalloc {
     (n + 7) / 8 * 8
 }
 
 /// A payload with no header yet.
-pub fn framed_from(take payload: PayloadSlice) -> FramedSlice {
+pub fn framed_from(take payload: PayloadSlice) -> FramedSlice noalloc {
     FramedSlice(prefix: [0; 64], start: 64, payload: take payload)
 }
 
 /// Write `header` in front of the active prefix. False, with nothing changed, when the
 /// inline room left is shorter than `header`.
-pub fn framed_prepend(mut f: FramedSlice, header: Bytes) -> bool {
+pub fn framed_prepend(mut f: FramedSlice, header: Bytes) -> bool noalloc {
     let n = list.len(header)
     let start: u64 = int.widen(f.start)
     if n > start {
@@ -107,18 +109,37 @@ pub fn framed_prepend(mut f: FramedSlice, header: Bytes) -> bool {
     true
 }
 
+/// Prepend the minimal encoding of a QUIC varint. False leaves the slice unchanged.
+pub fn framed_prepend_varint(mut f: FramedSlice, value: u64) -> bool noalloc {
+    if value > codec.MAX_VARINT {
+        return false
+    }
+    let size = codec.varint_len(value)
+    let start = framed_room(f)
+    if size > start {
+        return false
+    }
+    let at = start - size
+    let encoded = codec.tagged_varint(value, size)
+    for i in 0u64 .. size {
+        f.prefix[at + i] = int.truncate(encoded >> (8 * (size - 1 - i)))
+    }
+    f.start = int.narrow(at)
+    true
+}
+
 /// The inline header room left.
-pub fn framed_room(f: FramedSlice) -> u64 {
+pub fn framed_room(f: FramedSlice) -> u64 noalloc {
     int.widen(f.start)
 }
 
 /// The wire length: active prefix plus payload.
-pub fn framed_len(f: FramedSlice) -> u64 {
+pub fn framed_len(f: FramedSlice) -> u64 noalloc {
     FRAMED_PREFIX_MAX - int.widen(f.start) + f.payload.len
 }
 
 /// What a holder of `f` keeps alive beyond its own record: the payload's backing.
-pub fn framed_retained_bytes(f: FramedSlice) -> u64 {
+pub fn framed_retained_bytes(f: FramedSlice) -> u64 noalloc {
     retained(f.payload.backing)
 }
 
@@ -134,7 +155,7 @@ fn framed_append(f: FramedSlice, mut out: Bytes) -> u64 {
 }
 
 /// Prepend the first n bytes of an inline header. False leaves f unchanged.
-pub fn framed_prepend_inline(mut f: FramedSlice, header: Inline[u8, 64], n: u64) -> bool {
+pub fn framed_prepend_inline(mut f: FramedSlice, header: Inline[u8, 64], n: u64) -> bool noalloc {
     let start: u64 = int.widen(f.start)
     if n > start {
         return false

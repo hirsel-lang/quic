@@ -52,7 +52,7 @@ const MAX_STREAMS: u64 = 1u64 << 60
 /// Begin reading authenticated plaintext. max_datagram_frame is the locally advertised
 /// limit including the frame type and length. Zero means DATAGRAM was not advertised.
 pub fn frames(input: Bytes, payload: Span, kind: PacketKind, max_datagram_frame: u64) -> Result[
-    FrameReader, CodecError] {
+    FrameReader, CodecError] noalloc {
     if payload.at > list.len(input) || payload.len > list.len(input) - payload.at {
         return Error(Bounds)
     }
@@ -65,7 +65,7 @@ pub fn frames(input: Bytes, payload: Span, kind: PacketKind, max_datagram_frame:
 
 // RFC 9000 Table 3, RFC 9221 §5 and reliable-stream-reset-11 §§3–4.
 // Bits in order: Initial, Handshake, 0-RTT, 1-RTT.
-fn frame_permissions(t: u64) -> u8 {
+fn frame_permissions(t: u64) -> u8 noalloc {
     if t == 0x00 || t == 0x01 || t == 0x1c {
         return 0x0f
     }
@@ -81,7 +81,7 @@ fn frame_permissions(t: u64) -> u8 {
     0
 }
 
-fn packet_permission(kind: PacketKind) -> u8 {
+fn packet_permission(kind: PacketKind) -> u8 noalloc {
     match kind {
         Initial => 1,
         Handshake => 2,
@@ -135,12 +135,12 @@ pub fn next_frame(mut reader: FrameReader, mut ack_ranges: List[AckRange], input
     }
 }
 
-fn sized_data(input: Bytes, mut c: Cursor) -> Result[Span, CodecError] {
+fn sized_data(input: Bytes, mut c: Cursor) -> Result[Span, CodecError] noalloc {
     let n = varint(input, mut c)?
     take_span(mut c, n)
 }
 
-fn frame_data(input: Bytes, mut c: Cursor, explicit_len: bool) -> Result[Span, CodecError] {
+fn frame_data(input: Bytes, mut c: Cursor, explicit_len: bool) -> Result[Span, CodecError] noalloc {
     if explicit_len {
         sized_data(input, mut c)
     } else {
@@ -217,21 +217,21 @@ fn frame_body(input: Bytes, mut c: Cursor, t: u64, mut ack_ranges: List[AckRange
     }
 }
 
-fn stream_limit(n: u64) -> Result[u64, CodecError] {
+fn stream_limit(n: u64) -> Result[u64, CodecError] noalloc {
     if n > MAX_STREAMS {
         return Error(InvalidValue)
     }
     Ok(n)
 }
 
-fn validate_offset(offset: u64, len: u64) -> Result[(), CodecError] {
+fn validate_offset(offset: u64, len: u64) -> Result[(), CodecError] noalloc {
     if offset > MAX_VARINT || len > MAX_VARINT - offset {
         return Error(InvalidValue)
     }
     Ok(())
 }
 
-fn read_stream(input: Bytes, mut c: Cursor, t: u64) -> Result[Frame, CodecError] {
+fn read_stream(input: Bytes, mut c: Cursor, t: u64) -> Result[Frame, CodecError] noalloc {
     let stream = varint(input, mut c)?
     let offset = if (t & 4) != 0 {
         varint(input, mut c)?
@@ -245,7 +245,7 @@ fn read_stream(input: Bytes, mut c: Cursor, t: u64) -> Result[Frame, CodecError]
         data: data))
 }
 
-fn read_reset(input: Bytes, mut c: Cursor, at_reliable: bool) -> Result[Frame, CodecError] {
+fn read_reset(input: Bytes, mut c: Cursor, at_reliable: bool) -> Result[Frame, CodecError] noalloc {
     let stream = varint(input, mut c)?
     let code = varint(input, mut c)?
     let final_size = varint(input, mut c)?
@@ -260,7 +260,7 @@ fn read_reset(input: Bytes, mut c: Cursor, at_reliable: bool) -> Result[Frame, C
         reliable_size: reliable_size))
 }
 
-fn read_new_cid(input: Bytes, mut c: Cursor) -> Result[Frame, CodecError] {
+fn read_new_cid(input: Bytes, mut c: Cursor) -> Result[Frame, CodecError] noalloc {
     let sequence = varint(input, mut c)?
     let retire_prior_to = varint(input, mut c)?
     let id = connection_id(input, mut c)?
