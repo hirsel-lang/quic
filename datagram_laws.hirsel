@@ -200,7 +200,7 @@ fn datagram_server(take plan: DatagramEnd) -> DatagramReceiver waits {
         result.unwrap(quic.drive(mut e, clock, mut socket, mut events, DATAGRAM_END))
         for event in events {
             match event {
-                Datagram(_, data) => {
+                Datagram(data: data, ..) => {
                     let id: u64 = if quic.payload_len(data) == DATAGRAM_LEN {
                         list.word_be(quic.payload_bytes(data), 0)
                     } else {
@@ -358,7 +358,7 @@ fn mtu_server(take plan: DatagramEnd) -> u64 waits {
     while host.mono_ns(clock) < MTU_END {
         result.unwrap(quic.drive(mut e, clock, mut socket, mut events, MTU_END))
         for event in events {
-            if let Datagram(_, data) = event {
+            if let Datagram(data: data, ..) = event {
                 if quic.payload_len(data) == MTU_PAYLOAD {
                     whole += 1
                 }
@@ -506,7 +506,7 @@ fn raise_run(mut client: quic.Endpoint, mut server: quic.Endpoint, mut now: u64,
         quic.timeout(mut server, mut at_server, now)
         for event in at_server {
             match event {
-                Datagram(_, data) => {
+                Datagram(data: data, ..) => {
                     if expect_len > 0 && quic.payload_len(data) == expect_len {
                         matched += 1
                     }
@@ -798,7 +798,7 @@ fn numbered_seen(events: List[quic.Event]) -> List[u64] {
     let mut seen: List[u64] = list.with_capacity(5)
     list.fill(mut seen, 5, 0)
     for event in events {
-        if let Datagram(_, data) = event {
+        if let Datagram(data: data, ..) = event {
             let b = quic.payload_bytes(data)
             if list.len(b) != DG_LEN + 2 || b[0] != 0xd0 || b[1] >= 5 {
                 fail("a datagram arrived with the wrong length or prefix")
@@ -939,7 +939,7 @@ fn datagram_charge_prices_backing_record_and_prefix() -> Result[(), ()] {
     }
     let mut arrived = false
     for event in at_server {
-        if let Datagram(_, data) = event {
+        if let Datagram(data: data, ..) = event {
             let b = quic.payload_bytes(data)
             arrived = list.len(b) == 102 && b[0] == 0x07 && b[1] == 0x08 && b[2] == 0x31 &&
                 b[101] == 0x31
@@ -1006,7 +1006,7 @@ fn datagram_batch_refuses_at_the_byte_limit() -> Result[(), ()] {
     quic.receive_packets(mut server, 66 * MS, udp, mut batch, mut at_server)
     let mut next = 0u64
     for event in at_server {
-        if let Datagram(_, data) = event {
+        if let Datagram(data: data, ..) = event {
             let b = quic.payload_bytes(data)
             let k: u64 = int.widen(b[0])
             if list.len(b) != BATCH_LEN || k != next {

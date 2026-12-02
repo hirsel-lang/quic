@@ -58,6 +58,7 @@ type StreamReset {
 }
 
 type Recv {
+    early_data: bool,
     base: u64,
     pages: List[u32],
     read: u64,
@@ -160,6 +161,7 @@ type Pool {
 }
 
 type Streams {
+    receiving_early: bool,
     ready: bool,
     side_server: bool,
     list: List[Stream],
@@ -234,21 +236,22 @@ type Gate {
 }
 
 fn no_streams(tie_order: StreamTieOrder) -> Streams {
-    Streams(ready: false, side_server: false, list: list.new(), stream_index: map.new(),
-        active_send: list.new(), control_pending: list.new(), waiting_writers: list.new(),
-        retire_candidates: list.new(), pool: Pool(data: b"", free: list.new()), max_gaps: 0,
-        window: 0, stream_window: 0, max_data: 0, consumed: 0, released: 0, max_data_pending: false,
-        bidi_limit: 0, uni_limit: 0, bidi_opened: 0, uni_opened: 0, bidi_closed: 0, uni_closed: 0,
-        bidi_limit_pending: false, uni_limit_pending: false, retired_credit: list.new(),
-        peer_max_data: 0, written_data: 0, writers_due: false, data_blocked_at: None, held: 0,
-        send_bytes: 0, reset_stream_at: false, local_bidi_limit: 0, local_uni_limit: 0,
-        local_bidi_opened: 0, local_uni_opened: 0, local_bidi_notice: NoNotice,
-        local_uni_notice: NoNotice, credit_bidi_local: 0, credit_bidi_remote: 0, credit_uni: 0,
-        turn: 0, tie_order: tie_order, inflight: list.new(), inflight_frames: list.new(), seam: b"",
-        datagrams: list.new(), staged_datagrams: list.new(), datagram_seq: 0, peer_datagram: 0,
-        datagrams_sent: 0, datagrams_late: 0, datagrams_late_total: 0, datagram_room: 0,
-        datagrams_refused: 0, payload_copied: 0, cids: no_cids(), address_token: b"",
-        address_token_pending: false, gate: None, stream_visits: 0)
+    Streams(receiving_early: false, ready: false, side_server: false, list: list.new(),
+        stream_index: map.new(), active_send: list.new(), control_pending: list.new(),
+        waiting_writers: list.new(), retire_candidates: list.new(),
+        pool: Pool(data: b"", free: list.new()), max_gaps: 0, window: 0, stream_window: 0,
+        max_data: 0, consumed: 0, released: 0, max_data_pending: false, bidi_limit: 0, uni_limit: 0,
+        bidi_opened: 0, uni_opened: 0, bidi_closed: 0, uni_closed: 0, bidi_limit_pending: false,
+        uni_limit_pending: false, retired_credit: list.new(), peer_max_data: 0, written_data: 0,
+        writers_due: false, data_blocked_at: None, held: 0, send_bytes: 0, reset_stream_at: false,
+        local_bidi_limit: 0, local_uni_limit: 0, local_bidi_opened: 0, local_uni_opened: 0,
+        local_bidi_notice: NoNotice, local_uni_notice: NoNotice, credit_bidi_local: 0,
+        credit_bidi_remote: 0, credit_uni: 0, turn: 0, tie_order: tie_order, inflight: list.new(),
+        inflight_frames: list.new(), seam: b"", datagrams: list.new(), staged_datagrams: list.new(),
+        datagram_seq: 0, peer_datagram: 0, datagrams_sent: 0, datagrams_late: 0,
+        datagrams_late_total: 0, datagram_room: 0, datagrams_refused: 0, payload_copied: 0,
+        cids: no_cids(), address_token: b"", address_token_pending: false, gate: None,
+        stream_visits: 0)
 }
 
 fn page_count(window: u64) -> u64 noalloc {
@@ -334,8 +337,9 @@ fn mark_waiting_writer(mut st: Streams, i: u64) {
 fn new_recv(st: Streams) -> Recv {
     let mut pages: List[u32] = list.with_capacity(stream_pages(st.stream_window))
     list.fill(mut pages, stream_pages(st.stream_window), NO_PAGE)
-    Recv(base: 0, pages: take pages, read: 0, runs: list.new(), highest: 0, limit: st.stream_window,
-        final_size: None, reset: None, stop: None, stop_pending: false, limit_pending: false)
+    Recv(early_data: false, base: 0, pages: take pages, read: 0, runs: list.new(), highest: 0,
+        limit: st.stream_window, final_size: None, reset: None, stop: None, stop_pending: false,
+        limit_pending: false)
 }
 
 fn new_send(credit: u64, send_bytes: u64) -> Send {

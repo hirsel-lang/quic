@@ -119,7 +119,7 @@ fn bbr_test_server(take plan: BbrTestEnd) -> u64 waits {
         result.unwrap(quic.drive(mut e, clock, mut socket, mut events, until))
         let at = host.mono_ns(clock)
         for event in events {
-            if let Readable(c, stream) = event {
+            if let Readable(c: c, s: stream, ..) = event {
                 list.clear(mut out)
                 let _ = result.unwrap(quic.read(mut e, c, stream, mut out))
                 if at >= BBR_MEASURE && at < BBR_END {

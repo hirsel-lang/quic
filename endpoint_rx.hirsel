@@ -11,7 +11,7 @@ fn route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] {
     if let Some(i) = map.get(e.cids, dcid) {
         return Some(i)
     }
-    if h.kind == Initial {
+    if h.kind == Initial || h.kind == ZeroRtt {
         if let Some(i) = map.get(e.initial_cids, (from, dcid)) {
             return Some(i)
         }
@@ -75,7 +75,8 @@ fn negotiation(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byt
 
 fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut credit: u64,
     h: codec.Header, mut wire: Bytes, mut plain: Bytes, profiles: List[Listener], random: Random,
-    mtu: u16, ecn: u8, mut events: List[Event]) -> Result[(), DropReason] {
+    mtu: u16, ecn: u8, mut tickets: Option[handshake.TicketServer], mut events: List[Event]) ->
+    Result[(), DropReason] {
     let moved = from != c.peer
     if moved && !may_migrate(c, h.kind) {
         return Error(WrongPath)
@@ -101,7 +102,7 @@ fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut
     }
     let number = opened.number
     accept_packet(mut c, now, h, opened, wire, plain, from, datagram_len, profiles, random, mtu,
-        ecn, mut events)?
+        ecn, mut tickets, mut events)?
     let newest = match largest {
         Some(l) => number > l,
         None => true,
@@ -129,7 +130,7 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
         }
         c.streams.datagram_room = e.datagram_room
         let outcome = receive_known(mut c, now, from, datagram_len, mut credit, h, mut wire,
-            mut e.plain, e.profiles, e.random, e.config.max_mtu, ecn, mut events)
+            mut e.plain, e.profiles, e.random, e.config.max_mtu, ecn, mut e.tickets, mut events)
         e.datagram_room = c.streams.datagram_room
         dropped_many(mut e.drops, DatagramBuffer, replace(mut c.streams.datagrams_refused, 0))
         released = replace(mut c.streams.cids.released, list.new())
@@ -153,7 +154,7 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
             }
         }
         if let Error(reason) = outcome {
-            if reason == PacketProtection {
+            if reason == PacketProtection && h.kind != ZeroRtt {
                 note_failed_open(mut c, now, mut events)
             }
             failed = Some(reason)
@@ -292,7 +293,8 @@ fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: cod
             credit = 0
             // A selected profile whose receive pool cannot be funded publishes nothing.
             if let Error(ReceiveBuffer) = accept_packet(mut c, now, h, opened, wire, e.plain, from,
-                h.packet.len, e.profiles, e.random, e.config.max_mtu, ecn, mut events) {
+                h.packet.len, e.profiles, e.random, e.config.max_mtu, ecn, mut e.tickets,
+                mut events) {
                 dropped(mut e.drops, ReceiveBuffer)
                 return
             }
@@ -323,7 +325,7 @@ fn all_zero(buf: Bytes, at: u64, end: u64) -> bool noalloc {
 
 fn dispatch(mut e: Endpoint, now: u64, from: Addr, ecn: u8, datagram_len: u64, mut credit: u64,
     h: codec.Header, mut wire: Bytes, mut events: List[Event]) {
-    if h.kind == Initial || h.kind == Handshake || h.kind == OneRtt {
+    if h.kind == Initial || h.kind == Handshake || h.kind == OneRtt || h.kind == ZeroRtt {
         if let Some(i) = route(e, h, from, wire) {
             receive_existing(mut e, i, now, from, ecn, datagram_len, mut credit, h, mut wire,
                 mut events)

@@ -91,7 +91,7 @@ fn cold_case(algorithm: quic.Controller) -> (u64, u64) {
                             COLD_REQUEST)
                     }
                 },
-                Readable(_, id) => {
+                Readable(c: _, s: id, ..) => {
                     let quic.StreamId(raw) = id
                     let i = raw / 4
                     if !done[i] && result.unwrap(quic.read(mut client, c, id, mut responses[i])) {
@@ -108,7 +108,7 @@ fn cold_case(algorithm: quic.Controller) -> (u64, u64) {
         }
         for ev in at_server {
             match ev {
-                Readable(s, id) => {
+                Readable(c: s, s: id, ..) => {
                     let quic.StreamId(raw) = id
                     let i = raw / 4
                     if list.len(requests[i]) < COLD_REQUEST && result.unwrap(

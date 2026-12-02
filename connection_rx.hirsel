@@ -115,7 +115,7 @@ fn apply_frame(mut c: Connection, now: u64, kind: codec.PacketKind, f: codec.Fra
                 if let Client = c.side {
                     // RFC 9001 §4.1.2: a client also confirms the handshake when any
                     // 1-RTT packet it sent is acknowledged.
-                    if !recovery.confirmed(c.recovery) {
+                    if !recovery.confirmed(c.recovery) && ack_ranges[0].largest >= c.one_rtt_floor {
                         confirm(mut c, now)
                     }
                 }
@@ -182,13 +182,14 @@ fn codec_failure(e: codec.CodecError) -> ConnectionFailure {
 
 fn apply_packet(mut c: Connection, now: u64, kind: codec.PacketKind, input: Bytes,
     opened: OpenedPacket, from: Addr, datagram_len: u64, profiles: List[Listener], random: Random,
-    mtu: u16, ecn: u8, mut events: List[Event]) -> Result[(), ConnectionFailure] {
+    mtu: u16, ecn: u8, mut tickets: Option[handshake.TicketServer], mut events: List[Event]) ->
+    Result[(), ConnectionFailure] {
     let mut ack_ranges = replace(mut c.rx_ack_ranges, list.new())
     let mut acked = replace(mut c.ack_acked, list.new())
     let mut lost = replace(mut c.ack_lost, list.new())
     let mut path = ReceivedPath(from: from, room: int.saturating_mul(3, datagram_len))
     let outcome = apply_packet_with(mut c, now, kind, input, opened, profiles, random, mtu, ecn,
-        mut path, mut ack_ranges, mut acked, mut lost, mut events)
+        mut path, mut ack_ranges, mut acked, mut lost, mut tickets, mut events)
     c.rx_ack_ranges = take ack_ranges
     c.ack_acked = take acked
     c.ack_lost = take lost
@@ -198,7 +199,8 @@ fn apply_packet(mut c: Connection, now: u64, kind: codec.PacketKind, input: Byte
 fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input: Bytes,
     opened: OpenedPacket, profiles: List[Listener], random: Random, mtu: u16, ecn: u8,
     mut path: ReceivedPath, mut ack_ranges: List[codec.AckRange], mut acked: List[u64],
-    mut lost: List[u64], mut events: List[Event]) -> Result[(), ConnectionFailure] {
+    mut lost: List[u64], mut tickets: Option[handshake.TicketServer], mut events: List[Event]) ->
+    Result[(), ConnectionFailure] {
     if let Error(_) = codec.check_reserved_bits(kind, opened.first) {
         return Error(Wire(0x0a, 0))
     }
@@ -211,6 +213,7 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
     let mut dup_initial_crypto = false
     let initial_at = c.initial.crypto_in.at
     c.probing_only = true
+    c.streams.receiving_early = kind == ZeroRtt
     while true {
         list.clear(mut ack_ranges)
         let f = match codec.next_frame(mut r, mut ack_ranges, input) {
@@ -241,7 +244,7 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
         }
     }
     let level = packet_level(kind)
-    drain_tls(mut c, now, profiles, random, mtu, level, mut events)?
+    drain_tls(mut c, now, profiles, random, mtu, level, mut tickets, mut events)?
     note_receive(mut c, now, level, opened.number, ack, ecn)
     if dup_initial_crypto {
         if let Server = c.side {
@@ -276,16 +279,22 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
 fn open_for_connection(c: Connection, h: codec.Header, mut wire: Bytes, mut plain: Bytes) -> Result[
     OpenedPacket, DropReason] {
     match h.kind {
-        Initial => open_packet(c.initial, c.keys, h, mut wire, mut plain),
-        Handshake => open_packet(c.encrypted, c.keys, h, mut wire, mut plain),
-        OneRtt => open_packet(c.application, c.keys, h, mut wire, mut plain),
+        Initial => open_packet(c.initial.receive, c.initial.largest, c.keys, h, mut wire,
+            mut plain),
+        Handshake => open_packet(c.encrypted.receive, c.encrypted.largest, c.keys, h, mut wire,
+            mut plain),
+        OneRtt => open_packet(c.application.receive, c.application.largest, c.keys, h, mut wire,
+            mut plain),
+        ZeroRtt => open_packet(c.early_receive, c.application.largest, c.keys, h, mut wire,
+            mut plain),
         _ => Error(KeysUnavailable),
     }
 }
 
 fn accept_packet(mut c: Connection, now: u64, h: codec.Header, opened: OpenedPacket, wire: Bytes,
     plain: Bytes, from: Addr, datagram_len: u64, profiles: List[Listener], random: Random, mtu: u16,
-    ecn: u8, mut events: List[Event]) -> Result[(), DropReason] {
+    ecn: u8, mut tickets: Option[handshake.TicketServer], mut events: List[Event]) -> Result[(),
+    DropReason] {
     if let Closing(mut reply) = c.life {
         reply.pending = true
         reply.max_bytes = h.packet.len
@@ -303,8 +312,11 @@ fn accept_packet(mut c: Connection, now: u64, h: codec.Header, opened: OpenedPac
         }
         c.authenticated = true
     }
+    if h.kind == OneRtt {
+        c.early_receive = None
+    }
     match apply_packet(mut c, now, h.kind, plain, opened, from, datagram_len, profiles, random, mtu,
-        ecn, mut events) {
+        ecn, mut tickets, mut events) {
         Ok(()) => (),
         Error(Wire(code, frame)) => refuse(mut c, now, code, frame,
             Transport(code: code, frame: frame), mut events),

@@ -150,7 +150,7 @@ fn remove_owned(mut l: List[QueuedDatagram], owner: u64, tag: Option[u64]) -> (u
 fn datagram_room(e: Endpoint, events: List[Event]) -> u64 noalloc {
     let mut held = 0u64
     for event in events {
-        if let Datagram(_, data) = event {
+        if let Datagram(data: data, ..) = event {
             held += payload_len(data)
         }
     }

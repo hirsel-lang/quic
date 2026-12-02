@@ -1,0 +1,16 @@
+/// The test dials again with the same ticket and a fresh ClientHello binder.
+pub fn share_session_for_law(s: ClientSession) -> ClientSession {
+    ClientSession(psk: secret.share(s.psk), ticket: clone(s.ticket), age_add: s.age_add,
+        received: s.received, lifetime: s.lifetime, suite: s.suite, name: clone(s.name),
+        alpn: clone(s.alpn), pin: clone(s.pin), parameters: clone(s.parameters),
+        early_data: s.early_data)
+}
+
+pub fn ticket_psk_refuses_guest_key_for_law(s: ClientSession) -> bool {
+    let guest = result.unwrap(secret.seal(b"guest-known test key of 32 bytes", "wrap"))
+    let mut out: Bytes = list.with_capacity(128)
+    match secret.wrap(guest, s.psk, mut out) {
+        Error(Denied) => list.len(out) == 0,
+        _ => false,
+    }
+}

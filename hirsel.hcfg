@@ -10,6 +10,8 @@ pkg_v1.Package(
         ("frame_write.hirsel", "codec"),
         ("tls_wire.hirsel", "handshake"),
         ("hello.hirsel", "handshake"),
+        ("ticket_wire.hirsel", "handshake"),
+        ("tickets.hirsel", "handshake"),
         ("certificate.hirsel", "handshake"),
         ("transcript.hirsel", "handshake"),
         ("handshake.hirsel", "handshake"),
@@ -58,6 +60,7 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("test_seams.hirsel", "quic"),
+            ("ticket_test_seams.hirsel", "handshake"),
             ("laws.hirsel", "laws"),
             ("initial_laws.hirsel", "laws"),
             ("authentication_laws.hirsel", "laws"),
@@ -75,9 +78,15 @@ pkg_v1.Package(
             ("path_laws.hirsel", "laws"),
             ("datagram_laws.hirsel", "laws"),
             ("steer_laws.hirsel", "laws"),
+            ("resumption_laws.hirsel", "laws"),
         ],
         root_limit: Some(67108864),
-        grants: [Tasks],
+        grants: [
+            Tasks,
+            Random,
+            Secret(parameter: "fixture_key", source: Environment("HIRSEL_QUIC_TEST_TICKET_KEY"),
+                policy: "wrap aead(chacha20-poly1305)"),
+        ],
         runs: [],
     )),
 )

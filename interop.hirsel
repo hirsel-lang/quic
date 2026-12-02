@@ -377,7 +377,7 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
                             tr.conn = Some(c)
                         }
                     },
-                    Opened(_, s) => {
+                    Opened(c: _, s: s, ..) => {
                         tr.stream = Some(s)
                     },
                     _ => (),

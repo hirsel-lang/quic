@@ -31,6 +31,13 @@ fn space_wants_send(s: Space, st: Streams, level: u64, send: bool, probe: bool, 
 
 fn level_wants_send(c: Connection, level: u64, send: bool, probe: bool, done: bool, server: bool,
     level_limit: u64) -> bool {
+    if level == 2 && c.early_send {
+        if let Some(_) = c.application.send {
+            return level_limit >= 64 && (send || probe) && (probe || has_pending_streams(
+                c.streams) || list.len(c.streams.datagrams) > 0)
+        }
+        return false
+    }
     match level {
         0 => space_wants_send(c.initial, c.streams, 0, send, probe, false, server, level_limit),
         1 => space_wants_send(c.encrypted, c.streams, 1, send, probe, false, server, level_limit),
@@ -74,6 +81,11 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
         Client => false,
     }
     let ecn = recovery.ecn_mark(c.recovery)
+    let application_kind: codec.PacketKind = if c.early_send {
+        ZeroRtt
+    } else {
+        OneRtt
+    }
     let is_confirmed = recovery.confirmed(c.recovery)
     c.wake = None
     if let None = closing {
@@ -136,8 +148,9 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
                     is_confirmed, server, Handshake, c.peer_id, c.local_id, false, None, now, send,
                     probe, ecn, slot, handle, peer, level_limit, mut c.tx_payload, mut out, mut tx),
                 _ => stage_level(mut staged, mut staged_frames, mut c.application, mut c.streams,
-                    is_confirmed, server, OneRtt, c.peer_id, c.local_id, done, None, now, send,
-                    probe, ecn, slot, handle, peer, level_limit, mut c.tx_payload, mut out, mut tx),
+                    is_confirmed, server, application_kind, c.peer_id, c.local_id, done, None, now,
+                    send, probe, ecn, slot, handle, peer, level_limit, mut c.tx_payload, mut out,
+                    mut tx),
             }
             if list.len(staged) == before_staged && avail < level_limit && level_wants_send(c,
                 level, send, probe, done, server, level_limit) {
@@ -174,7 +187,11 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
     }
     let before_staged = list.len(staged)
     let avail = list.capacity(out) - list.len(out)
-    if let Some(_) = c.application.send {
+    let application_ready = match c.application.send {
+        Some(_) => !c.early_send,
+        None => false,
+    }
+    if application_ready {
         let _ = stage_level(mut staged, mut staged_frames, mut c.application, mut c.streams,
             is_confirmed, server, OneRtt, c.peer_id, c.local_id, false, closing, now, false, false,
             0, slot, handle, peer, limit, mut c.tx_payload, mut out, mut tx)
@@ -383,8 +400,13 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
     if space_has_immediate_work(c.encrypted, Handshake, server, false, limit, room, can_send) {
         return true
     }
-    if space_has_immediate_work(c.application, OneRtt, server, c.handshake_done, limit, room,
-        can_send) {
+    let application_kind: codec.PacketKind = if c.early_send {
+        ZeroRtt
+    } else {
+        OneRtt
+    }
+    if space_has_immediate_work(c.application, application_kind, server, c.handshake_done, limit,
+        room, can_send) {
         return true
     }
     if let Some(_) = c.application.send {
@@ -392,7 +414,7 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
             if list.len(c.streams.datagrams) > 0 {
                 return true
             }
-            if dropped_initial && has_pending_streams(c.streams) {
+            if (dropped_initial || c.early_send) && has_pending_streams(c.streams) {
                 return true
             }
         }
@@ -416,7 +438,9 @@ fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, to: Addr, 
         Handshake => commit_space(mut c.encrypted, p),
         _ => {
             commit_space(mut c.application, p)
-            c.keys.sealed = int.saturating_add(c.keys.sealed, 1)
+            if kind == OneRtt {
+                c.keys.sealed = int.saturating_add(c.keys.sealed, 1)
+            }
             if p.stream {
                 gate_settle(mut c.streams, p.size, true)
             }

@@ -94,13 +94,14 @@ pub type Output = Transmit(to: Addr, at: u64, len: u64, ecn: u8, send_at: u64) |
 
 pub type Event =
     Connected(c: ConnectionHandle, alpn: String)
-    | Opened(ConnectionHandle, StreamId)
-    | Readable(ConnectionHandle, StreamId)
+    | Opened(c: ConnectionHandle, s: StreamId, early_data: bool)
+    | Readable(c: ConnectionHandle, s: StreamId, early_data: bool)
+    | EarlyDataRejected(ConnectionHandle)
     | Writable(ConnectionHandle, StreamId)
     | Acked(ConnectionHandle, StreamId)
-    | Reset(c: ConnectionHandle, s: StreamId, code: u64, final_size: u64)
-    | Stopped(ConnectionHandle, StreamId, u64)
-    | Datagram(ConnectionHandle, PayloadSlice)
+    | Reset(c: ConnectionHandle, s: StreamId, code: u64, final_size: u64, early_data: bool)
+    | Stopped(c: ConnectionHandle, s: StreamId, code: u64, early_data: bool)
+    | Datagram(c: ConnectionHandle, data: PayloadSlice, early_data: bool)
     | Closed(ConnectionHandle, CloseReason)
 
 pub type CloseReason =
@@ -239,6 +240,9 @@ pub opaque type Connection {
     initial: Space,
     encrypted: Space,
     application: Space,
+    early_send: bool,
+    early_receive: Option[ReceiveKeys],
+    one_rtt_floor: u64,
     ack_wait_ns: u64,
     local_ack_delay_ms: u64,
     tls: Option[handshake.Handshake],
@@ -353,10 +357,11 @@ fn new_connection(handle: ConnectionHandle, side: schedule.Side, peer: Addr, tak
     let mut c = Connection(handle: handle, side: side, peer: peer, local_id: take local_id,
         initial_id: take initial_id, original_id: take original_id, retry_source: None,
         peer_id: take peer_id, authenticated: false, initial: take initial,
-        encrypted: take encrypted, application: take application, ack_wait_ns: wait_ns,
-        local_ack_delay_ms: ms, tls: None, transport: take transport, params: None, peer_pin: None,
-        server_name: None, address_token: None, handshake_done: false, done_acked: false,
-        life: Open, deadline: None, idle_rearmed: false, recovery: take rec, wake: None,
+        encrypted: take encrypted, application: take application, early_send: false,
+        early_receive: None, one_rtt_floor: 0, ack_wait_ns: wait_ns, local_ack_delay_ms: ms,
+        tls: None, transport: take transport, params: None, peer_pin: None, server_name: None,
+        address_token: None, handshake_done: false, done_acked: false, life: Open, deadline: None,
+        idle_rearmed: false, recovery: take rec, wake: None,
         streams: no_streams(path.stream_tie_order), reset: b"", peer_reset: None,
         validated: !server, path_received: 0, path_sent: 0, keys: no_key_update(), probe: None,
         path_replies: list.new(), probing_only: false, stream_packets: 0, mtu: base_mtu(),

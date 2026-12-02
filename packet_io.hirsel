@@ -29,12 +29,12 @@ fn unprotect(mask: packet.HeaderMask, h: codec.Header, sample: codec.Span, mut b
     first
 }
 
-fn open_packet(s: Space, k: KeyUpdate, h: codec.Header, mut buf: Bytes, mut plain: Bytes) -> Result[
-    OpenedPacket, DropReason] {
+fn open_packet(receive: Option[ReceiveKeys], largest: Option[u64], k: KeyUpdate, h: codec.Header,
+    mut buf: Bytes, mut plain: Bytes) -> Result[OpenedPacket, DropReason] {
     let Ok(sample) = codec.sample(h) else {
         return Error(SampleTooShort)
     }
-    let keys = match s.receive {
+    let keys = match receive {
         Some(r) => r,
         None => return Error(KeysUnavailable),
     }
@@ -42,7 +42,7 @@ fn open_packet(s: Space, k: KeyUpdate, h: codec.Header, mut buf: Bytes, mut plai
     let Ok(opened) = codec.read_open_header(buf, h) else {
         return Error(MalformedHeader)
     }
-    let Ok(number) = codec.decode_packet_number(s.largest, opened.number.truncated,
+    let Ok(number) = codec.decode_packet_number(largest, opened.number.truncated,
         opened.number.size) else {
         return Error(MalformedHeader)
     }

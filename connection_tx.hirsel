@@ -96,8 +96,30 @@ fn tx_space(mut s: Space, mut st: Streams, fill: bool, is_confirmed: bool, serve
             list.reserve(mut payload, cap)
         }
         let staged_from = st.payload_copied
-        filled = fill_packet(mut s, mut st, fill, true, is_confirmed, server, kind, done, closing,
-            limit, now, send, probe, cap, 0, mut payload, mut staged_frames)
+        let room = if kind == ZeroRtt {
+            gate_room(st, now)
+        } else {
+            UNGATED
+        }
+        filled = fill_packet(mut s, mut st, fill, room != 0, is_confirmed, server, kind, done,
+            closing, limit, now, send, probe, cap, 0, mut payload, mut staged_frames)
+        if room != UNGATED {
+            if let Some(f) = filled {
+                stream = carries_stream(staged_frames, frame_start)
+                let size = list.len(payload) + header_size(kind, dest, source, s.token, limit) +
+                    PACKET_TAG_BYTES
+                if stream && order.max(size, f.padding) > room {
+                    requeue_range(mut st, staged_frames, frame_start, list.len(staged_frames) -
+                        frame_start, true)
+                    list.truncate(mut staged_frames, frame_start)
+                    list.clear(mut payload)
+                    stream = false
+                    filled = fill_packet(mut s, mut st, fill, false, is_confirmed, server, kind,
+                        done, closing, limit, now, send, probe, cap, 0, mut payload,
+                        mut staged_frames)
+                }
+            }
+        }
         if let Some(f) = filled {
             number = seal_packet(mut s, kind, dest, source, payload, f.padding, mut out)
             if let Some(_) = number {
@@ -183,7 +205,7 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
         }
         let piggyback_ack = !ack_owed && !s.ack_staged && list.len(s.received) > 0 && (send ||
             probe) && can_elicit && want_piggyback
-        if ack_owed || piggyback_ack {
+        if kind != ZeroRtt && (ack_owed || piggyback_ack) {
             // RFC 9000 §13.2.5: the delay since the largest packet arrived, in units of
             // 2^ack_delay_exponent microseconds. RFC 9002 §5.3 lets Initial and
             // Handshake delays be ignored, so those report 0.
@@ -240,7 +262,7 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
                     eliciting = true
                 }
             }
-            if fill && kind == OneRtt && !s.hold_data {
+            if fill && (kind == OneRtt || kind == ZeroRtt) && !s.hold_data {
                 // A packet filled to the brim is padded to the limit, so the packets
                 // before the last of a batch have one length: a NET-16 GSO train.
                 if fill_streams(mut st, is_confirmed, data, end, mut buf, mut staged_frames) {

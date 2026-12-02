@@ -237,13 +237,13 @@ fn serve(n: Net, clock: Clock, r: Random, out: Stdout, www: Dir, hq: Dir, testca
         for event in events {
             match event {
                 Connected(c: c, ..) => say(out, "connected"),
-                Opened(c, s) => {
+                Opened(c: c, s: s, ..) => {
                     if find(exchanges, c, s) == None {
                         list.push(mut exchanges, Exchange(c: c, s: Some(s), name: "", request: b"",
                             body: b"", sent: 0, writing: false, done: false, received: false))
                     }
                 },
-                Readable(c, s) => {
+                Readable(c: c, s: s, ..) => {
                     if find(exchanges, c, s) == None {
                         list.push(mut exchanges, Exchange(c: c, s: Some(s), name: "", request: b"",
                             body: b"", sent: 0, writing: false, done: false, received: false))
@@ -320,7 +320,7 @@ fn fetch(mut e: quic.Endpoint, mut socket: UdpSocket, clock: Clock, out: Stdout,
                     say(out, "connected")
                     connected = true
                 },
-                Readable(rc, s) => {
+                Readable(c: rc, s: s, ..) => {
                     if let Some(i) = find(exchanges, rc, s) {
                         if exchanges[i].received {
                             continue

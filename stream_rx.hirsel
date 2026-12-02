@@ -52,7 +52,7 @@ fn peer_stream(mut st: Streams, id: u64, frame: u64, handle: ConnectionHandle, m
     for k in opened .. index + 1 {
         let sid = (k << 2) | (id & 3)
         add_stream(mut st, sid)
-        list.push(mut events, Opened(handle, StreamId(sid)))
+        list.push(mut events, Opened(c: handle, s: StreamId(sid), early_data: st.receiving_early))
     }
     if uni(id) {
         st.uni_opened = index + 1
@@ -76,6 +76,7 @@ fn receive_stream(mut st: Streams, handle: ConnectionHandle, id: u64, offset: u6
     let gaps = st.max_gaps
     let mut grow = 0u64
     let mut readable = false
+    let mut early_data = st.receiving_early
     if let Some(mut r) = st.list[i].recv {
         if let Some(f) = r.final_size {
             if end > f || (fin && end != f) {
@@ -112,6 +113,8 @@ fn receive_stream(mut st: Streams, handle: ConnectionHandle, id: u64, offset: u6
             readable = contiguous(r) > before
         }
         r.highest = order.max(r.highest, end)
+        r.early_data = r.early_data || (st.receiving_early && (keep > from || fin))
+        early_data = r.early_data
         if fin {
             if let None = r.final_size {
                 r.final_size = Some(end)
@@ -126,7 +129,7 @@ fn receive_stream(mut st: Streams, handle: ConnectionHandle, id: u64, offset: u6
         list.push(mut st.retire_candidates, id)
     }
     if readable {
-        list.push(mut events, Readable(handle, StreamId(id)))
+        list.push(mut events, Readable(c: handle, s: StreamId(id), early_data: early_data))
     }
     Ok(None)
 }
@@ -192,7 +195,8 @@ fn receive_reset(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, 
         release_data(mut st, release)
     }
     if report {
-        list.push(mut events, Reset(c: handle, s: StreamId(id), code: code, final_size: final_size))
+        list.push(mut events, Reset(c: handle, s: StreamId(id), code: code, final_size: final_size,
+            early_data: st.receiving_early))
     }
     retire(mut st)
     Ok(())
@@ -223,7 +227,8 @@ fn receive_stop(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, m
     st.written_data -= refunded
     if fresh {
         mark_control_pending(mut st, i)
-        list.push(mut events, Stopped(handle, StreamId(id), code))
+        list.push(mut events,
+            Stopped(c: handle, s: StreamId(id), code: code, early_data: st.receiving_early))
         if freed > 0 || refunded > 0 {
             wake_writers(mut st, handle, mut events)
         }
@@ -357,7 +362,8 @@ fn stream_frame(mut st: Streams, handle: ConnectionHandle, f: codec.Frame, input
                 // One tight copy out of the receive slab, so the slab is free for the next
                 // batch while the application holds the payload.
                 let held: Bytes = clone(list.slice(input, data.at, data.at + data.len))
-                list.push(mut events, Datagram(handle, payload_whole(shared.new(take held))))
+                list.push(mut events, Datagram(c: handle, data: payload_whole(shared.new(
+                    take held)), early_data: st.receiving_early))
             } else {
                 st.datagrams_refused += 1
             }

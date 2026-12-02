@@ -497,7 +497,7 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
     for _ in 0u64 .. 24 {
         let k = sched_step(mut client, mut server, CLIENT_ADDR, now, 2, 2, mut at_server)
         for ev in at_server {
-            if let Datagram(_, data) = ev {
+            if let Datagram(data: data, ..) = ev {
                 total_rx += 1
                 if quic.payload_bytes(data)[0] == 0x10 {
                     if others_seen < 7 {

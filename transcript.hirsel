@@ -73,3 +73,18 @@ fn verify_finished(s: schedule.Schedule, of: schedule.Side, log: Transcript,
         Error(_) => Error(LocalFailure),
     }
 }
+
+fn derive_psk_keys(suite: schedule.Suite13, early: tls.EarlySecret, side: schedule.Side,
+    take key: secret.KeyShare, public: Bytes, log: Transcript) -> Result[schedule.Schedule, Error] {
+    match tls.handshake_psk(Quic(suite), early, side, take key, public, transcript_hash(log,
+        suite)) {
+        Ok(take s) => Ok(take s),
+        Error((error, take returned)) => {
+            drop(take returned)
+            match error {
+                Invalid => Error(IllegalParameter),
+                _ => Error(LocalFailure),
+            }
+        },
+    }
+}

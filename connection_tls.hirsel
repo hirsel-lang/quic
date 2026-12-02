@@ -14,13 +14,28 @@ fn suites() -> List[schedule.Suite13] {
 }
 
 fn start_client(mut c: Connection, random: Random, mtu: u16, take name: String, take pins: List[
-    handshake.Pin], take identity: Option[handshake.Identity]) -> Result[(), QuicError] {
+    handshake.Pin], take identity: Option[handshake.Identity], take ticket: Option[
+    handshake.ClientSession], now: u64, early: bool) -> Result[(), QuicError] {
     let config = handshake.ClientConfig(name: string.into_bytes(take name),
         protocols: protocols(c.transport), pins: take pins, identity: take identity, group: X25519,
         parameters: parameters(c.transport, clone(c.local_id), mtu, c.local_ack_delay_ms,
         c.streams.cids.limit))
-    match handshake.start_client(random, take config) {
-        Ok((take h, take flight)) => {
+    match handshake.start_client_with_session(random, take config, take ticket, now, early) {
+        Ok((take state, take flight)) => {
+            let mut h = take state
+            if let Some(p) = handshake.early_parameters(h) {
+                let Some(take offered_keys) = handshake.take_early_keys(mut h) else {
+                    return Error(Handshake(LocalFailure))
+                }
+                let mut keys = take offered_keys
+                let mask = schedule.header_mask(keys, Application, true) ?=> |_| Handshake(
+                    LocalFailure)
+                let sealer = schedule.sealer(mut keys, Application, 0,
+                    c.application.next) ?=> |_| Handshake(LocalFailure)
+                c.application.send = Some(SendKeys(sealer: take sealer, mask: take mask))
+                c.early_send = true
+                start_streams(mut c.streams, c.transport, p, false)
+            }
             c.tls = Some(take h)
             queue_flight(mut c, take flight)
             Ok(())
@@ -68,7 +83,8 @@ fn select_identity(profile: Listener, name: Option[String]) -> Option[handshake.
 /// The complete ClientHello selects the listener profile. Its transport, receive pool,
 /// client pins and identity apply from here on. Nothing of a profile applies earlier.
 fn accept_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Random, mtu: u16,
-    ids: handshake.PeerConnectionIds, wire: Bytes) -> Result[(), ConnectionFailure] {
+    ids: handshake.PeerConnectionIds, wire: Bytes, mut tickets: Option[handshake.TicketServer]) ->
+    Result[(), ConnectionFailure] {
     let offer = handshake.read_offer(wire) ?=> Tls
     let Some(chosen) = select_profile(profiles, offer.alpn) else {
         return Error(Tls(NoApplicationProtocol))
@@ -100,10 +116,24 @@ fn accept_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ran
     }
     let config = handshake.ServerConfig(protocol: clone(profile.alpn), suites: suites(),
         identity: take identity, client_pins: clone(c.transport.client_pins), parameters: take p)
-    let (initial_state, flight) = handshake.accept_client(random, config, ids, wire, offer) ?=> Tls
+    let permit_early = match c.retry_source {
+        Some(_) => false,
+        None => true,
+    }
+    let (initial_state, flight) = handshake.accept_client_with_tickets(random, config, ids, wire,
+        offer, mut tickets, permit_early) ?=> Tls
     let mut h = take initial_state
     if !install_handshake(mut c.encrypted, mut h) {
         return Error(Tls(LocalFailure))
+    }
+    if let Some(take keys) = handshake.take_early_keys(mut h) {
+        let opener = schedule.opener(keys, Application) ?=> |_| Tls(LocalFailure)
+        let mask = schedule.header_mask(keys, Application, false) ?=> |_| Tls(LocalFailure)
+        c.early_receive = Some(ReceiveKeys(opener: take opener, mask: take mask))
+        let Some(peer) = handshake.client_parameters(h) else {
+            return Error(Tls(LocalFailure))
+        }
+        start_streams(mut c.streams, c.transport, peer, true)
     }
     c.tls = Some(take h)
     c.server_name = take name
@@ -112,7 +142,8 @@ fn accept_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ran
 }
 
 fn advance_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Random, mtu: u16,
-    level: packet.Space, wire: Bytes, mut events: List[Event]) -> Result[(), ConnectionFailure] {
+    level: packet.Space, wire: Bytes, mut tickets: Option[handshake.TicketServer], mut events: List[
+    Event]) -> Result[(), ConnectionFailure] {
     let (original, retry): (Option[Bytes], Option[Bytes]) = match c.side {
         Client => (Some(clone(c.original_id)), clone(c.retry_source)),
         Server => (None, None),
@@ -120,12 +151,15 @@ fn advance_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ra
     let ids = handshake.PeerConnectionIds(initial_source: clone(c.peer_id),
         original_destination: take original, retry_source: take retry)
     let Some(take state) = replace(mut c.tls, None) else {
-        return accept_tls(mut c, now, profiles, random, mtu, ids, wire)
+        return accept_tls(mut c, now, profiles, random, mtu, ids, wire, mut tickets)
     }
     let mut h = take state
-    let f = handshake.receive(mut h, level, ids, wire) ?=> Tls
+    let f = handshake.receive_at(mut h, level, ids, wire, now) ?=> Tls
     queue_flight(mut c, take f)
     if let Initial = level {
+        if c.early_send {
+            c.application.send = None
+        }
         let _ = install_handshake(mut c.encrypted, mut h)
     }
     if let None = c.params {
@@ -136,6 +170,12 @@ fn advance_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ra
             let Some(take application_schedule) = handshake.take_keys(mut h) else {
                 return Error(Tls(LocalFailure))
             }
+            c.one_rtt_floor = c.application.next
+            if c.early_send && !handshake.accepted_early_data(h) {
+                reject_early_streams(mut c, now)
+                list.push(mut events, EarlyDataRejected(c.handle))
+            }
+            c.early_send = false
             if !install_application(mut c, take application_schedule) {
                 return Error(Tls(LocalFailure))
             }
@@ -146,12 +186,20 @@ fn advance_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ra
                 Server => true,
                 Client => false,
             }
-            start_streams(mut c.streams, c.transport, params, server)
+            if !c.streams.ready {
+                start_streams(mut c.streams, c.transport, params, server)
+            } else if !server {
+                extend_early_send_credit(mut c.streams, params)
+            }
             c.params = Some(take params)
             c.peer_pin = handshake.peer_pin(h)
             if let Server = c.side {
                 // RFC 9001 §4.1.2: the server's handshake is confirmed when it
                 // completes; HANDSHAKE_DONE is sent until acknowledged.
+                if let Some(s) = tickets {
+                    let ticket = handshake.new_session_ticket(s, mut h) ?=> Tls
+                    list.append(mut c.application.crypto_out, ticket)
+                }
                 c.handshake_done = true
                 confirm(mut c, now)
             }
@@ -172,13 +220,15 @@ fn next_tls(mut c: Connection, level: packet.Space) -> Result[Option[Bytes], u64
 }
 
 fn drain_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Random, mtu: u16,
-    level: packet.Space, mut events: List[Event]) -> Result[(), ConnectionFailure] {
+    level: packet.Space, mut tickets: Option[handshake.TicketServer], mut events: List[Event]) ->
+    Result[(), ConnectionFailure] {
     while true {
         match next_tls(mut c, level) {
             Error(code) => return Error(Wire(code, 0x06)),
             Ok(None) => return Ok(()),
             Ok(Some(wire)) => {
-                advance_tls(mut c, now, profiles, random, mtu, level, wire, mut events)?
+                advance_tls(mut c, now, profiles, random, mtu, level, wire, mut tickets,
+                    mut events)?
             },
         }
     }
@@ -192,5 +242,36 @@ fn tls_reason(e: handshake.Error) -> CloseReason {
         CertificateRequired => Refused(Certificate),
         NoApplicationProtocol => Refused(Alpn),
         _ => Transport(code: handshake.error_code(e), frame: 0),
+    }
+}
+
+fn reject_early_streams(mut c: Connection, now: u64) {
+    recovery.discard(mut c.recovery, now, recovery.APPLICATION)
+    list.clear(mut c.application.sent)
+    c.application.probes = 0
+    let mut empty = no_streams(c.streams.tie_order)
+    empty.pool = replace(mut c.streams.pool, Pool(data: b"", free: list.new()))
+    empty.cids = replace(mut c.streams.cids, no_cids())
+    c.streams = take empty
+}
+
+fn extend_early_send_credit(mut st: Streams, p: handshake.TransportParameters) {
+    st.peer_max_data = p.initial_max_data
+    st.local_bidi_limit = p.initial_max_streams_bidi
+    st.local_uni_limit = p.initial_max_streams_uni
+    st.credit_bidi_local = p.initial_max_stream_data_bidi_local
+    st.credit_bidi_remote = p.initial_max_stream_data_bidi_remote
+    st.credit_uni = p.initial_max_stream_data_uni
+    st.reset_stream_at = p.reset_stream_at
+    st.peer_datagram = p.max_datagram_frame
+    for i in 0u64 .. list.len(st.list) {
+        let credit = if uni(st.list[i].id) {
+            st.credit_uni
+        } else {
+            st.credit_bidi_remote
+        }
+        if let Some(mut send) = st.list[i].send {
+            send.credit = credit
+        }
     }
 }

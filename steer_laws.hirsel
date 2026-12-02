@@ -175,7 +175,7 @@ fn steer_server(take plan: SteerEnd) -> SteerServer waits {
             }
         }
         for event in events {
-            if let Opened(c, s) = event {
+            if let Opened(c: c, s: s, ..) = event {
                 list.push(mut echoes, Echo(c: c, s: s, pending: list.new(), named: false,
                     got_fin: false, fin_sent: false, peer: None, moved: false))
             }

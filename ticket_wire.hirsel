@@ -1,0 +1,129 @@
+const PRE_SHARED_KEY: u16 = 41
+
+const EARLY_DATA: u16 = 42
+
+const PSK_KEY_EXCHANGE_MODES: u16 = 45
+
+const QUIC_EARLY_DATA_SIZE: u64 = 0xffffffff
+
+const MAX_TICKET_LIFETIME: u64 = 604800
+
+type PskIdentity {
+    ticket: Bytes,
+    age: u64,
+    binder: Bytes
+}
+
+pub opaque type PskOffer {
+    identities: List[PskIdentity],
+    truncated_at: u64,
+    dhe: bool
+}
+
+fn read_psk(data: Bytes, ext: Extensions, field: Reader, end: u64) -> Result[PskOffer, Error] {
+    if field.end != end {
+        return Error(IllegalParameter)
+    }
+    let mut modes_field = required(ext, PSK_KEY_EXCHANGE_MODES)?
+    let mut modes = read_vector(data, mut modes_field, 1)?
+    exact(modes_field)?
+    if remaining(modes) == 0 {
+        return Error(DecodeError)
+    }
+    let mut dhe = false
+    while remaining(modes) > 0 {
+        dhe = (read_uint(data, mut modes, 1)? == 1) || dhe
+    }
+    let mut r = field
+    let mut identities = read_vector(data, mut r, 2)?
+    let truncated_at = r.at + 4
+    let mut binders = read_vector(data, mut r, 2)?
+    exact(r)?
+    if remaining(identities) == 0 || remaining(binders) == 0 {
+        return Error(DecodeError)
+    }
+    let mut offers: List[PskIdentity] = list.new()
+    while remaining(identities) > 0 {
+        let ticket = read_vector(data, mut identities, 2)?
+        let age = read_uint(data, mut identities, 4)?
+        let binder = read_vector(data, mut binders, 1)?
+        if remaining(ticket) == 0 || remaining(binder) < 32 {
+            return Error(DecodeError)
+        }
+        list.push(mut offers,
+            PskIdentity(ticket: bytes_at(data, ticket), age: age, binder: bytes_at(data, binder)))
+    }
+    exact(binders)?
+    Ok(PskOffer(identities: take offers, truncated_at: truncated_at, dhe: dhe))
+}
+
+fn binder_key(early: tls.EarlySecret) -> Result[tls.BinderFinishedKey, Error] {
+    let base = tls.binder_key(early, Resumption) ?=> |_| LocalFailure
+    let key = tls.binder_finished_key(base) ?=> |_| LocalFailure
+    Ok(take key)
+}
+
+fn psk_extension(mut ext: Bytes, ticket: Bytes, age: u64, binder_len: u64) -> Result[(), Error] {
+    let mut ids: Bytes = list.new()
+    push_vector(mut ids, ticket, 2)?
+    push_uint(mut ids, age, 4)
+    let mut psk: Bytes = list.new()
+    push_vector(mut psk, ids, 2)?
+    push_uint(mut psk, binder_len + 1, 2)
+    push_uint(mut psk, binder_len, 1)
+    for _ in 0u64 .. binder_len {
+        list.push(mut psk, 0)
+    }
+    extension(mut ext, PRE_SHARED_KEY, psk)
+}
+
+type SessionTicket {
+    lifetime: u64,
+    age_add: u64,
+    nonce: Bytes,
+    ticket: Bytes,
+    early_data: bool
+}
+
+fn read_session_ticket(data: Bytes) -> Result[SessionTicket, Error] {
+    let mut r = reader(data)
+    let lifetime = read_uint(data, mut r, 4)?
+    let age_add = read_uint(data, mut r, 4)?
+    let nonce = bytes_at(data, read_vector(data, mut r, 1)?)
+    let ticket = bytes_at(data, read_vector(data, mut r, 2)?)
+    let ext = extensions(data, mut r)?
+    exact(r)?
+    if list.len(ticket) == 0 {
+        return Error(DecodeError)
+    }
+    let early_data = match map.get(ext, EARLY_DATA) {
+        Some(value) => {
+            let mut field = value
+            let size = read_uint(data, mut field, 4)?
+            exact(field)?
+            if size != QUIC_EARLY_DATA_SIZE {
+                return Error(ProtocolViolation)
+            }
+            true
+        },
+        None => false,
+    }
+    Ok(SessionTicket(lifetime: lifetime, age_add: age_add, nonce: take nonce, ticket: take ticket,
+        early_data: early_data))
+}
+
+fn session_ticket(value: SessionTicket) -> Result[Bytes, Error] {
+    let mut body: Bytes = list.new()
+    push_uint(mut body, value.lifetime, 4)
+    push_uint(mut body, value.age_add, 4)
+    push_vector(mut body, value.nonce, 1)?
+    push_vector(mut body, value.ticket, 2)?
+    let mut ext: Bytes = list.new()
+    if value.early_data {
+        let mut size: Bytes = list.with_capacity(4)
+        push_uint(mut size, QUIC_EARLY_DATA_SIZE, 4)
+        extension(mut ext, EARLY_DATA, size)?
+    }
+    push_vector(mut body, ext, 2)?
+    encode_message(NEW_SESSION_TICKET, body)
+}

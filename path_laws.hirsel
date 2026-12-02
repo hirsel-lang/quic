@@ -363,7 +363,7 @@ fn rebind_server(take plan: RebindEnd) -> RebindServer waits {
                 Connected(c: h, ..) => {
                     conn = Some(h)
                 },
-                Opened(_, id) => {
+                Opened(c: _, s: id, ..) => {
                     stream = Some(id)
                 },
                 Closed(..) => {

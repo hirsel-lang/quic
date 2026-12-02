@@ -154,6 +154,7 @@ pub opaque type Endpoint {
     issuer: CidIssuer,
     config: EndpointConfig,
     address_token_life: Option[u64],
+    tickets: Option[handshake.TicketServer],
     profiles: List[Listener],
     listen_idle_ms: u32,
     connections: List[Option[Connection]],
@@ -265,7 +266,7 @@ pub fn endpoint(r: Random, take c: EndpointConfig, take profiles: List[ListenerP
     }
     let issuer = cid_issuer(r, c.cid.cid_len)?
     Ok(Endpoint(random: r, issuer: take issuer, config: take c, address_token_life: None,
-        profiles: take served, listen_idle_ms: idle, connections: list.new(),
+        tickets: None, profiles: take served, listen_idle_ms: idle, connections: list.new(),
         handle_slots: map.new(), free_slots: list.new(), ready_head: NO_SLOT, ready_tail: NO_SLOT,
         ready_len: 0, ready_prev: list.new(), ready_next: list.new(), in_ready: list.new(),
         timeout_heap: new_heap(), wake_heap: new_heap(), due_slots: list.with_capacity(DRIVE_BATCH),
@@ -518,6 +519,22 @@ pub fn connect_with_address_token(mut e: Endpoint, now: u64, to: Addr, take name
     take pins: List[handshake.Pin], take identity: Option[handshake.Identity],
     take t: TransportConfig, take token: Option[AddressToken]) -> Result[ConnectionHandle,
     QuicError] {
+    dial(mut e, now, to, take name, take pins, take identity, take t, take token, None, false)
+}
+
+/// Consume a scoped ticket. The caller opts in before sending any early stream data.
+pub fn connect_resuming(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
+    handshake.Pin], take identity: Option[handshake.Identity], take t: TransportConfig,
+    take token: Option[AddressToken], take ticket: handshake.ClientSession, early_data: bool) ->
+    Result[ConnectionHandle, QuicError] {
+    dial(mut e, now, to, take name, take pins, take identity, take t, take token, Some(take ticket),
+        early_data)
+}
+
+fn dial(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[handshake.Pin],
+    take identity: Option[handshake.Identity], take t: TransportConfig, take token: Option[
+    AddressToken], take ticket: Option[handshake.ClientSession], early_data: bool) -> Result[
+    ConnectionHandle, QuicError] {
     let incoming_token = match take token {
         Some(AddressToken(peer, name: origin, wire: take wire)) if peer == to && origin == name =>
             take wire,
@@ -538,9 +555,44 @@ pub fn connect_with_address_token(mut e: Endpoint, now: u64, to: Addr, take name
     c.server_name = Some(clone(name))
     reserve_cids(mut c.streams, e.config.cid.active_cids) ?=> Capacity
     reserve_pool(mut c.streams, pages) ?=> Capacity
-    start_client(mut c, e.random, e.config.max_mtu, take name, take pins, take identity)?
+    start_client(mut c, e.random, e.config.max_mtu, take name, take pins, take identity,
+        take ticket, now, early_data)?
     add_connection(mut e, take c)
     Ok(handle)
+}
+
+/// Enable TLS session tickets for this endpoint. Configure once, then replace only
+/// the keys. A fresh endpoint has a fresh issuer identity and replay history.
+pub fn enable_tickets(mut e: Endpoint, clock: Clock, policy: handshake.TicketPolicy) -> Result[(),
+    QuicError] {
+    if let Some(_) = e.tickets {
+        return Error(Config)
+    }
+    let tickets = handshake.ticket_server(e.random, clock, policy) ?=> Handshake
+    e.tickets = Some(take tickets)
+    Ok(())
+}
+
+pub fn set_ticket_keys(mut e: Endpoint, take keys: List[handshake.TicketKey]) -> Result[(),
+    QuicError] {
+    if let Some(mut tickets) = e.tickets {
+        handshake.replace_ticket_keys(mut tickets, take keys) ?=> Handshake
+        Ok(())
+    } else {
+        Error(Config)
+    }
+}
+
+pub fn take_session_ticket(mut e: Endpoint, id: ConnectionHandle) -> Option[
+    handshake.ClientSession] {
+    if let Some(i) = slot_at_mut(mut e, id) {
+        if let Some(mut c) = e.connections[i] {
+            if let Some(mut h) = c.tls {
+                return handshake.take_ticket(mut h)
+            }
+        }
+    }
+    None
 }
 
 /// Enable issuing and validating NEW_TOKEN on this endpoint for the given

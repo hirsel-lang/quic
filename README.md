@@ -20,4 +20,35 @@ default. The client can retrieve a token with `quic.take_address_token` and
 present it once with `quic.connect_with_address_token` for the same server
 address and name.
 
-Run the package laws with `hirsel test . --locked`.
+Enable session tickets with `quic.enable_tickets` and supply the full rotating key
+set with `quic.set_ticket_keys`. Each row has an issuance time in Unix
+milliseconds and a `handshake.TicketProtector` created from a host-granted Secret
+with `wrap aead(chacha20-poly1305)` rights. Use host randomness for serving
+endpoints. The newest active key seals tickets. All keys in the decrypt window
+can open them for the same server name and ALPN. The endpoint keeps its replay
+history across key rotations.
+
+| `TicketPolicy` field | Default |
+| --- | --- |
+| `encrypt_ms` | 12 hours |
+| `decrypt_ms` | 24 hours |
+| `replay_ns` | 10 seconds |
+| `replay_entries` | 4,096 |
+
+Clients move a ticket from `quic.take_session_ticket` into
+`quic.connect_resuming`. Only the issuing endpoint accepts early data, only
+once per ticket, and only while the ticket is within the replay window. A full
+replay table declines early data. Set `replay_ns` to zero for 1-RTT resumption
+only. A client that opts into early data can open and write streams before
+`Connected`. On `EarlyDataRejected`, discard application state for those early
+streams and open new streams after `Connected`.
+
+Received stream and datagram events carry `early_data`. A `Readable` event
+carries the flag for the life of a stream once any of its data or FIN arrived
+in 0-RTT. The application decides which requests it can process early.
+
+Run the package laws with a disposable key for the host-grant opacity fixture.
+
+```sh
+HIRSEL_QUIC_TEST_TICKET_KEY='quic opacity law fixture key v1!' hirsel test . --locked
+```

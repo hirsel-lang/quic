@@ -1,0 +1,377 @@
+const KEY_EPOCH: u64 = 120000
+
+const HOURS_12_MS: u64 = 43200000
+
+const HOURS_24_MS: u64 = 86400000
+
+const EARLY_PAYLOAD: FrozenBytes = b"first request"
+
+const LATE_PAYLOAD: FrozenBytes = b"after Finished"
+
+fn ticket_transport() -> quic.TransportConfig {
+    stream_transport(65536, 32768, 32768)
+}
+
+fn ticket_key(raw: Bytes) -> Secret {
+    result.unwrap(secret.seal(clone(raw), "wrap aead(chacha20-poly1305)"))
+}
+
+fn ticket_row(key: Secret, at: u64) -> handshake.TicketKey {
+    handshake.TicketKey(protector: result.unwrap(handshake.ticket_protector(key)), issued_at: at)
+}
+
+fn install_ticket_keys(mut e: quic.Endpoint, key: Secret, at: u64, old: Option[Secret]) {
+    let mut keys: List[handshake.TicketKey] = list.with_capacity(2)
+    list.push(mut keys, ticket_row(key, at))
+    if let Some(prior) = old {
+        list.push(mut keys, ticket_row(prior, KEY_EPOCH))
+    }
+    result.unwrap(quic.set_ticket_keys(mut e, take keys))
+}
+
+fn ticket_listener(random: Random, clock: Clock, take identity: handshake.Identity, key: Secret,
+    at: u64) -> quic.Endpoint {
+    let mut endpoint = result.unwrap(
+        quic.endpoint(random, endpoint_config(), serving(take identity, ticket_transport())))
+    let mut policy = handshake.ticket_defaults()
+    policy.replay_entries = 4
+    result.unwrap(quic.enable_tickets(mut endpoint, clock, policy))
+    install_ticket_keys(mut endpoint, key, at, None)
+    take endpoint
+}
+
+fn ticket_client(random: Random) -> quic.Endpoint {
+    result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
+}
+
+fn initial_ticket(mut s: quic.Endpoint, random: Random, now: u64) -> handshake.ClientSession {
+    let mut client = ticket_client(random)
+    let id = result.unwrap(quic.connect(mut client, now, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, ticket_transport()))
+    let mut client_events: List[quic.Event] = list.new()
+    let mut server_events: List[quic.Event] = list.new()
+    for i in 0u64 .. 20 {
+        let at = now + i * MS
+        pipe(mut client, mut s, CLIENT_ADDR, at, mut server_events)
+        pipe(mut s, mut client, SERVER_ADDR, at, mut client_events)
+        if let Some(take ticket) = quic.take_session_ticket(mut client, id) {
+            return take ticket
+        }
+    }
+    fail("full handshake never delivered a NewSessionTicket")
+}
+
+type FlightPackets {
+    wire: Bytes,
+    packets: List[quic.Output]
+}
+
+fn ticket_flight(mut e: quic.Endpoint, now: u64) -> FlightPackets {
+    let mut wire: Bytes = list.with_capacity(16000)
+    let mut packets: List[quic.Output] = list.with_capacity(16)
+    let _ = quic.poll(mut e, mut wire, mut packets, now)
+    let mut count = 0u64
+    for p in packets {
+        if let Transmit(..) = p {
+            count += 1
+        }
+    }
+    quic.committed(mut e, now, count)
+    FlightPackets(wire: take wire, packets: take packets)
+}
+
+fn ticket_deliver(f: FlightPackets, mut e: quic.Endpoint, from: Addr, now: u64, mut events: List[
+    quic.Event]) {
+    let mut wire: Bytes = clone(f.wire)
+    for p in f.packets {
+        if let Transmit(at: at, len: len, ..) = p {
+            quic.receive_datagram(mut e, mut events, now, from, 0, mut wire, at, len)
+        }
+    }
+}
+
+fn handshake_wire_size(f: FlightPackets) -> u64 {
+    let mut handshake_bytes = 0u64
+    for p in f.packets {
+        if let Transmit(at: offset, len: len, ..) = p {
+            let mut cursor = offset
+            let header = result.unwrap(codec.read_header(f.wire, mut cursor, offset + len, 8))
+            if header.kind == Handshake {
+                handshake_bytes += len
+            }
+        }
+    }
+    handshake_bytes
+}
+
+fn reconnect_with_ticket(mut s: quic.Endpoint, random: Random, take ticket: handshake.ClientSession,
+    now: u64, resumed: bool) {
+    let mut client = ticket_client(random)
+    let id = result.unwrap(quic.connect_resuming(mut client, now, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, ticket_transport(), None, take ticket, false))
+    let mut server_events: List[quic.Event] = list.new()
+    let mut client_events: List[quic.Event] = list.new()
+    let offered = ticket_flight(mut client, now)
+    ticket_deliver(offered, mut s, CLIENT_ADDR, now, mut server_events)
+    for event in server_events {
+        if let Closed(_, Transport(code: code, ..)) = event {
+            assert(code == 0)
+        }
+    }
+    let answer = ticket_flight(mut s, now + MS)
+    let encrypted = handshake_wire_size(answer)
+    if resumed {
+        // Even the certificate DER alone is longer than the encrypted flight. The
+        // server has also been given a key whose policy forbids CertificateVerify.
+        assert(encrypted > 0 && encrypted < list.len(cert_old()))
+        assert(list.len(answer.wire) <= 3 * list.len(offered.wire))
+    } else {
+        assert(encrypted > list.len(cert_old()))
+    }
+    ticket_deliver(answer, mut client, SERVER_ADDR, now + MS, mut client_events)
+    for i in 2u64 .. 20 {
+        let at = now + i * MS
+        pipe(mut client, mut s, CLIENT_ADDR, at, mut server_events)
+        pipe(mut s, mut client, SERVER_ADDR, at, mut client_events)
+    }
+    if let None = quic.peer_pin(client, id) {
+        fail("client never authenticated the resumed server")
+    }
+    let mut server_connected = false
+    for event in server_events {
+        if let Connected(..) = event {
+            server_connected = true
+        }
+    }
+    assert(server_connected)
+}
+
+@test
+fn ticket_rotation_and_cross_process_resumption() -> Result[(), ()] {
+    let old_key = ticket_key(b"first fixture ticket key 4234b!!")
+    let next_key = ticket_key(b"other fixture ticket key 4234b!!")
+    let (wall_time, take start) = provide.clock(0, KEY_EPOCH)
+    let mut timer = take start
+    let mut issuer = ticket_listener(provide.random(41), wall_time, p256_identity(false), old_key,
+        KEY_EPOCH)
+    let old = initial_ticket(mut issuer, provide.random(42), 0)
+    let expired = initial_ticket(mut issuer, provide.random(43), 20 * MS)
+    let rotation = KEY_EPOCH + HOURS_12_MS
+    clock.set_wall(mut timer, rotation)
+    let mut peer = ticket_listener(provide.random(44), wall_time,
+        p256_identity_for(false, "sign(p256)"), next_key, rotation)
+    install_ticket_keys(mut peer, next_key, rotation, Some(secret.share(old_key)))
+    reconnect_with_ticket(mut peer, provide.random(45), take old, HOURS_12_MS * MS, true)
+    clock.set_wall(mut timer, KEY_EPOCH + HOURS_24_MS)
+    let mut expired_peer = ticket_listener(provide.random(46), wall_time, p256_identity(false),
+        next_key, rotation)
+    install_ticket_keys(mut expired_peer, next_key, rotation, Some(secret.share(old_key)))
+    // The client's clock is behind the server. It still offers the old ticket,
+    // yet only the full handshake can complete at the decrypt boundary.
+    reconnect_with_ticket(mut expired_peer, provide.random(47), take expired, HOURS_12_MS * MS,
+        false)
+    Ok(())
+}
+
+fn write_ticket_request(mut client: quic.Endpoint, c: quic.ConnectionHandle, data: Bytes) {
+    let s = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, s, data, true)) == list.len(data))
+}
+
+fn assert_ticket_stream(mut server: quic.Endpoint, events: List[quic.Event], expected: Bytes,
+    early: bool) {
+    let mut deliveries = 0u64
+    for event in events {
+        if let Readable(c: c, s: s, early_data: flag) = event {
+            let mut data: Bytes = list.with_capacity(64)
+            assert(result.unwrap(quic.read(mut server, c, s, mut data)))
+            assert(data == expected && flag == early)
+            deliveries += 1
+        }
+    }
+    assert(deliveries == 1)
+}
+
+fn send_ticket_flight(mut socket: UdpSocket, f: FlightPackets, to: Addr, clock: Clock,
+    early_only: bool) waits {
+    let mut tx: List[UdpTx] = list.with_capacity(list.len(f.packets))
+    for p in f.packets {
+        if let Transmit(at: at, len: len, ..) = p {
+            let mut cursor = at
+            let header = result.unwrap(codec.read_header(f.wire, mut cursor, at + len, 8))
+            if !early_only || header.kind == ZeroRtt {
+                list.push(mut tx, UdpTx(to: to, at: at, len: len, ecn: 0, dscp: 0))
+            }
+        }
+    }
+    let count = if early_only {
+        1u64
+    } else {
+        2u64
+    }
+    assert(list.len(tx) == count)
+    assert(result.unwrap(host.udp_send(mut socket, f.wire, tx, At(clock, host.mono_ns(clock) + 100 *
+        MS))) == count)
+}
+
+fn simulated_first_flights(tasks: Tasks, mut client: quic.Endpoint, mut issuer: quic.Endpoint,
+    mut other: quic.Endpoint, mut issuer_events: List[quic.Event], mut other_events: List[
+    quic.Event]) waits {
+    let (take world, clock) = std.sim.world.new(73, 100 * MS, KEY_EPOCH)
+    let mut config = std.sim.udp.defaults()
+    config.delay_ns = 2 * MS
+    config.jitter_ns = 2 * MS
+    config.duplicate = 1000000
+    config.reorder = 700000
+    config.reorder_ns = 3 * MS
+    let plan = std.sim.world.plan_from(std.sim.world.Script(tail_seed: 91, streams: list.new()), 0)
+    let (network, take simulator) = std.sim.udp.start(tasks, config, take plan, take world, clock,
+        list.new(), 1048576)
+    let other_addr = std.net.localhost(24104)
+    let replay_addr = std.net.localhost(24105)
+    let (take a, _) = result.unwrap(host.udp_bind(network, CLIENT_ADDR, SIM_SOCKET))
+    let (take b, _) = result.unwrap(host.udp_bind(network, replay_addr, SIM_SOCKET))
+    let (take issuing, _) = result.unwrap(host.udp_bind(network, SERVER_ADDR, SIM_SOCKET))
+    let (take ingress, _) = result.unwrap(host.udp_bind(network, other_addr, SIM_SOCKET))
+    let mut source = take a
+    let mut replay = take b
+    let mut first = take issuing
+    let mut second = take ingress
+    let flight = ticket_flight(mut client, 100 * MS)
+    // Deliver a delayed and duplicated 0-RTT packet before its Initial. The
+    // normal client address then competes with the replay at a distinct address.
+    send_ticket_flight(mut replay, flight, SERVER_ADDR, clock, true)
+    let mut before_initial = 0u64
+    while before_initial < 2 {
+        before_initial += receive_sim_flight(mut first, mut issuer, clock, mut issuer_events)
+    }
+    assert(before_initial == 2 && host.mono_ns(clock) >= 102 * MS)
+    assert(quic.drop_count(issuer, UnknownConnection) == 2)
+    assert(list.len(issuer_events) == 0)
+    send_ticket_flight(mut source, flight, SERVER_ADDR, clock, false)
+    send_ticket_flight(mut replay, flight, SERVER_ADDR, clock, false)
+    send_ticket_flight(mut source, flight, other_addr, clock, false)
+    let mut into_first = 0u64
+    let mut into_second = 0u64
+    while into_first < 8 {
+        into_first += receive_sim_flight(mut first, mut issuer, clock, mut issuer_events)
+    }
+    while into_second < 4 {
+        into_second += receive_sim_flight(mut second, mut other, clock, mut other_events)
+    }
+    assert(into_first == 8 && into_second == 4)
+    // Both Initials have arrived. Send the early packet again so the refused
+    // route is exercised even if its first copy arrived ahead of the Initial.
+    send_ticket_flight(mut source, flight, SERVER_ADDR, clock, true)
+    send_ticket_flight(mut replay, flight, SERVER_ADDR, clock, true)
+    send_ticket_flight(mut source, flight, other_addr, clock, true)
+    while into_first < 12 {
+        into_first += receive_sim_flight(mut first, mut issuer, clock, mut issuer_events)
+    }
+    while into_second < 6 {
+        into_second += receive_sim_flight(mut second, mut other, clock, mut other_events)
+    }
+    assert(into_first == 12 && into_second == 6)
+    drop(take source)
+    drop(take replay)
+    drop(take first)
+    drop(take second)
+    result.unwrap(task.join(take simulator))
+}
+
+fn receive_sim_flight(mut socket: UdpSocket, mut e: quic.Endpoint, clock: Clock, mut events: List[
+    quic.Event]) -> u64 waits {
+    let mut wire: Bytes = list.with_capacity(16000)
+    let mut packets: List[UdpPacket] = list.with_capacity(8)
+    let n = result.unwrap(host.udp_recv(mut socket, mut wire, mut packets, At(clock, 200 * MS)))
+    assert(n > 0)
+    for p in packets {
+        let UdpPacket(peer, at, len, truncated, ecn) = p
+        assert(!truncated)
+        quic.receive_datagram(mut e, mut events, host.mono_ns(clock), peer, ecn, mut wire, at, len)
+    }
+    n
+}
+
+@test
+fn zero_rtt_replay_is_issuer_local(tasks: Tasks) -> Result[(), ()] waits {
+    let key = ticket_key(b"fixture replay ticket key 4234b!")
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut issuer = ticket_listener(provide.random(71), clock, p256_identity(false), key,
+        KEY_EPOCH)
+    let saved = initial_ticket(mut issuer, provide.random(72), 0)
+    let reused = handshake.share_session_for_law(saved)
+    let mut other = ticket_listener(provide.random(73), clock,
+        p256_identity_for(false, "sign(p256)"), key, KEY_EPOCH)
+    let mut client = ticket_client(provide.random(74))
+    let c = result.unwrap(quic.connect_resuming(mut client, 100 * MS, std.net.localhost(24104),
+        "server", cert_pin(old_digest()), None, ticket_transport(), None, take saved, true))
+    write_ticket_request(mut client, c, bytebuf.as_bytes(EARLY_PAYLOAD))
+    let mut issuer_events: List[quic.Event] = list.new()
+    let mut other_events: List[quic.Event] = list.new()
+    simulated_first_flights(tasks, mut client, mut issuer, mut other, mut issuer_events,
+        mut other_events)
+    for event in issuer_events {
+        if let Closed(_, Transport(code: code, ..)) = event {
+            assert(code == 0)
+        }
+    }
+    assert_ticket_stream(mut issuer, issuer_events, bytebuf.as_bytes(EARLY_PAYLOAD), true)
+    assert(quic.drop_count(issuer, Duplicate) > 0)
+    assert(quic.drop_count(issuer, KeysUnavailable) > 0)
+    assert(quic.drop_count(other, KeysUnavailable) > 0)
+    assert(list.len(other_events) == 0)
+    fallback_after_early_rejection(mut other, mut client, c, std.net.localhost(24104),
+        mut other_events, 220 * MS)
+    let mut fresh = ticket_client(provide.random(75))
+    let fresh_id = result.unwrap(quic.connect_resuming(mut fresh, 300 * MS, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, ticket_transport(), None, take reused, true))
+    write_ticket_request(mut fresh, fresh_id, bytebuf.as_bytes(EARLY_PAYLOAD))
+    list.clear(mut issuer_events)
+    pipe(mut fresh, mut issuer, CLIENT_ADDR, 300 * MS, mut issuer_events)
+    assert(list.len(issuer_events) == 0)
+    fallback_after_early_rejection(mut issuer, mut fresh, fresh_id, SERVER_ADDR, mut issuer_events,
+        320 * MS)
+    Ok(())
+}
+
+fn fallback_after_early_rejection(mut server: quic.Endpoint, mut client: quic.Endpoint,
+    c: quic.ConnectionHandle, server_addr: Addr, mut server_events: List[quic.Event], now: u64) {
+    let mut client_events: List[quic.Event] = list.new()
+    let mut rejected = false
+    let mut delivered = false
+    for i in 0u64 .. 20 {
+        let at = now + i * MS
+        pipe(mut server, mut client, server_addr, at, mut client_events)
+        for event in client_events {
+            match event {
+                EarlyDataRejected(id) if id == c => {
+                    rejected = true
+                },
+                Connected(c: id, ..) if id == c => {
+                    assert(rejected)
+                    write_ticket_request(mut client, c, bytebuf.as_bytes(LATE_PAYLOAD))
+                    delivered = true
+                },
+                Closed(..) => fail("server could not finish PSK resumption"),
+                _ => (),
+            }
+        }
+        list.clear(mut client_events)
+        pipe(mut client, mut server, CLIENT_ADDR, at, mut server_events)
+    }
+    assert(rejected && delivered)
+    assert_ticket_stream(mut server, server_events, bytebuf.as_bytes(LATE_PAYLOAD), false)
+}
+
+@test
+fn opaque_tickets_resume_with_host_random(random: Random, fixture_key: Secret) -> Result[(), ()] {
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut issuer = ticket_listener(random, clock, p256_identity(false), fixture_key, KEY_EPOCH)
+    let ticket = initial_ticket(mut issuer, random, 0)
+    assert(handshake.ticket_psk_refuses_guest_key_for_law(ticket))
+    let mut other = ticket_listener(random, clock, p256_identity_for(false, "sign(p256)"),
+        fixture_key, KEY_EPOCH)
+    reconnect_with_ticket(mut other, random, take ticket, 40 * MS, true)
+    Ok(())
+}

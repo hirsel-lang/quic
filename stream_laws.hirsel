@@ -205,7 +205,7 @@ fn retired_stream_credit_waits_for_handler() -> Result[(), ()] {
             settle(mut client, mut server, step * MS, mut at_server, mut at_client)
             step += 1
             for ev in at_server {
-                if let Opened(_, id) = ev {
+                if let Opened(c: _, s: id, ..) = ev {
                     result.unwrap(quic.hold_bidi_credit(mut server, s, id))
                     list.push(mut live, id)
                 }
@@ -400,7 +400,7 @@ fn check_gap_cap() {
     settle(mut client, mut server, 2, mut at_server, mut at_client)
     let mut opened: Option[quic.StreamId] = None
     for event in at_server {
-        if let Opened(_, id) = event {
+        if let Opened(c: _, s: id, ..) = event {
             opened = Some(id)
         }
     }
@@ -577,7 +577,7 @@ fn replay_flood(steps: List[Step], window: u64, mut scratch: Bytes, mut wire: By
                 Connected(c: c, ..) => {
                     handle = Some(c)
                 },
-                Opened(_, id) => {
+                Opened(c: _, s: id, ..) => {
                     list.push(mut streams, id)
                 },
                 Closed(_, Transport(code: 0x03, frame: 0x0a)) => {
@@ -886,7 +886,7 @@ fn resets_return_unsent_connection_credit() -> Result[(), ()] {
     let _ = pump(mut server, mut client, SERVER_ADDR, 3 * MS, mut wire, mut packets, mut at_client)
     let mut stopped = 0u64
     for ev in at_client {
-        if let Stopped(_, _, 5) = ev {
+        if let Stopped(code: 5, ..) = ev {
             stopped += 1
         }
     }
@@ -941,7 +941,7 @@ fn abandoned_batch_refunds_connection_credit() {
     settle(mut client, mut server, 3 * MS, mut at_server, mut at_client)
     let mut reset = false
     for ev in at_server {
-        if let Reset(c: conn, s: id, code: 5, final_size: 0) = ev {
+        if let Reset(c: conn, s: id, code: 5, final_size: 0, ..) = ev {
             reset = reset || (conn == sr && id == first)
         }
     }

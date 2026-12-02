@@ -159,7 +159,9 @@ pub type ClientOffer {
     shares: Map[u16, Bytes],
     name: Option[Bytes],
     alpn: List[Bytes],
-    parameters: Bytes
+    parameters: Bytes,
+    psk: Option[PskOffer],
+    early_data: bool
 }
 
 fn read_shares(data: Bytes, r: Reader, groups: List[u16]) -> Result[Map[u16, Bytes], Error] {
@@ -211,7 +213,24 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
         return Error(ProtocolVersion)
     }
     let groups = codes(data, required(ext, SUPPORTED_GROUPS)?, 2)?
-    let signatures = codes(data, required(ext, SIGNATURE_ALGORITHMS)?, 2)?
+    let psk = match map.get(ext, PRE_SHARED_KEY) {
+        Some(field) => Some(read_psk(data, ext, field, r.at)?),
+        None => None,
+    }
+    let early_data = match map.get(ext, EARLY_DATA) {
+        Some(value) => {
+            exact(value)?
+            if let None = psk {
+                return Error(IllegalParameter)
+            }
+            true
+        },
+        None => false,
+    }
+    let signatures = match map.get(ext, SIGNATURE_ALGORITHMS) {
+        Some(value) => codes(data, value, 2)?,
+        None => list.new(),
+    }
     let shares = read_shares(data, required(ext, KEY_SHARE)?, groups)?
     let name = match map.get(ext, SERVER_NAME) {
         Some(value) => Some(server_name(data, value)?),
@@ -224,7 +243,7 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
     let parameters = bytes_at(data, required(ext, TRANSPORT_PARAMETERS)?)
     Ok(ClientOffer(random: take random, suites: take suites, groups: take groups,
         signatures: take signatures, shares: take shares, name: take name, alpn: take alpn,
-        parameters: take parameters))
+        parameters: take parameters, psk: take psk, early_data: early_data))
 }
 
 fn hello_prefix(mut out: Bytes, random: Bytes) {
@@ -241,7 +260,8 @@ fn share_entry(group: secret.Group, public: Bytes) -> Result[Bytes, Error] {
 }
 
 fn client_hello(random: Bytes, group: secret.Group, public: Bytes, name: Bytes, protocols: List[
-    Bytes], parameters: Bytes, cookie: Option[Bytes]) -> Result[Bytes, Error] {
+    Bytes], parameters: Bytes, cookie: Option[Bytes], psk: Option[ClientPsk], log: Transcript) ->
+    Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
     list.append(mut body, b"\x00\x06\x13\x01\x13\x02\x13\x03\x01\x00")
@@ -261,8 +281,32 @@ fn client_hello(random: Bytes, group: secret.Group, public: Bytes, name: Bytes, 
     if let Some(c) = cookie {
         extension(mut ext, COOKIE, c)?
     }
+    let mut binder_len = 0u64
+    if let Some(resume) = psk {
+        extension(mut ext, PSK_KEY_EXCHANGE_MODES, b"\x01\x01")?
+        if resume.early_data {
+            extension(mut ext, EARLY_DATA, b"")?
+        }
+        binder_len = if suite_code(resume.suite) == 0x1302 {
+            48
+        } else {
+            32
+        }
+        psk_extension(mut ext, resume.ticket, resume.age, binder_len)?
+    }
     push_vector(mut body, ext, 2)?
-    encode_message(CLIENT_HELLO, body)
+    let mut hello = encode_message(CLIENT_HELLO, body)?
+    if let Some(resume) = psk {
+        let end = list.len(hello)
+        let at = end - binder_len
+        let mut preceding: Transcript = clone(log)
+        record(mut preceding, list.slice(hello, 0, at - 3))
+        let hash = transcript_hash(preceding, resume.suite)
+        let key = binder_key(resume.early)?
+        list.truncate(mut hello, at)
+        let _ = tls.binder(key, hash, mut hello) ?=> |_| LocalFailure
+    }
+    Ok(take hello)
 }
 
 pub type ServerHello {
@@ -270,7 +314,8 @@ pub type ServerHello {
     group: Option[secret.Group],
     public: Bytes,
     retry: bool,
-    cookie: Option[Bytes]
+    cookie: Option[Bytes],
+    psk: Option[u64]
 }
 
 /// The client offers all three suites, and only X25519 and P-256 groups.
@@ -290,7 +335,8 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
     let ext = extensions(data, mut r)?
     exact(r)?
     for (kind, _) in ext {
-        if kind != SUPPORTED_VERSIONS && kind != KEY_SHARE && !(retry && kind == COOKIE) {
+        if kind != SUPPORTED_VERSIONS && kind != KEY_SHARE && !(retry && kind == COOKIE) &&
+            !(!retry && kind == PRE_SHARED_KEY) {
             return Error(UnsupportedExtension)
         }
     }
@@ -299,6 +345,15 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
         return Error(ProtocolVersion)
     }
     exact(selected)?
+    let psk = match map.get(ext, PRE_SHARED_KEY) {
+        Some(value) => {
+            let mut field = value
+            let index = read_uint(data, mut field, 2)?
+            exact(field)?
+            Some(index)
+        },
+        None => None,
+    }
     let cookie = match map.get(ext, COOKIE) {
         Some(value) => {
             let mut field = value
@@ -341,11 +396,11 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
         None => return Error(MissingExtension),
     }
     Ok(ServerHello(suite: suite, group: group, public: take public, retry: retry,
-        cookie: take cookie))
+        cookie: take cookie, psk: psk))
 }
 
-fn server_hello(random: Bytes, suite: schedule.Suite13, group: secret.Group, public: Bytes) ->
-    Result[Bytes, Error] {
+fn server_hello(random: Bytes, suite: schedule.Suite13, group: secret.Group, public: Bytes,
+    psk: Option[u64]) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
     list.put_word_be(mut body, suite_code(suite))
@@ -353,12 +408,17 @@ fn server_hello(random: Bytes, suite: schedule.Suite13, group: secret.Group, pub
     let mut ext: Bytes = list.new()
     extension(mut ext, SUPPORTED_VERSIONS, b"\x03\x04")?
     extension(mut ext, KEY_SHARE, share_entry(group, public)?)?
+    if let Some(index) = psk {
+        let mut selected: Bytes = list.with_capacity(2)
+        push_uint(mut selected, index, 2)
+        extension(mut ext, PRE_SHARED_KEY, selected)?
+    }
     push_vector(mut body, ext, 2)?
     encode_message(SERVER_HELLO, body)
 }
 
-fn read_encrypted_extensions(data: Bytes, offered: List[Bytes], named: bool,
-    ids: PeerConnectionIds) -> Result[(Bytes, TransportParameters), Error] {
+fn read_encrypted_extensions(data: Bytes, offered: List[Bytes], named: bool, ids: PeerConnectionIds,
+    early_offered: bool) -> Result[(Bytes, TransportParameters, bool), Error] {
     let mut r = reader(data)
     let ext = extensions(data, mut r)?
     exact(r)?
@@ -366,6 +426,7 @@ fn read_encrypted_extensions(data: Bytes, offered: List[Bytes], named: bool,
         match kind {
             _ if kind == ALPN || kind == TRANSPORT_PARAMETERS || kind == SUPPORTED_GROUPS => (),
             _ if kind == SERVER_NAME && named => exact(value)?,
+            _ if kind == EARLY_DATA && early_offered => exact(value)?,
             _ => return Error(UnsupportedExtension),
         }
     }
@@ -381,15 +442,23 @@ fn read_encrypted_extensions(data: Bytes, offered: List[Bytes], named: bool,
     }
     let alpn = choose_alpn(offered, names)?
     let p = read_parameters(bytes_at(data, required(ext, TRANSPORT_PARAMETERS)?), Server, ids)?
-    Ok((take alpn, take p))
+    let early_data = if let Some(_) = map.get(ext, EARLY_DATA) {
+        true
+    } else {
+        false
+    }
+    Ok((take alpn, take p, early_data))
 }
 
-fn encrypted_extensions(alpn: Bytes, parameters: Bytes) -> Result[Bytes, Error] {
+fn encrypted_extensions(alpn: Bytes, parameters: Bytes, early_data: bool) -> Result[Bytes, Error] {
     let mut ext: Bytes = list.new()
     let mut selected: List[Bytes] = list.with_capacity(1)
     list.push(mut selected, clone(alpn))
     extension(mut ext, ALPN, alpn_bytes(selected)?)?
     extension(mut ext, TRANSPORT_PARAMETERS, parameters)?
+    if early_data {
+        extension(mut ext, EARLY_DATA, b"")?
+    }
     let mut body: Bytes = list.new()
     push_vector(mut body, ext, 2)?
     encode_message(ENCRYPTED_EXTENSIONS, body)

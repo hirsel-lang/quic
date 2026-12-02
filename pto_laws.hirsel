@@ -171,7 +171,7 @@ fn application_pto_retransmits_stream_and_confirms_on_1rtt_ack() -> Result[(), (
     }
     let mut got_stream: Option[(quic.ConnectionHandle, quic.StreamId)] = None
     for event in at_server {
-        if let Readable(c, sid) = event {
+        if let Readable(c: c, s: sid, ..) = event {
             got_stream = Some((c, sid))
         }
     }
