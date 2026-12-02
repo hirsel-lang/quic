@@ -67,6 +67,75 @@ pub fn open(mut e: Endpoint, c: ConnectionHandle, bidi: bool) -> Result[StreamId
     opened
 }
 
+/// Hold a peer-initiated bidirectional stream's credit while application work owns it.
+/// Call when admitting work, before handing it to a handler. A hold survives transport
+/// retirement. Each successful hold needs one release while the connection is open.
+pub fn hold_bidi_credit(mut e: Endpoint, c: ConnectionHandle, s: StreamId) -> Result[(),
+    QuicError] {
+    let i = stream_slot(mut e, c)?
+    let StreamId(id) = s
+    if let Some(mut conn) = e.connections[i] {
+        if uni(id) || local_stream(conn.streams, id) {
+            return Error(StreamState)
+        }
+        let Some(k) = find(conn.streams, id) else {
+            return Error(UnknownStream)
+        }
+        if conn.streams.list[k].credit_held {
+            return Error(StreamState)
+        }
+        conn.streams.list[k].credit_held = true
+        return Ok(())
+    }
+    Error(UnknownConnection)
+}
+
+/// Release a handler's hold. The peer recovers one slot once both the hold and the
+/// transport stream have ended, in either order. The connection owns any remaining
+/// holds when it closes.
+pub fn release_bidi_credit(mut e: Endpoint, c: ConnectionHandle, s: StreamId) -> Result[(),
+    QuicError] {
+    let i = stream_slot(mut e, c)?
+    let StreamId(id) = s
+    let mut wake = false
+    let mut released = false
+    let mut bad_state = false
+    if let Some(mut conn) = e.connections[i] {
+        if let Some(k) = find(conn.streams, id) {
+            if !conn.streams.list[k].credit_held {
+                bad_state = true
+            } else {
+                conn.streams.list[k].credit_held = false
+                retire_stream(mut conn.streams, id)
+                wake = conn.streams.bidi_limit_pending
+                released = true
+            }
+        } else {
+            let n = list.len(conn.streams.retired_credit)
+            for k in 0u64 .. n {
+                if conn.streams.retired_credit[k] == id {
+                    list.swap(mut conn.streams.retired_credit, k, n - 1)
+                    let _ = list.pop(mut conn.streams.retired_credit)
+                    grant_peer_credit(mut conn.streams, false)
+                    wake = true
+                    released = true
+                    break
+                }
+            }
+        }
+    }
+    if bad_state {
+        return Error(StreamState)
+    }
+    if wake {
+        enqueue_ready(mut e, i)
+    }
+    if released {
+        return Ok(())
+    }
+    Error(UnknownStream)
+}
+
 fn writable_send(st: Streams, id: u64) -> Result[u64, QuicError] {
     let Some(i) = find(st, id) else {
         return Error(UnknownStream)

@@ -103,6 +103,7 @@ type Send {
 type Stream {
     id: u64,
     in_control_pending: bool,
+    credit_held: bool,
     recv: Option[Recv],
     send: Option[Send]
 }
@@ -182,6 +183,7 @@ type Streams {
     uni_closed: u64,
     bidi_limit_pending: bool,
     uni_limit_pending: bool,
+    retired_credit: List[u64],
     peer_max_data: u64,
     /// Committed final sizes plus reserved stream offsets. Reset releases only
     /// offsets beyond both the final size and the outstanding send batch.
@@ -234,15 +236,15 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         retire_candidates: list.new(), pool: Pool(data: b"", free: list.new()), max_gaps: 0,
         window: 0, stream_window: 0, max_data: 0, consumed: 0, released: 0, max_data_pending: false,
         bidi_limit: 0, uni_limit: 0, bidi_opened: 0, uni_opened: 0, bidi_closed: 0, uni_closed: 0,
-        bidi_limit_pending: false, uni_limit_pending: false, peer_max_data: 0, written_data: 0,
-        writers_due: false, data_blocked_at: None, held: 0, send_bytes: 0, reset_stream_at: false,
-        local_bidi_limit: 0, local_uni_limit: 0, local_bidi_opened: 0, local_uni_opened: 0,
-        local_bidi_notice: NoNotice, local_uni_notice: NoNotice, credit_bidi_local: 0,
-        credit_bidi_remote: 0, credit_uni: 0, turn: 0, tie_order: tie_order, inflight: list.new(),
-        inflight_frames: list.new(), seam: b"", datagrams: list.new(), staged_datagrams: list.new(),
-        datagram_seq: 0, peer_datagram: 0, datagrams_sent: 0, datagrams_late: 0,
-        datagrams_late_total: 0, datagram_room: 0, datagrams_refused: 0, payload_copied: 0,
-        cids: no_cids(), gate: None, stream_visits: 0)
+        bidi_limit_pending: false, uni_limit_pending: false, retired_credit: list.new(),
+        peer_max_data: 0, written_data: 0, writers_due: false, data_blocked_at: None, held: 0,
+        send_bytes: 0, reset_stream_at: false, local_bidi_limit: 0, local_uni_limit: 0,
+        local_bidi_opened: 0, local_uni_opened: 0, local_bidi_notice: NoNotice,
+        local_uni_notice: NoNotice, credit_bidi_local: 0, credit_bidi_remote: 0, credit_uni: 0,
+        turn: 0, tie_order: tie_order, inflight: list.new(), inflight_frames: list.new(), seam: b"",
+        datagrams: list.new(), staged_datagrams: list.new(), datagram_seq: 0, peer_datagram: 0,
+        datagrams_sent: 0, datagrams_late: 0, datagrams_late_total: 0, datagram_room: 0,
+        datagrams_refused: 0, payload_copied: 0, cids: no_cids(), gate: None, stream_visits: 0)
 }
 
 fn page_count(window: u64) -> u64 {
@@ -362,8 +364,8 @@ fn add_stream(mut st: Streams, id: u64) {
         Some(new_send(st.credit_bidi_local, st.send_bytes))
     }
     let idx = list.len(st.list)
-    list.push(mut st.list, Stream(id: id, in_control_pending: false, recv: take recv,
-        send: take send))
+    list.push(mut st.list, Stream(id: id, in_control_pending: false, credit_held: false,
+        recv: take recv, send: take send))
     map.insert(mut st.stream_index, id, idx)
 }
 

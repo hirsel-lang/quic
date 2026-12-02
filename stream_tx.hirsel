@@ -888,6 +888,17 @@ fn send_done(send: Option[Send]) -> bool {
     true
 }
 
+fn grant_peer_credit(mut st: Streams, unidirectional: bool) {
+    let max_streams = 1u64 << 60
+    if unidirectional && st.uni_limit < max_streams {
+        st.uni_limit += 1
+        st.uni_limit_pending = true
+    } else if !unidirectional && st.bidi_limit < max_streams {
+        st.bidi_limit += 1
+        st.bidi_limit_pending = true
+    }
+}
+
 /// Forget a stream if both of its sides are finished, returning its pages and raising
 /// the peer's MAX_STREAMS for each peer-opened one (RFC 9000 §4.6).
 fn retire_stream(mut st: Streams, id: u64) {
@@ -898,6 +909,7 @@ fn retire_stream(mut st: Streams, id: u64) {
     if !recv_done(st.list[i].recv) || !send_done(st.list[i].send) {
         return
     }
+    let held = st.list[i].credit_held
     if let Some(mut r) = st.list[i].recv {
         release_all(mut st.pool, mut r)
     }
@@ -906,11 +918,11 @@ fn retire_stream(mut st: Streams, id: u64) {
     }
     if !local_stream(st, id) {
         if uni(id) {
-            st.uni_limit += 1
-            st.uni_limit_pending = true
+            grant_peer_credit(mut st, true)
+        } else if held {
+            list.push(mut st.retired_credit, id)
         } else {
-            st.bidi_limit += 1
-            st.bidi_limit_pending = true
+            grant_peer_credit(mut st, false)
         }
     }
     let last = list.len(st.list) - 1

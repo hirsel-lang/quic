@@ -74,6 +74,153 @@ fn handshake_pair(mut client: quic.Endpoint, mut server: quic.Endpoint,
     (c, connected_peer(at_server[0]))
 }
 
+fn no_more_handler_credit(mut client: quic.Endpoint, c: quic.ConnectionHandle) {
+    if let Error(Limit) = quic.open(mut client, c, true) {} else {
+        fail("the peer opened more streams while all handler slots were charged")
+    }
+}
+
+fn held_credit_case(seed: u64) {
+    let cap = 4u64
+    let mut transport = stream_transport(64 * KIB, KIB, 64 * KIB)
+    transport.max_streams_bidi = cap
+    let mut server = stream_server(take transport)
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, KIB, 64 * KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut ids: List[quic.StreamId] = list.with_capacity(cap)
+    for j in 0u64 .. cap {
+        let id = result.unwrap(quic.open(mut client, c, true))
+        let graceful = (seed + j) % cap == 0
+        assert(result.unwrap(quic.write(mut client, c, id, b"request", graceful)) == 7)
+        list.push(mut ids, id)
+    }
+    settle(mut client, mut server, MS, mut at_server, mut at_client)
+    for j in 0u64 .. cap {
+        let id = ids[j]
+        result.unwrap(quic.hold_bidi_credit(mut server, s, id))
+        let mut body: Bytes = list.with_capacity(32)
+        assert(result.unwrap(quic.read(mut server, s, id, mut body)) == ((seed + j) % cap == 0))
+        assert(body == b"request")
+    }
+    no_more_handler_credit(mut client, c)
+    for j in 0u64 .. cap {
+        let id = ids[(seed + j * 3) % cap]
+        let quic.StreamId(raw) = id
+        let route = (seed + raw / 4) % cap
+        if route == 0 {
+            assert(result.unwrap(quic.write(mut server, s, id, b"ok", true)) == 2)
+        } else if route == 1 {
+            result.unwrap(quic.reset(mut client, c, id, 0x10c, 0))
+            result.unwrap(quic.reset(mut server, s, id, 0x10c, 0))
+        } else if route == 2 {
+            result.unwrap(quic.stop(mut client, c, id, 0x10c))
+            result.unwrap(quic.stop(mut server, s, id, 0x10c))
+        } else {
+            result.unwrap(quic.reset(mut server, s, id, 0x10e, 0))
+            result.unwrap(quic.stop(mut server, s, id, 0x10e))
+        }
+        settle(mut client, mut server, (2 + j) * MS, mut at_server, mut at_client)
+        if route == 0 {
+            let mut body: Bytes = list.with_capacity(32)
+            assert(result.unwrap(quic.read(mut client, c, id, mut body)))
+            assert(body == b"ok")
+        }
+        if let Error(UnknownStream) = quic.write(mut server, s, id, b"", false) {} else {
+            fail("the server stream did not retire")
+        }
+        no_more_handler_credit(mut client, c)
+    }
+    for j in 0u64 .. cap {
+        let id = ids[(seed + j) % cap]
+        result.unwrap(quic.release_bidi_credit(mut server, s, id))
+        if let Error(UnknownStream) = quic.release_bidi_credit(mut server, s, id) {} else {
+            fail("releasing twice must refuse")
+        }
+        settle(mut client, mut server, (6 + j) * MS, mut at_server, mut at_client)
+        let quic.StreamId(next) = result.unwrap(quic.open(mut client, c, true))
+        assert(next == (cap + j) * 4)
+        no_more_handler_credit(mut client, c)
+    }
+}
+
+/// FIN, peer reset, STOP_SENDING and server reset must keep their handler slots charged.
+/// The initialized peer enforces the concurrency cap advertised and replenished on the wire.
+@test
+fn retired_stream_credit_waits_for_handler() -> Result[(), ()] {
+    for seed in 0u64 .. 4 {
+        held_credit_case(seed)
+    }
+    // Seeded multi-step adversary: interleaves opens, resets, STOP_SENDING, server resets,
+    // and handler releases in arbitrary order while checking live handler work <= cap.
+    let cap = 4u64
+    for seed in 1u64 .. 5 {
+        let mut transport = stream_transport(64 * KIB, KIB, 64 * KIB)
+        transport.max_streams_bidi = cap
+        let mut server = stream_server(take transport)
+        let mut client = qs3_client()
+        let (c, s) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, KIB, 64 *
+            KIB))
+        let mut at_server: List[quic.Event] = list.new()
+        let mut at_client: List[quic.Event] = list.new()
+        let mut rng = 0x9e3779b97f4a7c15u64 ^ (seed * 0x100000001b3u64)
+        let mut live: List[quic.StreamId] = list.new()
+        let mut active: List[quic.StreamId] = list.new()
+        let mut step = 1u64
+        for _ in 0u64 .. 48 {
+            rng = rng ^ (rng << 13)
+            rng = rng ^ (rng >> 7)
+            rng = rng ^ (rng << 17)
+            let op = rng % 5
+            if op <= 1 {
+                if let Ok(id) = quic.open(mut client, c, true) {
+                    let _ = quic.write(mut client, c, id, b"req", false)
+                    list.push(mut active, id)
+                }
+            } else if op == 2 && list.len(active) > 0 {
+                let idx = (rng / 5) % list.len(active)
+                let id = list.remove(mut active, idx)
+                let route = (rng / 29) % 4
+                if route == 0 {
+                    let _ = quic.write(mut client, c, id, b"!", true)
+                    let _ = quic.write(mut server, s, id, b"ok", true)
+                } else if route == 1 {
+                    let _ = quic.reset(mut client, c, id, 0x10c, 0)
+                    let _ = quic.stop(mut client, c, id, 0x10c)
+                } else if route == 2 {
+                    let _ = quic.stop(mut client, c, id, 0x10c)
+                    let _ = quic.reset(mut server, s, id, 0x10c, 0)
+                } else {
+                    let _ = quic.reset(mut server, s, id, 0x10e, 0)
+                    let _ = quic.stop(mut server, s, id, 0x10e)
+                }
+            } else if list.len(live) > 0 {
+                let idx = (rng / 5) % list.len(live)
+                let id = list.remove(mut live, idx)
+                result.unwrap(quic.release_bidi_credit(mut server, s, id))
+            }
+            list.clear(mut at_server)
+            list.clear(mut at_client)
+            settle(mut client, mut server, step * MS, mut at_server, mut at_client)
+            step += 1
+            for ev in at_server {
+                if let Opened(_, id) = ev {
+                    result.unwrap(quic.hold_bidi_credit(mut server, s, id))
+                    list.push(mut live, id)
+                }
+            }
+            assert(list.len(live) <= cap)
+        }
+        while list.len(live) > 0 {
+            let id = option.unwrap(list.pop(mut live))
+            result.unwrap(quic.release_bidi_credit(mut server, s, id))
+        }
+        settle(mut client, mut server, step * MS, mut at_server, mut at_client)
+    }
+    Ok(())
+}
+
 /// A two-packet ACK policy still sends on the advertised absolute deadline.
 @test
 fn application_ack_settings(tasks: Tasks) -> Result[(), ()] waits {

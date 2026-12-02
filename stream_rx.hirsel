@@ -194,6 +194,7 @@ fn receive_reset(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, 
     if report {
         list.push(mut events, Reset(c: handle, s: StreamId(id), code: code, final_size: final_size))
     }
+    retire(mut st)
     Ok(())
 }
 
