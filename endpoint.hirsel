@@ -5,7 +5,8 @@ type Stateless {
 
 type Staged =
     StatelessReply
-    | Packet(slot: u64, handle: ConnectionHandle, kind: codec.PacketKind, packet: StagedPacket)
+    | Packet(slot: u64, handle: ConnectionHandle, kind: codec.PacketKind, to: Addr,
+        packet: StagedPacket)
 
 const NO_SLOT: u64 = 0xffffffffffffffff
 
@@ -376,6 +377,9 @@ fn note_limit_hit(mut e: Endpoint, slot: u64) {
 
 fn timeout_deadline(c: Connection) -> Option[u64] {
     let mut first = c.deadline
+    if open_life(c) && c.streams.writers_due {
+        return Some(0)
+    }
     if open_life(c) && !amplification_blocked(c) {
         first = earliest(first, recovery.timer(c.recovery))
     }
@@ -632,6 +636,9 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
         e.slot_visits += 1
         let mut wake = false
         if let Some(mut c) = e.connections[slot] {
+            if open_life(c) && c.streams.writers_due {
+                wake_writers(mut c.streams, c.handle, mut events)
+            }
             wake = recovery_due(mut c, now, mut events)
             report_limit(mut c, mut events)
         }

@@ -9,7 +9,7 @@ fn space_wants_send(s: Space, st: Streams, level: u64, send: bool, probe: bool, 
     if s.ack_pending && !s.ack_staged {
         return true
     }
-    if level == 2 && list.len(s.path_out) > 0 && level_limit >= 1200 {
+    if level == 2 && list.len(s.challenge_out) > 0 && level_limit >= 1200 {
         return true
     }
     let can_elicit = !(server && level == 0 && level_limit < 1200)
@@ -85,12 +85,18 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
         // RFC 9002 §7 and §7.7: new ack-eliciting data waits for congestion window
         // and pacer room for a whole packet; acknowledgments and probes do not.
         // 1-RTT packets repeat while they carry stream-layer frames and room remains.
-        let mut pending = 0u64
+        let amplification = amplification_room(c)
+        let (reply_bytes, room_after_replies, replies_limited) = stage_path_replies(mut staged,
+            mut c, slot, now, ecn, amplification, mut out, mut tx)
+        if replies_limited {
+            return true
+        }
+        let mut pending = reply_bytes
         let mut limited = true
         let mut level = 0u64
         let mut probed = 0u64
         let mut done = c.handshake_done
-        let mut room = amplification_room(c)
+        let mut room = room_after_replies
         while level < 3 {
             let level_probes = match level {
                 0 => c.initial.probes,
@@ -209,9 +215,10 @@ fn stage_level(mut staged: List[Staged], mut staged_frames: List[SentFrame], mut
     } else {
         0u64
     }
+    stage_stream_offsets(mut st, staged_frames, p.frame_start, p.frame_len)
     let more = p.frame_len > 0
     let eliciting = p.eliciting
-    list.push(mut staged, Packet(slot: slot, handle: handle, kind: kind, packet: p))
+    list.push(mut staged, Packet(slot: slot, handle: handle, kind: kind, to: peer, packet: p))
     list.push(mut tx, Transmit(to: peer, at: start, len: list.len(out) - start, ecn: ecn,
         send_at: now))
     (size, more, eliciting)
@@ -237,6 +244,8 @@ fn abandon(mut e: Endpoint, from: u64) {
             let mut requeued = false
             if let Some(mut c) = e.connections[slot] {
                 if c.handle == handle {
+                    abandon_stream_offsets(mut c.streams, e.staged_frames, p.frame_start,
+                        p.frame_len)
                     requeue_range(mut c.streams, e.staged_frames, p.frame_start, p.frame_len, true)
                     if p.stream {
                         gate_settle(mut c.streams, p.size, false)
@@ -245,6 +254,7 @@ fn abandon(mut e: Endpoint, from: u64) {
                 }
             }
             if requeued {
+                sync_deadlines(mut e, slot)
                 enqueue_ready(mut e, slot)
             }
         }
@@ -330,7 +340,7 @@ fn space_has_immediate_work(s: Space, kind: codec.PacketKind, server: bool, done
     if s.ack_pending && level_limit >= 32 {
         return true
     }
-    if kind == OneRtt && list.len(s.path_out) > 0 && level_limit >= 1200 {
+    if kind == OneRtt && list.len(s.challenge_out) > 0 && level_limit >= 1200 {
         return true
     }
     let can_elicit = !(server && kind == Initial && level_limit < 1200)
@@ -359,6 +369,9 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
     }
     let limit = packet_limit(c, mtu)
     let room = amplification_room(c)
+    if has_path_reply(c, room) {
+        return true
+    }
     let can_send = c.wake == None && recovery.window_allows(c.recovery, 0, limit)
     let server = match c.side {
         Server => true,
@@ -387,9 +400,17 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
     false
 }
 
-fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, p: StagedPacket,
+fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, to: Addr, p: StagedPacket,
     staged_frames: List[SentFrame]) -> bool {
-    c.path_sent = int.saturating_add(c.path_sent, p.size)
+    if to == c.peer {
+        c.path_sent = int.saturating_add(c.path_sent, p.size)
+        if p.challenge {
+            list.clear(mut c.application.challenge_out)
+        }
+    }
+    if let Some(i) = p.path_reply {
+        c.path_replies[i] = None
+    }
     match kind {
         Initial => commit_space(mut c.initial, p),
         Handshake => commit_space(mut c.encrypted, p),
@@ -404,6 +425,7 @@ fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, p: StagedP
                 let start = list.len(c.streams.inflight_frames)
                 for j in p.frame_start .. p.frame_start + p.frame_len {
                     let f = staged_frames[j]
+                    commit_stream_offset(mut c.streams, f)
                     if let DatagramSent(seq) = f {
                         sent_datagram(mut c.streams, seq)
                     }
@@ -477,14 +499,14 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
             StatelessReply => {
                 replies += 1
             },
-            Packet(slot: slot, handle: handle, kind: kind, packet: p) => {
+            Packet(slot: slot, handle: handle, kind: kind, to: to, packet: p) => {
                 let mut more_work = false
                 let mut matched = false
                 let is_last_for_slot = next_staged_slot(e.staged, i, limit) != slot
                 if let Some(mut c) = e.connections[slot] {
                     if c.handle == handle {
                         matched = true
-                        if commit_packet(mut c, now, kind, p, e.staged_frames) {
+                        if commit_packet(mut c, now, kind, to, p, e.staged_frames) {
                             slot_dropped_initial = true
                         }
                         if is_last_for_slot {

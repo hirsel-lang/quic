@@ -37,6 +37,42 @@ fn server_path(e: quic.Endpoint, s: quic.ConnectionHandle) -> (Addr, bool, u64, 
     }
 }
 
+/// bug: a probing-only PATH_CHALLENGE from a new address is answered on the old path.
+/// oracle: RFC 9000 §8.2.2 sends the response to the path that carried the challenge;
+/// §9.1 keeps the current path until a non-probing packet arrives.
+@test
+fn active_probe_replies_to_its_source() -> Result[(), ()] {
+    let (client0, server0, c, sr) = key_pair()
+    let mut client = client0
+    let mut server = server0
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut probe: Bytes = list.with_capacity(1171)
+    list.append(mut probe, b"\x1a01234567")
+    list.fill(mut probe, 1162, 0)
+    result.unwrap(quic.send_frames(mut client, c, probe))
+    let packets = capture_to(mut client, 2 * MS)
+    assert(list.len(packets) == 1)
+    let (_, challenge) = packets[0]
+    assert(list.len(challenge) == 1200)
+    hand(mut server, 2 * MS, MOVED_CLIENT, challenge, mut at_server)
+    let mut reply = false
+    for (to, d) in capture_to(mut server, 3 * MS) {
+        hand(mut client, 3 * MS, SERVER_ADDR, d, mut at_client)
+        if quic.received_path_response(client) == Some(b"01234567") {
+            if to != MOVED_CLIENT {
+                fail("PATH_RESPONSE must go to the source of PATH_CHALLENGE")
+            }
+            assert(list.len(d) == 1200)
+            reply = true
+        }
+    }
+    assert(reply)
+    let (peer, validated, _, _, _) = server_path(server, sr)
+    assert(peer == CLIENT_ADDR && validated)
+    Ok(())
+}
+
 /// The client's address changes (a new IP) mid-transfer. Right after the first packet
 /// from it the server sends there with the initial window and RTT (RFC 9002 §9.4). For
 /// HELD_ROUNDS rounds after that the server's datagrams are held, so the client has seen

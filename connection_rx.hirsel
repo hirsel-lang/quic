@@ -88,8 +88,8 @@ fn ack_delay_ns(c: Connection, field: u64) -> u64 {
 }
 
 fn apply_frame(mut c: Connection, now: u64, kind: codec.PacketKind, f: codec.Frame, input: Bytes,
-    ack_ranges: List[codec.AckRange], mut acked: List[u64], mut lost: List[u64], mut events: List[
-    Event]) -> Result[FrameEffect, ConnectionFailure] {
+    mut path: ReceivedPath, ack_ranges: List[codec.AckRange], mut acked: List[u64], mut lost: List[
+    u64], mut events: List[Event]) -> Result[FrameEffect, ConnectionFailure] {
     let level = packet_level(kind)
     match f {
         Padding(_) => Ok(Quiet),
@@ -140,7 +140,7 @@ fn apply_frame(mut c: Connection, now: u64, kind: codec.PacketKind, f: codec.Fra
             Ok(ElicitsAck)
         },
         PathChallenge(data) => {
-            path_challenge(mut c, list.slice(input, data.at, data.at + data.len))
+            path_challenge(mut c, mut path, list.slice(input, data.at, data.at + data.len))
             Ok(ElicitsAck)
         },
         PathResponse(data) => {
@@ -179,13 +179,14 @@ fn codec_failure(e: codec.CodecError) -> ConnectionFailure {
 }
 
 fn apply_packet(mut c: Connection, now: u64, kind: codec.PacketKind, input: Bytes,
-    opened: OpenedPacket, profiles: List[Listener], random: Random, mtu: u16, ecn: u8,
-    mut events: List[Event]) -> Result[(), ConnectionFailure] {
+    opened: OpenedPacket, from: Addr, datagram_len: u64, profiles: List[Listener], random: Random,
+    mtu: u16, ecn: u8, mut events: List[Event]) -> Result[(), ConnectionFailure] {
     let mut ack_ranges = replace(mut c.rx_ack_ranges, list.new())
     let mut acked = replace(mut c.ack_acked, list.new())
     let mut lost = replace(mut c.ack_lost, list.new())
+    let mut path = ReceivedPath(from: from, room: int.saturating_mul(3, datagram_len))
     let outcome = apply_packet_with(mut c, now, kind, input, opened, profiles, random, mtu, ecn,
-        mut ack_ranges, mut acked, mut lost, mut events)
+        mut path, mut ack_ranges, mut acked, mut lost, mut events)
     c.rx_ack_ranges = take ack_ranges
     c.ack_acked = take acked
     c.ack_lost = take lost
@@ -194,8 +195,8 @@ fn apply_packet(mut c: Connection, now: u64, kind: codec.PacketKind, input: Byte
 
 fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input: Bytes,
     opened: OpenedPacket, profiles: List[Listener], random: Random, mtu: u16, ecn: u8,
-    mut ack_ranges: List[codec.AckRange], mut acked: List[u64], mut lost: List[u64],
-    mut events: List[Event]) -> Result[(), ConnectionFailure] {
+    mut path: ReceivedPath, mut ack_ranges: List[codec.AckRange], mut acked: List[u64],
+    mut lost: List[u64], mut events: List[Event]) -> Result[(), ConnectionFailure] {
     if let Error(_) = codec.check_reserved_bits(kind, opened.first) {
         return Error(Wire(0x0a, 0))
     }
@@ -223,7 +224,7 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
                 }
             }
         }
-        match apply_frame(mut c, now, kind, f, input, ack_ranges, mut acked, mut lost,
+        match apply_frame(mut c, now, kind, f, input, mut path, ack_ranges, mut acked, mut lost,
             mut events)? {
             Quiet => (),
             ElicitsAck => {
@@ -281,8 +282,8 @@ fn open_for_connection(c: Connection, h: codec.Header, mut wire: Bytes, mut plai
 }
 
 fn accept_packet(mut c: Connection, now: u64, h: codec.Header, opened: OpenedPacket, wire: Bytes,
-    plain: Bytes, profiles: List[Listener], random: Random, mtu: u16, ecn: u8, mut events: List[
-    Event]) -> Result[(), DropReason] {
+    plain: Bytes, from: Addr, datagram_len: u64, profiles: List[Listener], random: Random, mtu: u16,
+    ecn: u8, mut events: List[Event]) -> Result[(), DropReason] {
     if let Closing(mut reply) = c.life {
         reply.pending = true
         reply.max_bytes = h.packet.len
@@ -300,7 +301,8 @@ fn accept_packet(mut c: Connection, now: u64, h: codec.Header, opened: OpenedPac
         }
         c.authenticated = true
     }
-    match apply_packet(mut c, now, h.kind, plain, opened, profiles, random, mtu, ecn, mut events) {
+    match apply_packet(mut c, now, h.kind, plain, opened, from, datagram_len, profiles, random, mtu,
+        ecn, mut events) {
         Ok(()) => (),
         Error(Wire(code, frame)) => refuse(mut c, now, code, frame, Transport(code: code,
             frame: frame), mut events),

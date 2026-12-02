@@ -43,6 +43,19 @@ pub fn received_streams_blocked(e: Endpoint) -> Option[(bool, u64)] {
     None
 }
 
+/// Read PATH_RESPONSE from the last opened 1-RTT packet.
+pub fn received_path_response(e: Endpoint) -> Option[Bytes] {
+    let mut frames = result.unwrap(codec.frames(e.plain, codec.Span(at: 0, len: list.len(e.plain)),
+        OneRtt, 0))
+    let mut ranges: List[codec.AckRange] = list.new()
+    while let Some(frame) = result.unwrap(codec.next_frame(mut frames, mut ranges, e.plain)) {
+        if let PathResponse(data) = frame {
+            return Some(clone(list.slice(e.plain, data.at, data.at + data.len)))
+        }
+    }
+    None
+}
+
 /// P1-5 seam: set the handle counter near the 2^32 wrap boundary so a law can exercise
 /// handle reuse and wraparound without 2^32 real Initials.
 pub fn set_next_handle(mut e: Endpoint, next: u64) {

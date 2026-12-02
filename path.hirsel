@@ -47,6 +47,7 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
         Some(p) => p.prior,
         None => c.peer,
     }
+    list.clear(mut c.application.challenge_out)
     if from == prior {
         c.peer = from
         settle_path(mut c)
@@ -61,7 +62,7 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
     c.path_received = arrived
     c.path_sent = 0
     let challenge = random_id(random, 8)
-    push_path_frame(mut c.application.path_out, 0x1a, challenge)
+    push_path_frame(mut c.application.challenge_out, 0x1a, challenge)
     c.application.hold_data = true
     let pto = recovery.pto(c.recovery)
     c.probe = Some(PathProbe(challenge: take challenge, prior: prior, resend_at: deadline_after(now,
@@ -72,6 +73,7 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
 /// The current address is validated: stream data flows again.
 fn settle_path(mut c: Connection) {
     c.probe = None
+    list.clear(mut c.application.challenge_out)
     c.validated = true
     c.application.hold_data = false
 }
@@ -88,12 +90,120 @@ fn path_response(mut c: Connection, data: Bytes) {
     }
 }
 
-/// §8.2.2: answer each PATH_CHALLENGE once with a PATH_RESPONSE carrying its data. A
-/// burst past a few owed answers is dropped, so a peer cannot grow the queue.
-fn path_challenge(mut c: Connection, data: Bytes) {
-    if list.len(c.application.path_out) < 4 * 9 {
-        push_path_frame(mut c.application.path_out, 0x1b, data)
+/// Credit for responses shares one budget across all challenges in a datagram.
+type ReceivedPath {
+    from: Addr,
+    room: u64
+}
+
+type PathReply {
+    to: Addr,
+    data: Bytes,
+    room: u64
+}
+
+const PATH_FRAME_SIZE: u64 = 9
+
+const PATH_REPLY_SLOTS: u64 = 4
+
+/// RFC 9000 §8.2.2: owe one response on the path that carried the challenge. Slot
+/// indices stay valid across a poll until its committed prefix has been settled.
+fn path_challenge(mut c: Connection, mut path: ReceivedPath, data: Bytes) {
+    let room = order.min(BASE_MTU, path.room)
+    if room < path_reply_size(c) && path.from != c.peer {
+        return
     }
+    for i in 0u64 .. PATH_REPLY_SLOTS {
+        if i == list.len(c.path_replies) {
+            list.push(mut c.path_replies, None)
+        }
+        let available = match c.path_replies[i] {
+            None => true,
+            Some(_) => false,
+        }
+        if available {
+            c.path_replies[i] = Some(PathReply(to: path.from, data: clone(data), room: room))
+            path.room -= room
+            return
+        }
+    }
+}
+
+fn path_reply_size(c: Connection) -> u64 {
+    short_header_size(list.len(c.peer_id)) + PATH_FRAME_SIZE + PACKET_TAG_BYTES
+}
+
+fn path_reply_room(c: Connection, reply: PathReply, current_room: u64) -> u64 {
+    if reply.to == c.peer {
+        return current_room
+    }
+    reply.room
+}
+
+fn has_path_reply(c: Connection, current_room: u64) -> bool {
+    if let None = c.application.send {
+        return false
+    }
+    for entry in c.path_replies {
+        if let Some(reply) = entry {
+            if path_reply_room(c, reply, current_room) >= path_reply_size(c) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Returns padded in-flight bytes, the remaining current-path budget, and whether the
+/// output batch ran out of space. The queue is consumed by commit, never by polling.
+fn stage_path_replies(mut staged: List[Staged], mut c: Connection, slot: u64, now: u64, ecn: u8,
+    room: u64, mut out: Bytes, mut tx: List[Output]) -> (u64, u64, bool) {
+    let mut sent = 0u64
+    let mut current_room = room
+    if let None = c.application.send {
+        return (sent, current_room, false)
+    }
+    let minimum = path_reply_size(c)
+    for i in 0u64 .. list.len(c.path_replies) {
+        let queued: Option[PathReply] = clone(c.path_replies[i])
+        let Some(take reply) = take queued else {
+            continue
+        }
+        let allowed = path_reply_room(c, reply, current_room)
+        if allowed < minimum {
+            if reply.to != c.peer {
+                c.path_replies[i] = None
+            }
+            continue
+        }
+        let size = if allowed >= BASE_MTU {
+            BASE_MTU
+        } else {
+            minimum
+        }
+        let start = list.len(out)
+        if list.len(tx) == list.capacity(tx) || list.capacity(out) - start < size {
+            return (sent, current_room, true)
+        }
+        list.clear(mut c.tx_payload)
+        push_path_frame(mut c.tx_payload, 0x1b, reply.data)
+        let at = c.application.crypto_committed
+        let Some(number) = seal_packet(mut c.application, OneRtt, c.peer_id, c.local_id,
+            c.tx_payload, size, mut out) else {
+            return (sent, current_room, false)
+        }
+        let p = StagedPacket(number: number, size: size, crypto_at: at, crypto_end: at,
+            resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
+            path_reply: Some(i), mtu_probe: false, stream: false, frame_start: 0, frame_len: 0)
+        list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to,
+            packet: p))
+        list.push(mut tx, Transmit(to: reply.to, at: start, len: size, ecn: ecn, send_at: now))
+        if reply.to == c.peer {
+            current_room -= order.min(current_room, size)
+        }
+        sent += size
+    }
+    (sent, current_room, false)
 }
 
 /// Before packets are staged: send the challenge again each PTO while it is unanswered,
@@ -104,14 +214,13 @@ fn path_maintenance(mut c: Connection, now: u64) {
     if let Some(mut p) = c.probe {
         if now >= p.deadline {
             give_up = Some(p.prior)
-        } else if now >= p.resend_at && list.len(c.application.path_out) == 0 {
-            push_path_frame(mut c.application.path_out, 0x1a, p.challenge)
+        } else if now >= p.resend_at && list.len(c.application.challenge_out) == 0 {
+            push_path_frame(mut c.application.challenge_out, 0x1a, p.challenge)
             p.resend_at = deadline_after(now, pto)
         }
     }
     if let Some(prior) = give_up {
         c.peer = prior
-        list.clear(mut c.application.path_out)
         settle_path(mut c)
     }
 }

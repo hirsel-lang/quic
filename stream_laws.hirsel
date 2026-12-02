@@ -707,6 +707,122 @@ fn shared_slices_charge_their_backing() -> Result[(), ()] {
     Ok(())
 }
 
+/// bug: reset or STOP_SENDING strands connection credit reserved by a write.
+/// oracle: RFC 9000 §4.5 counts each stream's final size. One byte reached
+/// the peer before the resets, leaving 4,095 bytes of the original connection credit.
+@test
+fn resets_return_unsent_connection_credit() -> Result[(), ()] {
+    let mut transport = stream_transport(4096, 4096, 64 * KIB)
+    transport.max_streams_bidi = 101
+    let mut server = stream_server(take transport)
+    let mut client = qs3_client()
+    let (c, sr) = handshake_pair(mut client, mut server, stream_transport(0, 0, 64 * KIB))
+    let mut streams: List[quic.StreamId] = list.with_capacity(100)
+    for _ in 0u64 .. 100 {
+        let id = result.unwrap(quic.open(mut client, c, true))
+        list.push(mut streams, id)
+    }
+    // Opening stream 99 at the peer implicitly opens the preceding streams (§3.2).
+    assert(result.unwrap(quic.write(mut client, c, streams[99], b"x", false)) == 1)
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    settle(mut client, mut server, 2 * MS, mut at_server, mut at_client)
+    for id in streams {
+        assert(result.unwrap(quic.write(mut client, c, id, pattern(39, 3), false)) == 39)
+    }
+    for i in 0u64 .. 50 {
+        result.unwrap(quic.reset(mut client, c, streams[i], 5, 0))
+        result.unwrap(quic.stop(mut server, sr, streams[50 + i], 5))
+    }
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let _ = pump(mut server, mut client, SERVER_ADDR, 3 * MS, mut wire, mut packets, mut at_client)
+    let mut stopped = 0u64
+    for ev in at_client {
+        if let Stopped(_, _, 5) = ev {
+            stopped += 1
+        }
+    }
+    assert(stopped == 50)
+    let survivor = result.unwrap(quic.open(mut client, c, true))
+    let data = pattern(4095, 17)
+    if result.unwrap(quic.write(mut client, c, survivor, data, true)) != 4095 {
+        fail("reset and STOP_SENDING must return unused connection credit")
+    }
+    let mut received: Bytes = list.with_capacity(4095)
+    let mut fin = false
+    for i in 4u64 .. 100 {
+        settle(mut client, mut server, i * MS, mut at_server, mut at_client)
+        if let Ok(true) = quic.read(mut server, sr, survivor, mut received) {
+            fin = true
+            break
+        }
+    }
+    assert(fin && received == data)
+    abandoned_batch_refunds_connection_credit()
+    Ok(())
+}
+
+/// An outstanding batch holds its credit until committed. When none of that batch
+/// leaves the endpoint, the reset's final size is zero and all credit is available.
+fn abandoned_batch_refunds_connection_credit() {
+    let mut server = stream_server(stream_transport(128, 128, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, sr) = handshake_pair(mut client, mut server, stream_transport(0, 0, 64 * KIB))
+    let first = result.unwrap(quic.open(mut client, c, true))
+    let second = result.unwrap(quic.open(mut client, c, true))
+    let data = pattern(128, 7)
+    assert(result.unwrap(quic.write(mut client, c, first, data, false)) == 128)
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let _ = quic.poll(mut client, mut wire, mut packets, 2 * MS)
+    assert(list.len(wire) > 0)
+    result.unwrap(quic.reset(mut client, c, first, 5, 0))
+    assert(result.unwrap(quic.write(mut client, c, second, data, false)) == 0)
+    quic.committed(mut client, 2 * MS, 0)
+    let mut at_client: List[quic.Event] = list.new()
+    quic.timeout(mut client, mut at_client, 2 * MS)
+    let mut writable = false
+    for ev in at_client {
+        if let Writable(conn, id) = ev {
+            writable = writable || (conn == c && id == second)
+        }
+    }
+    assert(writable)
+    assert(result.unwrap(quic.write(mut client, c, second, data, true)) == 128)
+    let mut at_server: List[quic.Event] = list.new()
+    settle(mut client, mut server, 3 * MS, mut at_server, mut at_client)
+    let mut reset = false
+    for ev in at_server {
+        if let Reset(c: conn, s: id, code: 5, final_size: 0) = ev {
+            reset = reset || (conn == sr && id == first)
+        }
+    }
+    assert(reset)
+    let mut received: Bytes = list.with_capacity(128)
+    assert(result.unwrap(quic.read(mut server, sr, second, mut received)))
+    assert(received == data)
+}
+
+/// bug: a shared write can reserve more connection credit than the peer granted.
+/// oracle: with 64 bytes reserved against MAX_DATA = 128, a 65-byte slice must be
+/// refused in full, leaving exactly 64 bytes for another stream.
+@test
+fn shared_write_obeys_connection_credit() -> Result[(), ()] {
+    let mut server = stream_server(stream_transport(128, 128, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, 64 * KIB))
+    let first = result.unwrap(quic.open(mut client, c, true))
+    let second = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, first, pattern(64, 1), false)) == 64)
+    if result.unwrap(quic.write_shared(mut client, c, second, backed_slice(7, 65, 65), false)) {
+        fail("the shared write exceeded MAX_DATA")
+    }
+    assert(result.unwrap(quic.write_shared(mut client, c, second, backed_slice(7, 64, 64), false)))
+    assert(result.unwrap(quic.write(mut client, c, second, b"x", false)) == 0)
+    Ok(())
+}
+
 fn unfunded_connection(take window: u64) -> bool {
     let mut client = qs3_client()
     let result = quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()), None,

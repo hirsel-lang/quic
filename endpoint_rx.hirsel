@@ -100,7 +100,8 @@ fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut
         commit_receive_update(mut c, now, opened.number)
     }
     let number = opened.number
-    accept_packet(mut c, now, h, opened, wire, plain, profiles, random, mtu, ecn, mut events)?
+    accept_packet(mut c, now, h, opened, wire, plain, from, datagram_len, profiles, random, mtu,
+        ecn, mut events)?
     let newest = match largest {
         Some(l) => number > l,
         None => true,
@@ -281,8 +282,8 @@ fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: cod
             c.path_received = credit
             credit = 0
             // A selected profile whose receive pool cannot be funded publishes nothing.
-            if let Error(ReceiveBuffer) = accept_packet(mut c, now, h, opened, wire, e.plain,
-                e.profiles, e.random, e.config.max_mtu, ecn, mut events) {
+            if let Error(ReceiveBuffer) = accept_packet(mut c, now, h, opened, wire, e.plain, from,
+                h.packet.len, e.profiles, e.random, e.config.max_mtu, ecn, mut events) {
                 dropped(mut e.drops, ReceiveBuffer)
                 return
             }

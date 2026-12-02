@@ -52,7 +52,7 @@ fn new_space(ranges: u64) -> Result[Space, Capacity] {
         data: b"", present: list.new()), crypto_out: b"", crypto_committed: 0,
         flights: list.with_capacity(4), resend: list.with_capacity(4), acked: list.with_capacity(4),
         probes: 0, largest_at: 0, ecn_in: codec.EcnCounts(ect0: 0, ect1: 0, ce: 0), token: b"",
-        key_phase: false, path_out: b"", hold_data: false))
+        key_phase: false, challenge_out: b"", hold_data: false))
 }
 
 fn install_keys(mut s: Space, mut keys: schedule.Schedule, level: packet.Space) -> bool {
@@ -113,7 +113,7 @@ fn discard(mut s: Space) {
     s.ecn_in = codec.EcnCounts(ect0: 0, ect1: 0, ce: 0)
     s.token = b""
     s.key_phase = false
-    s.path_out = b""
+    s.challenge_out = b""
     s.hold_data = false
 }
 

@@ -200,11 +200,14 @@ fn receive_stop(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, m
         return Ok(())
     }
     let mut freed = 0u64
+    let mut refunded = 0u64
     let mut fresh = false
     if let Some(mut s) = st.list[i].send {
         if let None = s.reset {
             if !s.acked_reported {
-                freed = reset_send(mut s, code, 0)
+                let (memory, credit) = reset_send(mut s, code, 0)
+                freed = memory
+                refunded = credit
                 fresh = true
             }
         }
@@ -212,8 +215,12 @@ fn receive_stop(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, m
         return Error(Wire(0x05, 0x05))
     }
     st.held -= freed
+    st.written_data -= refunded
     if fresh {
         list.push(mut events, Stopped(handle, StreamId(id), code))
+        if freed > 0 || refunded > 0 {
+            wake_writers(mut st, handle, mut events)
+        }
     }
     Ok(())
 }
@@ -223,12 +230,12 @@ fn receive_max_stream_data(mut st: Streams, handle: ConnectionHandle, id: u64, l
     let Some(i) = peer_stream(mut st, id, 0x11, handle, mut events)? else {
         return Ok(())
     }
-    let room = st.held < st.send_bytes
+    let room = st.held < st.send_bytes && st.written_data < st.peer_max_data
     let mut wake = false
     if let Some(mut s) = st.list[i].send {
         if limit > s.credit {
             s.credit = limit
-            if s.want_writable && room {
+            if s.want_writable && room && s.written < s.credit {
                 s.want_writable = false
                 wake = true
             }
@@ -263,15 +270,16 @@ fn receive_max_streams(mut st: Streams, bidi: bool, limit: u64) {
     }
 }
 
-/// Emit Writable for each stream that asked, once send memory has room.
+/// Emit Writable for waiting streams when memory and flow control allow another write.
 fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Event]) {
-    if st.held >= st.send_bytes {
+    st.writers_due = false
+    if st.held >= st.send_bytes || st.written_data >= st.peer_max_data {
         return
     }
     for i in 0u64 .. list.len(st.list) {
         let id = st.list[i].id
         if let Some(mut s) = st.list[i].send {
-            if s.want_writable {
+            if s.want_writable && s.written < s.credit {
                 s.want_writable = false
                 list.push(mut events, Writable(handle, StreamId(id)))
             }

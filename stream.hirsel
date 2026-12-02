@@ -75,7 +75,12 @@ type Send {
     pieces: List[Piece],
     head: u64,
     written: u64,
+    /// First offset that has not been put into a packet.
     next: u64,
+    /// Highest end offset transmitted in a committed batch.
+    sent: u64,
+    /// Highest end offset in the outstanding batch, until commit or abandonment.
+    staged_end: u64,
     resend: List[Run],
     acked: List[Run],
     floor: u64,
@@ -170,8 +175,10 @@ type Streams {
     bidi_limit_pending: bool,
     uni_limit_pending: bool,
     peer_max_data: u64,
-    sent_data: u64,
+    /// Committed final sizes plus reserved stream offsets. Reset releases only
+    /// offsets beyond both the final size and the outstanding send batch.
     written_data: u64,
+    writers_due: bool,
     data_blocked_at: Option[u64],
     held: u64,
     send_bytes: u64,
@@ -217,7 +224,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         free: list.new()), max_gaps: 0, window: 0, stream_window: 0, max_data: 0, consumed: 0,
         released: 0, max_data_pending: false, bidi_limit: 0, uni_limit: 0, bidi_opened: 0,
         uni_opened: 0, bidi_closed: 0, uni_closed: 0, bidi_limit_pending: false,
-        uni_limit_pending: false, peer_max_data: 0, sent_data: 0, written_data: 0,
+        uni_limit_pending: false, peer_max_data: 0, written_data: 0, writers_due: false,
         data_blocked_at: None, held: 0, send_bytes: 0, reset_stream_at: false, local_bidi_limit: 0,
         local_uni_limit: 0, local_bidi_opened: 0, local_uni_opened: 0, local_bidi_notice: NoNotice,
         local_uni_notice: NoNotice, credit_bidi_local: 0, credit_bidi_remote: 0, credit_uni: 0,
@@ -287,11 +294,11 @@ fn new_recv(st: Streams) -> Recv {
 fn new_send(credit: u64, send_bytes: u64) -> Send {
     let piece_cap = order.min(order.max((send_bytes + 65535) / 65536, 8), 128)
     let initial_priority = PriorityKey(urgency_and_then_high: 3u8 << 1, order: 0, then: 0)
-    Send(pieces: list.with_capacity(piece_cap), head: 0, written: 0, next: 0,
-        resend: list.with_capacity(16), acked: list.with_capacity(16), floor: 0, credit: credit,
-        fin: false, fin_pending: false, fin_acked: false, reset: None, reset_pending: false,
-        reset_acked: false, want_writable: false, acked_reported: false, blocked_at: None,
-        priority: initial_priority, turn: 0)
+    Send(pieces: list.with_capacity(piece_cap), head: 0, written: 0, next: 0, sent: 0,
+        staged_end: 0, resend: list.with_capacity(16), acked: list.with_capacity(16), floor: 0,
+        credit: credit, fin: false, fin_pending: false, fin_acked: false, reset: None,
+        reset_pending: false, reset_acked: false, want_writable: false, acked_reported: false,
+        blocked_at: None, priority: initial_priority, turn: 0)
 }
 
 /// Create a stream record. Locally opened bidi streams take the peer's bidi_remote credit,

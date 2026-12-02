@@ -140,10 +140,9 @@ pub fn write(mut e: Endpoint, c: ConnectionHandle, s: StreamId, data: Bytes, fin
     out
 }
 
-/// All or nothing against send_bytes; Ok(false) asks for Writable (QUIC-5). The charge
-/// is what the slice keeps alive (QUIC-9), not its length.
-fn write_shared_in(mut st: Streams, id: u64, take data: PayloadSlice, fin: bool) -> Result[bool,
-    QuicError] {
+/// Share the same credit and retention rules for whole and prefix writes.
+fn write_shared_in(mut st: Streams, id: u64, take data: PayloadSlice, fin: bool, whole: bool) ->
+    Result[u64, QuicError] {
     let i = writable_send(st, id)?
     let len = payload_len(data)
     let charge = if len > 0 {
@@ -151,44 +150,69 @@ fn write_shared_in(mut st: Streams, id: u64, take data: PayloadSlice, fin: bool)
     } else {
         0u64
     }
+    let connection = headroom(st.peer_max_data, st.written_data)
     let fits = charge <= headroom(st.send_bytes, st.held)
+    let mut n = 0u64
     if let Some(mut s) = st.list[i].send {
-        if !fits {
-            s.want_writable = true
-            return Ok(false)
+        let room = order.min(connection, headroom(s.credit, s.written))
+        if fits && (!whole || len <= room) {
+            n = order.min(len, room)
         }
-        if len > 0 {
+        if n > 0 {
             if list.len(s.pieces) == list.capacity(s.pieces) && s.head > 0 {
                 compact_pieces(mut s)
             }
-            list.push(mut s.pieces, Piece(offset: s.written, len: len, data: Held(take data),
+            let slice = option.unwrap(payload_trim_range(take data, 0, n))
+            list.push(mut s.pieces, Piece(offset: s.written, len: n, data: Held(take slice),
                 charge: charge))
-            s.written += len
+            s.written += n
         }
-        if fin {
+        if n < len {
+            s.want_writable = true
+        } else if fin {
             s.fin = true
             s.fin_pending = true
         }
     }
-    st.held += charge
-    st.written_data += len
-    Ok(true)
+    if n > 0 {
+        st.held += charge
+        st.written_data += n
+    }
+    Ok(n)
 }
 
-/// Queue a payload slice on a stream without copying it; the slice's bytes are copied
-/// once, into the sealed packet.
-pub fn write_shared(mut e: Endpoint, c: ConnectionHandle, s: StreamId, take data: PayloadSlice,
-    fin: bool) -> Result[bool, QuicError] {
+fn queue_shared(mut e: Endpoint, c: ConnectionHandle, s: StreamId, take data: PayloadSlice,
+    fin: bool, whole: bool) -> Result[u64, QuicError] {
     let i = stream_slot(mut e, c)?
     let StreamId(id) = s
-    let mut out: Result[bool, QuicError] = Error(UnknownConnection)
+    let empty = payload_len(data) == 0
+    let mut out: Result[u64, QuicError] = Error(UnknownConnection)
     if let Some(mut conn) = e.connections[i] {
-        out = write_shared_in(mut conn.streams, id, take data, fin)
+        out = write_shared_in(mut conn.streams, id, take data, fin, whole)
     }
-    if let Ok(true) = out {
-        enqueue_ready(mut e, i)
+    if let Ok(n) = out {
+        // A refused write can still owe a flow-control notice.
+        if n > 0 || !empty || fin {
+            enqueue_ready(mut e, i)
+        }
     }
     out
+}
+
+/// Queue a whole payload slice against the stream credit, connection credit and send budget.
+/// Ok(false) leaves the stream unchanged and requests Writable.
+pub fn write_shared(mut e: Endpoint, c: ConnectionHandle, s: StreamId, take data: PayloadSlice,
+    fin: bool) -> Result[bool, QuicError] {
+    let len = payload_len(data)
+    let n = queue_shared(mut e, c, s, take data, fin, true)?
+    Ok(n == len)
+}
+
+/// Queue the prefix of a payload slice that fits. A short count requests Writable.
+/// The slice remains shared and FIN is queued only when the whole slice fits.
+pub fn write_shared_prefix(mut e: Endpoint, c: ConnectionHandle, s: StreamId,
+    take data: PayloadSlice, fin: bool) -> Result[u64, QuicError] {
+    queue_shared(mut e, c, s, take data, fin, false)
 }
 
 /// Append contiguous bytes to out, up to its spare capacity. After a reset, bytes below the
@@ -318,7 +342,6 @@ fn reset_in(mut st: Streams, id: u64, code: u64, reliable: u64) -> Result[(), Qu
     if reliable > 0 && !st.reset_stream_at {
         return Error(Unsupported)
     }
-    let mut freed = 0u64
     if let Some(mut s) = st.list[i].send {
         if s.acked_reported || reliable > s.written {
             return Error(StreamState)
@@ -326,12 +349,13 @@ fn reset_in(mut st: Streams, id: u64, code: u64, reliable: u64) -> Result[(), Qu
         if let Some(_) = s.reset {
             return Error(StreamState)
         }
-        freed = reset_send(mut s, code, reliable)
-    } else {
-        return Error(StreamState)
+        let (freed, refunded) = reset_send(mut s, code, reliable)
+        st.held -= freed
+        st.written_data -= refunded
+        st.writers_due = st.writers_due || freed > 0 || refunded > 0
+        return Ok(())
     }
-    st.held -= freed
-    Ok(())
+    Error(StreamState)
 }
 
 /// RESET_STREAM (reliable 0) or RESET_STREAM_AT, discarding at once every byte at or past
@@ -346,6 +370,7 @@ pub fn reset(mut e: Endpoint, c: ConnectionHandle, s: StreamId, code: u64, relia
     }
     if let Ok(()) = out {
         enqueue_ready(mut e, i)
+        sync_deadlines(mut e, i)
     }
     out
 }
