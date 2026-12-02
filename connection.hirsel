@@ -274,7 +274,7 @@ pub opaque type Connection {
     ack_lost: List[u64]
 }
 
-fn inflight_capacity(send_bytes: u64) -> u64 {
+fn inflight_capacity(send_bytes: u64) -> u64 noalloc {
     order.min(order.max((send_bytes + 1023) / 1024, 64), 256)
 }
 
@@ -367,7 +367,7 @@ fn new_connection(handle: ConnectionHandle, side: schedule.Side, peer: Addr, tak
 
 /// RFC 9000 §8.1: before the peer's address is validated, a server sends at most three
 /// times the bytes it received on the path, counted at `committed` with padding.
-fn amplification_room(c: Connection) -> u64 {
+fn amplification_room(c: Connection) -> u64 noalloc {
     if c.validated {
         return 0xffffffffffffffff
     }
@@ -377,7 +377,7 @@ fn amplification_room(c: Connection) -> u64 {
 
 /// RFC 9002 §6.2.2.1: a server that can send no full packet does not arm its PTO until
 /// more arrives from the client, so a blocked server neither probes nor backs off.
-fn amplification_blocked(c: Connection) -> bool {
+fn amplification_blocked(c: Connection) -> bool noalloc {
     amplification_room(c) < BASE_MTU
 }
 
@@ -388,12 +388,12 @@ fn open_life(c: Connection) -> bool noalloc {
     }
 }
 
-fn deadline_after(now: u64, duration: u64) -> u64 {
+fn deadline_after(now: u64, duration: u64) -> u64 noalloc {
     now + order.min(duration, 0xffffffffffffffff - now)
 }
 
 /// RFC 9000 §10.1 and §10.2: three times the current probe timeout.
-fn three_pto(c: Connection) -> u64 {
+fn three_pto(c: Connection) -> u64 noalloc {
     int.saturating_mul(3, recovery.pto(c.recovery))
 }
 
@@ -435,7 +435,7 @@ fn refuse(mut c: Connection, now: u64, code: u64, frame: u64, reason: CloseReaso
     list.push(mut events, Closed(c.handle, reason))
 }
 
-fn established(c: Connection) -> bool {
+fn established(c: Connection) -> bool noalloc {
     if let Some(_) = c.params {
         return true
     }

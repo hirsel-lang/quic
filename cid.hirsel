@@ -212,7 +212,7 @@ fn settle_retire(mut cids: Cids, seq: u64, acked: bool) {
     }
 }
 
-fn inline_cid_eq(id: Inline[u8, 20], len: u8, other: Bytes) -> bool {
+fn inline_cid_eq(id: Inline[u8, 20], len: u8, other: Bytes) -> bool noalloc {
     let n: u64 = int.widen(len)
     if n != list.len(other) {
         return false
@@ -225,7 +225,7 @@ fn inline_cid_eq(id: Inline[u8, 20], len: u8, other: Bytes) -> bool {
     true
 }
 
-fn inline_token_eq(tok: Inline[u8, 16], other: Bytes) -> bool {
+fn inline_token_eq(tok: Inline[u8, 16], other: Bytes) -> bool noalloc {
     if list.len(other) != 16 {
         return false
     }

@@ -143,7 +143,7 @@ pub fn ack_range_checks(r: Recovery) -> u64 {
 }
 
 /// Choose the congestion controller before any packet is in flight.
-pub fn set_algorithm(mut r: Recovery, algorithm: Algorithm) {
+pub fn set_algorithm(mut r: Recovery, algorithm: Algorithm) noalloc {
     r.algorithm = algorithm
 }
 
@@ -189,12 +189,12 @@ pub fn take_collapse(mut r: Recovery) -> bool {
     collapsed
 }
 
-pub fn set_max_ack_delay(mut r: Recovery, now: u64, ns: u64) {
+pub fn set_max_ack_delay(mut r: Recovery, now: u64, ns: u64) noalloc {
     r.max_ack_delay = ns
     set_timer(mut r, now)
 }
 
-pub fn set_handshake_keys(mut r: Recovery, now: u64) {
+pub fn set_handshake_keys(mut r: Recovery, now: u64) noalloc {
     if r.handshake_keys {
         return
     }
@@ -202,57 +202,57 @@ pub fn set_handshake_keys(mut r: Recovery, now: u64) {
     set_timer(mut r, now)
 }
 
-pub fn confirm(mut r: Recovery, now: u64) {
+pub fn confirm(mut r: Recovery, now: u64) noalloc {
     r.confirmed = true
     set_timer(mut r, now)
 }
 
-pub fn confirmed(r: Recovery) -> bool {
+pub fn confirmed(r: Recovery) -> bool noalloc {
     r.confirmed
 }
 
-pub fn set_app_limited(mut r: Recovery, limited: bool) {
+pub fn set_app_limited(mut r: Recovery, limited: bool) noalloc {
     r.app_limited = limited
 }
 
-pub fn timer(r: Recovery) -> Option[u64] {
+pub fn timer(r: Recovery) -> Option[u64] noalloc {
     r.timer
 }
 
-pub fn pto_count(r: Recovery) -> u64 {
+pub fn pto_count(r: Recovery) -> u64 noalloc {
     r.pto_count
 }
 
-pub fn window(r: Recovery) -> u64 {
+pub fn window(r: Recovery) -> u64 noalloc {
     r.window
 }
 
-pub fn ssthresh(r: Recovery) -> Option[u64] {
+pub fn ssthresh(r: Recovery) -> Option[u64] noalloc {
     r.ssthresh
 }
 
-pub fn bytes_in_flight(r: Recovery) -> u64 {
+pub fn bytes_in_flight(r: Recovery) -> u64 noalloc {
     r.in_flight
 }
 
-pub fn smoothed_rtt(r: Recovery) -> u64 {
+pub fn smoothed_rtt(r: Recovery) -> u64 noalloc {
     r.smoothed_rtt
 }
 
-pub fn rttvar(r: Recovery) -> u64 {
+pub fn rttvar(r: Recovery) -> u64 noalloc {
     r.rttvar
 }
 
-pub fn min_rtt(r: Recovery) -> u64 {
+pub fn min_rtt(r: Recovery) -> u64 noalloc {
     r.min_rtt
 }
 
-pub fn ecn_state(r: Recovery) -> Ecn {
+pub fn ecn_state(r: Recovery) -> Ecn noalloc {
     r.ecn
 }
 
 /// The ECN codepoint for the next packet: ECT(0) unless validation failed.
-pub fn ecn_mark(r: Recovery) -> u8 {
+pub fn ecn_mark(r: Recovery) -> u8 noalloc {
     match r.ecn {
         Failed => 0,
         _ => 2,
@@ -260,12 +260,12 @@ pub fn ecn_mark(r: Recovery) -> u8 {
 }
 
 /// RFC 9002 §6.2.1's probe timeout with max_ack_delay and without backoff.
-pub fn pto(r: Recovery) -> u64 {
+pub fn pto(r: Recovery) -> u64 noalloc {
     r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY) + r.max_ack_delay
 }
 
 /// CUBIC's W_max in bytes and K in milliseconds (RFC 9438 §4.2).
-pub fn cubic_w_max(r: Recovery) -> u64 {
+pub fn cubic_w_max(r: Recovery) -> u64 noalloc {
     r.cubic.w_max
 }
 
@@ -273,27 +273,27 @@ pub fn cubic_k_ms(r: Recovery) -> u64 {
     r.cubic.k_ms
 }
 
-pub fn cubic_epoch(r: Recovery) -> Option[u64] {
+pub fn cubic_epoch(r: Recovery) -> Option[u64] noalloc {
     r.cubic.epoch
 }
 
 /// HyStart++: true in Conservative Slow Start, and the CSS rounds completed.
-pub fn css(r: Recovery) -> Option[u64] {
+pub fn css(r: Recovery) -> Option[u64] noalloc {
     match r.hystart.phase {
         Css(rounds: n, ..) => Some(n),
         _ => None,
     }
 }
 
-pub fn has_eliciting_in_flight(r: Recovery, space: u64) -> bool {
+pub fn has_eliciting_in_flight(r: Recovery, space: u64) -> bool noalloc {
     r.tracks[space].eliciting != 0
 }
 
-fn any_eliciting(r: Recovery) -> bool {
+fn any_eliciting(r: Recovery) -> bool noalloc {
     r.tracks[0].eliciting + r.tracks[1].eliciting + r.tracks[2].eliciting != 0
 }
 
-fn shift(value: u64, n: u64) -> u64 {
+fn shift(value: u64, n: u64) -> u64 noalloc {
     if n >= 64 || value > (0xffffffffffffffffu64 >> n) {
         return 0xffffffffffffffff
     }
@@ -447,7 +447,7 @@ fn update_rtt(mut r: Recovery, now: u64, space: u64, delay: u64) {
     r.smoothed_rtt = (7 * r.smoothed_rtt + adjusted) / 8
 }
 
-fn peer_validated(r: Recovery) -> bool {
+fn peer_validated(r: Recovery) -> bool noalloc {
     r.server || r.handshake_acked || r.confirmed
 }
 
@@ -486,7 +486,7 @@ fn detect_lost(mut r: Recovery, now: u64, space: u64) {
     }
 }
 
-fn in_recovery(r: Recovery, sent: u64) -> bool {
+fn in_recovery(r: Recovery, sent: u64) -> bool noalloc {
     match r.recovery_start {
         Some(start) => sent <= start,
         None => false,
@@ -622,7 +622,7 @@ fn process_ecn(mut r: Recovery, now: u64, space: u64, largest_time: u64, ecn: Op
     }
 }
 
-fn hystart_active(r: Recovery) -> bool {
+fn hystart_active(r: Recovery) -> bool noalloc {
     match r.hystart.phase {
         Done => false,
         _ => {
@@ -801,7 +801,7 @@ pub fn w_cubic(r: Recovery, t_ms: u64) -> u64 {
 
 /// K = cbrt((W_max - cwnd_epoch) / C), in milliseconds: the cube root of
 /// (W_max - cwnd_epoch) * 2.5e9 / mss.
-fn cubic_k(w_max: u64, cwnd_epoch: u64, mss: u64) -> u64 {
+fn cubic_k(w_max: u64, cwnd_epoch: u64, mss: u64) -> u64 noalloc {
     if w_max <= cwnd_epoch {
         return 0
     }
@@ -809,7 +809,7 @@ fn cubic_k(w_max: u64, cwnd_epoch: u64, mss: u64) -> u64 {
     cube_root(div_wide(high, low, mss))
 }
 
-fn div_wide(high: u64, low: u64, d: u64) -> u64 {
+fn div_wide(high: u64, low: u64, d: u64) -> u64 noalloc {
     if high >= d {
         return 0xffffffffffffffff
     }
@@ -828,7 +828,7 @@ fn div_wide(high: u64, low: u64, d: u64) -> u64 {
     q
 }
 
-fn cube_root(n: u64) -> u64 {
+fn cube_root(n: u64) -> u64 noalloc {
     let mut low = 0u64
     let mut high = 2642246u64
     while low < high {
@@ -842,7 +842,7 @@ fn cube_root(n: u64) -> u64 {
     low
 }
 
-fn loss_time_space(r: Recovery) -> Option[(u64, u64)] {
+fn loss_time_space(r: Recovery) -> Option[(u64, u64)] noalloc {
     let mut best: Option[(u64, u64)] = None
     for space in 0u64 .. 3 {
         if let Some(t) = r.tracks[space].loss_time {
@@ -856,7 +856,7 @@ fn loss_time_space(r: Recovery) -> Option[(u64, u64)] {
 }
 
 /// A.8 GetPtoTimeAndSpace.
-fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] {
+fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] noalloc {
     let duration = shift(r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY), r.pto_count)
     if !any_eliciting(r) {
         let space = if r.handshake_keys {
@@ -891,7 +891,7 @@ fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] {
 }
 
 /// A.8 SetLossDetectionTimer. Anti-amplification is QS6's.
-fn set_timer(mut r: Recovery, now: u64) {
+fn set_timer(mut r: Recovery, now: u64) noalloc {
     if let Some((t, _)) = loss_time_space(r) {
         r.timer = Some(t)
         return
@@ -949,11 +949,11 @@ pub fn discard(mut r: Recovery, now: u64, space: u64) {
 }
 
 /// True when `size` more bytes in flight stay within the congestion window.
-pub fn window_allows(r: Recovery, pending: u64, size: u64) -> bool {
+pub fn window_allows(r: Recovery, pending: u64, size: u64) -> bool noalloc {
     r.in_flight + pending + size <= r.window
 }
 
-fn tokens_at(r: Recovery, now: u64) -> u64 {
+fn tokens_at(r: Recovery, now: u64) -> u64 noalloc {
     let cap = BURST_PACKETS * r.mss
     let Some(at) = r.refilled else {
         return r.tokens
@@ -970,7 +970,7 @@ fn tokens_at(r: Recovery, now: u64) -> u64 {
 
 /// The pacer (RFC 9002 §7.7): a bucket of 10 packets refilled at one window per
 /// smoothed RTT. None when `size` more after `pending` can go now, else the time.
-pub fn pacing_delay(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u64] {
+pub fn pacing_delay(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u64] noalloc {
     let tokens = tokens_at(r, now)
     if tokens >= pending + size {
         return None
@@ -979,7 +979,7 @@ pub fn pacing_delay(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u6
     Some(now + (short * r.smoothed_rtt + r.window - 1) / r.window)
 }
 
-fn pace(mut r: Recovery, now: u64, size: u64) {
+fn pace(mut r: Recovery, now: u64, size: u64) noalloc {
     let tokens = tokens_at(r, now)
     r.tokens = tokens - order.min(tokens, size)
     r.refilled = Some(now)

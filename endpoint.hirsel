@@ -28,14 +28,14 @@ fn new_heap() -> DeadlineHeap {
     DeadlineHeap(entries: list.new(), pos: list.new())
 }
 
-fn heap_min_at(h: DeadlineHeap) -> Option[u64] {
+fn heap_min_at(h: DeadlineHeap) -> Option[u64] noalloc {
     if list.len(h.entries) == 0 {
         return None
     }
     Some(h.entries[0].at)
 }
 
-fn heap_before(a: HeapEntry, b: HeapEntry) -> bool {
+fn heap_before(a: HeapEntry, b: HeapEntry) -> bool noalloc {
     a.at < b.at || (a.at == b.at && a.slot < b.slot)
 }
 
@@ -278,12 +278,12 @@ pub fn endpoint(r: Random, take c: EndpointConfig, take profiles: List[ListenerP
 }
 
 /// Total connection-slot visits performed by endpoint scheduling, lookup and timer scans.
-pub fn slot_visits(e: Endpoint) -> u64 {
+pub fn slot_visits(e: Endpoint) -> u64 noalloc {
     e.slot_visits
 }
 
 /// Total per-stream visits performed by stream scheduling, control, wake and retire loops.
-pub fn stream_visits(e: Endpoint, c: ConnectionHandle) -> u64 {
+pub fn stream_visits(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     let Some(i) = slot_at(e, c) else {
         return 0
     }
@@ -380,7 +380,7 @@ fn ready_remove(mut e: Endpoint, slot: u64) {
     e.ready_len -= 1
 }
 
-fn has_ready_work(e: Endpoint) -> bool {
+fn has_ready_work(e: Endpoint) -> bool noalloc {
     e.ready_len > 0 || list.len(e.stateless) > 0
 }
 
@@ -439,11 +439,11 @@ fn dropped_many(mut drops: Map[DropReason, u64], reason: DropReason, n: u64) {
     }
 }
 
-fn count_drop(mut count: u64) {
+fn count_drop(mut count: u64) noalloc {
     count = int.saturating_add(count, 1)
 }
 
-pub fn drop_count(e: Endpoint, reason: DropReason) -> u64 {
+pub fn drop_count(e: Endpoint, reason: DropReason) -> u64 noalloc {
     match map.get(e.drops, reason) {
         Some(count) => count,
         None => 0,
@@ -617,7 +617,7 @@ pub fn peer_params(e: Endpoint, id: ConnectionHandle) -> Option[PeerParams] {
 }
 
 /// RFC 9002 §6.2.1's PTO, max_ack_delay included and without backoff.
-pub fn pto_ns(e: Endpoint, id: ConnectionHandle) -> u64 {
+pub fn pto_ns(e: Endpoint, id: ConnectionHandle) -> u64 noalloc {
     let Some(i) = slot_at(e, id) else {
         return 0
     }

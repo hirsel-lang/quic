@@ -18,14 +18,13 @@ pins are SHA-256 digests OpenSSL prints. Client-pin refusals carry the RFC 8446 
 `bad_certificate` (0x012a) and `certificate_required` (0x0174) as quinn reads them
 (RFC 9001 §4.8).
 
-Usage: interop.py --compiler HIRSEL --runtime LIBHIRSEL_CORE_RT.a --scratch DIR
+Usage: interop.py --compiler HIRSEL --hirsel-source CHECKOUT --runtime LIBHIRSEL_CORE_RT.a --scratch DIR
                   [--quinn /tmp/ref-quinn]
 """
 import argparse
 import hashlib
 import json
 import os
-import sys
 from pathlib import Path
 import queue
 import re
@@ -33,11 +32,7 @@ import subprocess
 import threading
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools/toolchain-dist'))
-import hcfg
-
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
 QUINN_COMMIT = '75d08d9'
 DEADLINE = 20
 TRANSFER_DEADLINE = 120
@@ -73,19 +68,23 @@ def pattern(n):
     return (period * (n // 256 + 1))[:n]
 
 
-def library(name, extra=()):
-    base = ROOT / 'core' / name
+def library(hirsel_source, name, extra=()):
+    base = hirsel_source / 'core' / name
     files = sorted(base.glob('*.hirsel')) + [f for d in extra for f in sorted((base / d).glob('*.hirsel'))]
     return [{'file': str(f), 'modules': list(f.relative_to(base).with_suffix('').parts),
              'signatures': name == 'core'} for f in files]
 
 
 def build(args):
+    import sys
+    sys.path.insert(0, str(args.hirsel_source / 'tools/toolchain-dist'))
+    import hcfg
+
     core, std, quic = {'name': 'core', 'version': '1'}, {'name': 'std', 'version': '1'}, {'name': 'quic', 'version': '1'}
     manifest = hcfg.package(HERE)
     packages = [
-        {'package': core, 'dependencies': [], 'sources': library('core')},
-        {'package': std, 'dependencies': [core], 'sources': library('std', ['sim'])},
+        {'package': core, 'dependencies': [], 'sources': library(args.hirsel_source, 'core')},
+        {'package': std, 'dependencies': [core], 'sources': library(args.hirsel_source, 'std', ['sim'])},
         {'package': quic, 'dependencies': [core, std],
          'sources': [{'file': str(HERE / f), 'modules': m.split('.'), 'signatures': False}
                      for f, m in manifest['sources'].items()]},
@@ -101,7 +100,7 @@ def build(args):
                '--grant', 'Clock', '--grant', 'Random', '--grant', 'Stdout',
                '--grant', 'Net=UdpBind 127.0.0.1/32 0-65535;UdpSend 127.0.0.1/32 1-65535',
                '--cc', str(args.cc), '--json', '-o', str(binary)]
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    result = subprocess.run(command, cwd=args.hirsel_source, capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(result.stdout[-20000:] + result.stderr[-20000:])
     return binary
@@ -335,9 +334,10 @@ CASES = [
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--compiler', type=Path, required=True)
+    parser.add_argument('--hirsel-source', type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--scratch', type=Path, required=True)
-    parser.add_argument('--cc', type=Path, default=ROOT / 'tools/buck2/toolchains/llvm-files/bin/hirsel-clang')
+    parser.add_argument('--cc', type=Path, default=Path('clang'))
     parser.add_argument('--quinn', type=Path, default=Path('/tmp/ref-quinn'))
     parser.add_argument('--only', help='run the cases whose name contains this text')
     parser.add_argument('--transfer', type=int, default=TRANSFER, help='bytes each way in a transfer case')

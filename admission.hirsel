@@ -137,7 +137,7 @@ fn check_cid_space(mut e: Endpoint) -> Result[(), QuicError] {
 }
 
 /// Advance at publication. A failed admission cannot consume a value.
-fn consume_cid(mut issuer: CidIssuer) {
+fn consume_cid(mut issuer: CidIssuer) noalloc {
     for i in 0u64 .. list.len(issuer.counter) {
         issuer.counter[i] = int.wrapping_add(issuer.counter[i], 1u8)
         if issuer.counter[i] != 0 {
@@ -147,18 +147,19 @@ fn consume_cid(mut issuer: CidIssuer) {
     issuer.spent = true
 }
 
-fn receive_pages(t: TransportConfig) -> Result[u64, QuicError] {
+fn receive_pages(t: TransportConfig) -> Result[u64, QuicError] noalloc {
     receive_page_count(t.initial_max_data, t.initial_max_stream_data, t.flow)
 }
 
 /// Price the receive pool and page index for a proposed transport window.
 pub fn receive_backing_bytes(window: u64, stream_window: u64, flow: FlowPolicy) -> Result[u64,
-    QuicError] {
+    QuicError] noalloc {
     let pages = receive_page_count(window, stream_window, flow)?
     Ok(pages * PAGE + ((pages * bytes[u32] + 7) & 0xfffffffffffffff8))
 }
 
-fn receive_page_count(data: u64, stream_data: u64, flow: FlowPolicy) -> Result[u64, QuicError] {
+fn receive_page_count(data: u64, stream_data: u64, flow: FlowPolicy) -> Result[u64,
+    QuicError] noalloc {
     if data > MAX_NUMBER || stream_data > MAX_NUMBER {
         return Error(ReceiveWindow)
     }

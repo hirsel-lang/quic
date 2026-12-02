@@ -111,7 +111,7 @@ fn expire_datagrams(mut st: Streams, now: u64, duration: u64) {
     }
 }
 
-fn datagram_wake(st: Streams) -> Option[u64] {
+fn datagram_wake(st: Streams) -> Option[u64] noalloc {
     let mut due: Option[u64] = None
     for d in st.datagrams {
         if let Some(at) = d.expires {
@@ -147,7 +147,7 @@ fn remove_owned(mut l: List[QueuedDatagram], owner: u64, tag: Option[u64]) -> (u
 
 /// QUIC-4: the room left under datagram_bytes for received payloads, less what the
 /// application has not yet taken from `events`.
-fn datagram_room(e: Endpoint, events: List[Event]) -> u64 {
+fn datagram_room(e: Endpoint, events: List[Event]) -> u64 noalloc {
     let mut held = 0u64
     for event in events {
         if let Datagram(_, data) = event {
@@ -160,7 +160,7 @@ fn datagram_room(e: Endpoint, events: List[Event]) -> u64 {
 
 /// The payload room of a 1-RTT packet that carries nothing else, by the bound tx_space
 /// sizes its payload with.
-fn empty_packet_room(c: Connection, mtu: u64) -> u64 {
+fn empty_packet_room(c: Connection, mtu: u64) -> u64 noalloc {
     payload_room(OneRtt, c.peer_id, c.local_id, b"", packet_limit(c, mtu))
 }
 
@@ -238,7 +238,7 @@ fn drop_matching(mut e: Endpoint, c: ConnectionHandle, owner: u64, tag: Option[u
 /// data and datagram payloads, counted at each copy, so a byte staged in scratch and then
 /// sealed into the slot counts twice. Frame and slice headers are not payload. The QUIC
 /// cost bench reads it.
-pub fn payload_bytes_copied(e: Endpoint, c: ConnectionHandle) -> u64 {
+pub fn payload_bytes_copied(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     let Some(i) = slot_at(e, c) else {
         return 0
     }
@@ -249,7 +249,7 @@ pub fn payload_bytes_copied(e: Endpoint, c: ConnectionHandle) -> u64 {
 }
 
 /// Cumulative datagrams dropped for congestion (QUIC-6 `DatagramLate`) on connection `c`.
-pub fn connection_datagrams_late(e: Endpoint, c: ConnectionHandle) -> u64 {
+pub fn connection_datagrams_late(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     let Some(i) = slot_at(e, c) else {
         return 0
     }
@@ -260,7 +260,7 @@ pub fn connection_datagrams_late(e: Endpoint, c: ConnectionHandle) -> u64 {
 }
 
 /// Largest application datagram payload that fits the peer limit and current path MTU.
-pub fn max_datagram_payload(e: Endpoint, c: ConnectionHandle) -> u64 {
+pub fn max_datagram_payload(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     let Some(i) = slot_at(e, c) else {
         return 0
     }

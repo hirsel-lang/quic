@@ -86,14 +86,14 @@ type PathMtu {
     raise_at: Option[u64]
 }
 
-fn base_mtu() -> PathMtu {
+fn base_mtu() -> PathMtu noalloc {
     PathMtu(size: BASE_MTU, high: NO_HIGH, trying: 0, probe: None, losses: 0, refuted: false,
         raise_at: None)
 }
 
 /// The largest datagram this connection may send: the endpoint's max_mtu, and the peer's
 /// max_udp_payload_size once known (RFC 9000 §18.2).
-fn mtu_ceiling(c: Connection, mtu: u64) -> u64 {
+fn mtu_ceiling(c: Connection, mtu: u64) -> u64 noalloc {
     match c.params {
         Some(p) => order.min(mtu, p.max_udp_payload),
         None => mtu,
@@ -101,14 +101,14 @@ fn mtu_ceiling(c: Connection, mtu: u64) -> u64 {
 }
 
 /// The datagram size packets are built to: the validated path MTU.
-fn packet_limit(c: Connection, mtu: u64) -> u64 {
+fn packet_limit(c: Connection, mtu: u64) -> u64 noalloc {
     order.min(c.mtu.size, mtu_ceiling(c, mtu))
 }
 
 /// The next probe size, if the search is not done: the ceiling first, a lost size again
 /// until the configured loss count, then halving the range between the validated size and the largest
 /// size not refuted.
-fn next_probe(c: Connection, mtu: u64) -> Option[u64] {
+fn next_probe(c: Connection, mtu: u64) -> Option[u64] noalloc {
     let high = order.min(c.mtu.high, mtu_ceiling(c, mtu))
     if high <= c.mtu.size {
         return None
@@ -186,7 +186,7 @@ fn mtu_maintenance(mut c: Connection, now: u64) {
     }
 }
 
-fn mtu_wake(c: Connection) -> Option[u64] {
+fn mtu_wake(c: Connection) -> Option[u64] noalloc {
     if !recovery.confirmed(c.recovery) || !c.validated || c.application.hold_data {
         return None
     }

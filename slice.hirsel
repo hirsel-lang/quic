@@ -40,7 +40,7 @@ pub fn payload_slice(take backing: Shared[Bytes], at: u64, len: u64) -> Option[
 }
 
 /// Another holder of the same range; nothing is copied.
-pub fn payload_share(s: PayloadSlice) -> PayloadSlice {
+pub fn payload_share(s: PayloadSlice) -> PayloadSlice noalloc {
     PayloadSlice(backing: shared.share(s.backing), at: s.at, len: s.len)
 }
 

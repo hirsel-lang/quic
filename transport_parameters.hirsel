@@ -38,14 +38,14 @@ pub fn default_parameters(take initial_source: Bytes) -> TransportParameters {
         max_datagram_frame: 0, reset_stream_at: false)
 }
 
-fn parameter_varint(data: Bytes, mut at: u64, end: u64) -> Result[u64, Error] {
+fn parameter_varint(data: Bytes, mut at: u64, end: u64) -> Result[u64, Error] noalloc {
     match codec.read_varint(data, mut at, end) {
         Ok(n) => Ok(n),
         Error(_) => Error(TransportParameterError),
     }
 }
 
-fn numeric_parameter(data: Bytes, value: Reader) -> Result[u64, Error] {
+fn numeric_parameter(data: Bytes, value: Reader) -> Result[u64, Error] noalloc {
     let mut value_cursor = value
     let n = parameter_varint(data, mut value_cursor.at, value_cursor.end)?
     if remaining(value_cursor) != 0 {
@@ -54,7 +54,7 @@ fn numeric_parameter(data: Bytes, value: Reader) -> Result[u64, Error] {
     Ok(n)
 }
 
-fn valid_preferred_address(data: Bytes) -> bool {
+fn valid_preferred_address(data: Bytes) -> bool noalloc {
     let n = list.len(data)
     if n < 42 {
         return false
@@ -153,7 +153,7 @@ fn read_parameter(mut p: TransportParameters, kind: u64, data: Bytes, value: Rea
     Ok(())
 }
 
-fn valid_limits(p: TransportParameters) -> bool {
+fn valid_limits(p: TransportParameters) -> bool noalloc {
     p.max_udp_payload >= 1200 && p.initial_max_streams_bidi <= (1u64 << 60) &&
         p.initial_max_streams_uni <= (1u64 << 60) && p.ack_delay_exponent <= 20 &&
         p.max_ack_delay_ms < (1u64 << 14) && p.active_cid_limit >= 2

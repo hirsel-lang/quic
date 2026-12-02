@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+archive="$RUNNER_TEMP/$HIRSEL_TARGET_ARCHIVE"
+prefix="$RUNNER_TEMP/hirsel"
+curl --proto '=https' --tlsv1.2 -fsSL \
+    "https://github.com/hirsel-lang/hirsel/releases/download/$HIRSEL_VERSION/$HIRSEL_TARGET_ARCHIVE" \
+    -o "$archive"
+printf '%s  %s\n' "$HIRSEL_TARGET_ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
+mkdir "$prefix"
+tar -xzf "$archive" -C "$prefix"
+test -x "$prefix/hirsel"
+echo "$prefix" >> "$GITHUB_PATH"
+
+if [[ ${1:-} == --fixtures ]]; then
+    companion="hirsel-fixtures-$HIRSEL_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+    fixtures="$RUNNER_TEMP/hirsel-fixtures"
+    curl --proto '=https' --tlsv1.2 -fsSL \
+        "https://github.com/hirsel-lang/hirsel/releases/download/$HIRSEL_VERSION/$companion" \
+        -o "$RUNNER_TEMP/$companion"
+    printf '%s  %s\n' "$HIRSEL_FIXTURES_SHA256" "$RUNNER_TEMP/$companion" | sha256sum --check --strict -
+    mkdir "$fixtures"
+    tar -xzf "$RUNNER_TEMP/$companion" -C "$fixtures"
+    runner=$(find "$fixtures" -name hirsel-fixtures -type f -perm -u+x)
+    test -x "$runner"
+    printf 'HIRSEL_FIXTURES=%s\n' "$runner" >> "$GITHUB_ENV"
+fi

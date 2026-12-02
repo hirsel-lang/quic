@@ -12,23 +12,18 @@ The oracle is the runner's own checks on its pcaps and downloaded files. Cases a
 cannot decrypt without a key log come back `unsupported` from the runner; Hirsel never
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE.
 
-Usage: run.py build --compiler HIRSEL --runtime LIBHIRSEL_CORE_RT.a --scratch DIR
+Usage: run.py build --compiler HIRSEL --hirsel-source CHECKOUT --runtime LIBHIRSEL_CORE_RT.a --scratch DIR
        run.py run --scratch DIR [--runner /tmp/ref-quic-interop-runner] [--peers quinn,quiche,msquic]
 """
 import argparse
 import json
 import os
-import sys
 from pathlib import Path
 import shutil
 import subprocess
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'tools/toolchain-dist'))
-import hcfg
-
 HERE = Path(__file__).resolve().parent
 QUIC = HERE.parent
-ROOT = QUIC.parents[2]
 RUNNER_COMMIT = '5e698b2'
 DISPATCH = Path('/workspace/code/hirsel-briefs/tools/boat-dispatch')
 # The spec's Q5 cases as runner tests. The spec's `multiconnect` is the endpoint case the
@@ -42,8 +37,8 @@ GRANTS = ['--grant', 'Clock', '--grant', 'Random', '--grant', 'Stdout',
           '--dir', '/www', '--dir', '/downloads', '--dir', '/hq']
 
 
-def library(name, extra=()):
-    base = ROOT / 'core' / name
+def library(hirsel_source, name, extra=()):
+    base = hirsel_source / 'core' / name
     files = sorted(base.glob('*.hirsel')) + [f for d in extra for f in sorted((base / d).glob('*.hirsel'))]
     return [{'file': str(f), 'modules': list(f.relative_to(base).with_suffix('').parts),
              'signatures': name == 'core'} for f in files]
@@ -53,11 +48,15 @@ def build(args):
     context = args.scratch / 'context'
     shutil.rmtree(context, ignore_errors=True)
     context.mkdir(parents=True)
+    import sys
+    sys.path.insert(0, str(args.hirsel_source / 'tools/toolchain-dist'))
+    import hcfg
+
     core, std, quic = {'name': 'core', 'version': '1'}, {'name': 'std', 'version': '1'}, {'name': 'quic', 'version': '1'}
     manifest = hcfg.package(QUIC)
     packages = [
-        {'package': core, 'dependencies': [], 'sources': library('core')},
-        {'package': std, 'dependencies': [core], 'sources': library('std', ['sim'])},
+        {'package': core, 'dependencies': [], 'sources': library(args.hirsel_source, 'core')},
+        {'package': std, 'dependencies': [core], 'sources': library(args.hirsel_source, 'std', ['sim'])},
         {'package': quic, 'dependencies': [core, std],
          'sources': [{'file': str(QUIC / f), 'modules': m.split('.'), 'signatures': False}
                      for f, m in manifest['sources'].items()]},
@@ -70,7 +69,7 @@ def build(args):
                '--store', str(args.scratch / 'store'), '--entry', 'quic_qns@1/main/main',
                '--backend', args.backend, '--runtime', str(args.runtime), '--set', 'build.root_limit=1073741824',
                *GRANTS, '--cc', str(args.cc), '--json', '-o', str(context / 'endpoint')]
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    result = subprocess.run(command, cwd=args.hirsel_source, capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(result.stdout[-20000:] + result.stderr[-20000:])
     for name in ('Dockerfile', 'run_endpoint.sh'):
@@ -141,9 +140,10 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     b = sub.add_parser('build')
     b.add_argument('--compiler', type=Path, required=True)
+    b.add_argument('--hirsel-source', type=lambda path: Path(path).resolve(), required=True)
     b.add_argument('--runtime', type=Path, required=True)
     b.add_argument('--backend', default='llvm', choices=['llvm', 'cranelift'])
-    b.add_argument('--cc', type=Path, default=ROOT / 'tools/buck2/toolchains/llvm-files/bin/hirsel-clang')
+    b.add_argument('--cc', type=Path, default=Path('clang'))
     r = sub.add_parser('run')
     r.add_argument('--runner', type=Path, default=Path('/tmp/ref-quic-interop-runner'))
     r.add_argument('--peers', default=','.join(PEERS))

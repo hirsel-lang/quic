@@ -197,7 +197,7 @@ pub fn write_ack_ranges(mut out: Bytes, delay: u64, ranges: List[AckRange], ecn:
 }
 
 fn ack_encoded_len(delay: u64, ranges: List[AckRange], ecn: Option[EcnCounts]) -> Result[u64,
-    CodecError] {
+    CodecError] noalloc {
     let count = list.len(ranges)
     if count == 0 {
         return Error(InvalidValue)

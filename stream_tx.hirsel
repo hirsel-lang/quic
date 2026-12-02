@@ -29,7 +29,7 @@ fn reset_send(mut s: Send, code: u64, reliable: u64) -> (u64, u64) {
     (freed, refunded)
 }
 
-fn has_work(s: Send) -> bool {
+fn has_work(s: Send) -> bool noalloc {
     list.len(s.resend) > 0 || s.written > s.next || (s.fin_pending && s.next == s.written)
 }
 
@@ -74,7 +74,7 @@ fn next_stream(mut st: Streams, preferred: Option[u64]) -> Option[u64] {
     best
 }
 
-fn goes_before(a: Send, a_id: u64, b: Send, b_id: u64, lead_a: bool, lead_b: bool) -> bool {
+fn goes_before(a: Send, a_id: u64, b: Send, b_id: u64, lead_a: bool, lead_b: bool) -> bool noalloc {
     if lead_a != lead_b && a.priority.urgency_and_then_high == b.priority.urgency_and_then_high &&
         a.priority.order == b.priority.order && a.priority.then == b.priority.then {
         return lead_a
@@ -255,7 +255,7 @@ fn stream_needs_control(s: Stream) -> bool {
     false
 }
 
-fn has_waiting_writer(mut st: Streams) -> bool {
+fn has_waiting_writer(mut st: Streams) -> bool noalloc {
     let mut k = 0u64
     while k < list.len(st.waiting_writers) {
         st.stream_visits += 1
@@ -865,7 +865,7 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
     }
 }
 
-fn recv_done(recv: Option[Recv]) -> bool {
+fn recv_done(recv: Option[Recv]) -> bool noalloc {
     if let Some(r) = recv {
         if let Some(x) = r.reset {
             return r.read >= x.reliable
@@ -878,7 +878,7 @@ fn recv_done(recv: Option[Recv]) -> bool {
     true
 }
 
-fn send_done(send: Option[Send]) -> bool {
+fn send_done(send: Option[Send]) -> bool noalloc {
     if let Some(s) = send {
         if let Some(x) = s.reset {
             return s.reset_acked && s.floor >= x.reliable
@@ -945,7 +945,7 @@ const UNGATED: u64 = 0xffffffffffffffff
 
 /// The bytes one more packet with STREAM frames may take at `now` (QUIC-10): UNGATED
 /// when the caller set no gate, 0 before the gate's instant.
-fn gate_room(st: Streams, now: u64) -> u64 {
+fn gate_room(st: Streams, now: u64) -> u64 noalloc {
     let Some(g) = st.gate else {
         return UNGATED
     }

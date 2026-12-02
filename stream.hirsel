@@ -247,7 +247,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         datagrams_refused: 0, payload_copied: 0, cids: no_cids(), gate: None, stream_visits: 0)
 }
 
-fn page_count(window: u64) -> u64 {
+fn page_count(window: u64) -> u64 noalloc {
     (window + PAGE - 1) / PAGE
 }
 

@@ -171,7 +171,10 @@ fn in_flight_across_update() {
     if quic.drop_count(server, PacketProtection) != 0 {
         fail("a packet sealed before the update did not open within three PTOs")
     }
-    let later = t + 3 * quic.pto_ns(server, s) + 1
+    let pto = result.unwrap(bound bytes 0 {
+        quic.pto_ns(server, s)
+    })
+    let later = t + 3 * pto + 1
     hand(mut server, later, CLIENT_ADDR, old[1], mut at_server)
     if quic.drop_count(server, PacketProtection) != 1 {
         fail("the previous key was kept past three PTOs")

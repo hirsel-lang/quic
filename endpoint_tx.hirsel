@@ -224,7 +224,7 @@ fn stage_level(mut staged: List[Staged], mut staged_frames: List[SentFrame], mut
     (size, more, eliciting)
 }
 
-fn earliest(a: Option[u64], b: Option[u64]) -> Option[u64] {
+fn earliest(a: Option[u64], b: Option[u64]) -> Option[u64] noalloc {
     match (a, b) {
         (Some(x), Some(y)) => Some(order.min(x, y)),
         (Some(x), None) => Some(x),
@@ -232,7 +232,7 @@ fn earliest(a: Option[u64], b: Option[u64]) -> Option[u64] {
     }
 }
 
-fn next_deadline(e: Endpoint) -> Option[u64] {
+fn next_deadline(e: Endpoint) -> Option[u64] noalloc {
     earliest(heap_min_at(e.timeout_heap), heap_min_at(e.wake_heap))
 }
 

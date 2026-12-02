@@ -303,7 +303,7 @@ fn header_drop(err: codec.CodecError) -> DropReason {
     }
 }
 
-fn all_zero(buf: Bytes, at: u64, end: u64) -> bool {
+fn all_zero(buf: Bytes, at: u64, end: u64) -> bool noalloc {
     for i in at .. end {
         if buf[i] != 0 {
             return false

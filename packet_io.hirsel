@@ -12,7 +12,8 @@ fn packet_level(kind: codec.PacketKind) -> packet.Space noalloc {
     }
 }
 
-fn unprotect(mask: packet.HeaderMask, h: codec.Header, sample: codec.Span, mut buf: Bytes) -> u8 {
+fn unprotect(mask: packet.HeaderMask, h: codec.Header, sample: codec.Span, mut buf: Bytes) ->
+    u8 noalloc {
     let m = packet.mask(mask, buf, sample.at)
     let bits = if h.kind == OneRtt {
         0x1fu8
@@ -104,7 +105,7 @@ fn header_size(kind: codec.PacketKind, dest: Bytes, source: Bytes, token: Bytes,
 /// and the 16-byte AEAD tag (RFC 9001 §5.3), or 0. Packing and datagram admission both
 /// size packets by it.
 fn payload_room(kind: codec.PacketKind, dest: Bytes, source: Bytes, token: Bytes, limit: u64) ->
-    u64 {
+    u64 noalloc {
     let overhead = header_size(kind, dest, source, token, limit) + PACKET_TAG_BYTES
     limit - order.min(limit, overhead)
 }
@@ -211,7 +212,7 @@ fn seal_in_place(mut s: Space, kind: codec.PacketKind, start: u64, body: u64, mi
 
 /// RFC 9001 §5.4: mask the first byte's low bits and the 4-byte packet number.
 fn protect_header(mask: packet.HeaderMask, kind: codec.PacketKind, start: u64, body: u64,
-    mut out: Bytes) {
+    mut out: Bytes) noalloc {
     let m = packet.mask(mask, out, body)
     let bits = if kind == OneRtt {
         0x1fu8

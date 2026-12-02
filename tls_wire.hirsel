@@ -17,7 +17,7 @@ pub type Error: key =
     | LocalFailure
 
 /// QUIC's CRYPTO_ERROR for TLS refusals, or a transport error for transport parameters.
-pub fn error_code(error: Error) -> u64 {
+pub fn error_code(error: Error) -> u64 noalloc {
     match error {
         TransportParameterError => 0x08,
         ProtocolViolation => 0x0a,
@@ -43,15 +43,15 @@ type Reader {
     end: u64
 }
 
-fn reader(data: Bytes) -> Reader {
+fn reader(data: Bytes) -> Reader noalloc {
     Reader(at: 0, end: list.len(data))
 }
 
-fn remaining(r: Reader) -> u64 {
+fn remaining(r: Reader) -> u64 noalloc {
     r.end - r.at
 }
 
-fn read_range(mut r: Reader, len: u64) -> Result[Reader, Error] {
+fn read_range(mut r: Reader, len: u64) -> Result[Reader, Error] noalloc {
     if len > remaining(r) {
         return Error(DecodeError)
     }
@@ -60,7 +60,7 @@ fn read_range(mut r: Reader, len: u64) -> Result[Reader, Error] {
     Ok(Reader(at: start, end: r.at))
 }
 
-fn read_uint(data: Bytes, mut r: Reader, width: u64) -> Result[u64, Error] {
+fn read_uint(data: Bytes, mut r: Reader, width: u64) -> Result[u64, Error] noalloc {
     let range = read_range(mut r, width)?
     let mut n = 0u64
     for i in range.at .. range.end {
@@ -69,12 +69,12 @@ fn read_uint(data: Bytes, mut r: Reader, width: u64) -> Result[u64, Error] {
     Ok(n)
 }
 
-fn read_vector(data: Bytes, mut r: Reader, width: u64) -> Result[Reader, Error] {
+fn read_vector(data: Bytes, mut r: Reader, width: u64) -> Result[Reader, Error] noalloc {
     let len = read_uint(data, mut r, width)?
     read_range(mut r, len)
 }
 
-fn exact(r: Reader) -> Result[(), Error] {
+fn exact(r: Reader) -> Result[(), Error] noalloc {
     if r.at != r.end {
         return Error(DecodeError)
     }

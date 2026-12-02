@@ -117,7 +117,7 @@ fn discard(mut s: Space) {
     s.hold_data = false
 }
 
-fn covers(ranges: List[codec.AckRange], low: u64, high: u64) -> bool {
+fn covers(ranges: List[codec.AckRange], low: u64, high: u64) -> bool noalloc {
     for r in ranges {
         if low >= r.smallest && high <= r.largest {
             return true
@@ -136,7 +136,7 @@ fn record_sent(mut s: Space, number: u64) {
     }
 }
 
-fn valid_ack(s: Space, ranges: List[codec.AckRange]) -> bool {
+fn valid_ack(s: Space, ranges: List[codec.AckRange]) -> bool noalloc {
     for range in ranges {
         if !covers(s.sent, range.smallest, range.largest) {
             return false

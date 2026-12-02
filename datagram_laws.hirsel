@@ -686,13 +686,17 @@ fn payload_slices_hold_exact_ranges() -> Result[(), ()] {
     if quic.payload_retained_bytes(s) != 80 {
         fail("a slice is not charged its whole backing and Shared node")
     }
-    let Some(front) = quic.payload_trim_front(quic.payload_share(s), 1) else {
+    let Some(front) = result.unwrap(bound bytes 0 {
+        quic.payload_trim_front(quic.payload_share(s), 1)
+    }) else {
         fail("trim_front within the slice was refused")
     }
     if slice_text(front) != b"ayload" {
         fail("trim_front did not drop exactly one byte")
     }
-    let Some(inner) = quic.payload_trim_range(quic.payload_share(front), 1, 3) else {
+    let Some(inner) = result.unwrap(bound bytes 0 {
+        quic.payload_trim_range(quic.payload_share(front), 1, 3)
+    }) else {
         fail("a nested trim within the slice was refused")
     }
     if slice_text(inner) != b"ylo" {
@@ -854,7 +858,9 @@ fn datagram_bytes_exact_through_commit_abandon_drop_and_retry() -> Result[(), ()
             }
         }
     }
-    let dropped = quic.drop_datagrams(mut client, c, dg_tag(7, 1))
+    let dropped = result.unwrap(bound bytes 0 {
+        quic.drop_datagrams(mut client, c, dg_tag(7, 1))
+    })
     // The same instant: the handshake's round trip is near zero, and a datagram older than
     // one smoothed RTT is dropped as late (QUIC-7).
     settle(mut client, mut server, 2, mut at_server, mut at_client)
