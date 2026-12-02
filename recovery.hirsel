@@ -110,7 +110,8 @@ pub opaque type Recovery {
     refilled: Option[u64],
     collapsed: bool,
     newly_buf: List[Sent],
-    lost_buf: List[Sent]
+    lost_buf: List[Sent],
+    ack_range_checks: u64
 }
 
 fn new_track() -> Track {
@@ -133,7 +134,12 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         epoch: None, cwnd_epoch: 0, w_est: 0, prior: 0), hystart: Hystart(phase: SlowStart,
         window_end: None, last_min: None, current_min: None, samples: 0), ecn: Testing, next_seq: 0,
         tokens: BURST_PACKETS * mss, refilled: None, collapsed: false, newly_buf: list.new(),
-        lost_buf: list.new())
+        lost_buf: list.new(), ack_range_checks: 0)
+}
+
+/// Total ACK-range comparisons performed by `on_ack`.
+pub fn ack_range_checks(r: Recovery) -> u64 {
+    r.ack_range_checks
 }
 
 /// Choose the congestion controller before any packet is in flight.
@@ -326,15 +332,6 @@ pub fn on_sent(mut r: Recovery, now: u64, space: u64, number: u64, size: u64, el
     }
 }
 
-fn covered(ranges: List[codec.AckRange], n: u64) -> bool {
-    for range in ranges {
-        if n >= range.smallest && n <= range.largest {
-            return true
-        }
-    }
-    false
-}
-
 fn forget(mut r: Recovery, space: u64, p: Sent) {
     if p.eliciting {
         r.tracks[space].eliciting -= 1
@@ -357,10 +354,23 @@ pub fn on_ack(mut r: Recovery, mut acked: List[u64], mut lost: List[u64], now: u
     })
     list.clear(mut r.newly_buf)
     let mut write = 0u64
+    let mut r_rem = list.len(ranges)
     let sent_len = list.len(r.tracks[space].sent)
     for i in 0u64 .. sent_len {
         let p = r.tracks[space].sent[i]
-        if covered(ranges, p.number) {
+        while r_rem > 0 && ranges[r_rem - 1].largest < p.number {
+            r.ack_range_checks += 1
+            r_rem -= 1
+        }
+        let mut is_acked = false
+        if r_rem > 0 {
+            r.ack_range_checks += 1
+            let range = ranges[r_rem - 1]
+            if p.number >= range.smallest && p.number <= range.largest {
+                is_acked = true
+            }
+        }
+        if is_acked {
             list.push(mut r.newly_buf, p)
         } else {
             r.tracks[space].sent[write] = p

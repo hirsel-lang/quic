@@ -34,32 +34,58 @@ fn has_work(s: Send) -> bool {
 }
 
 /// Lowest priority tuple first, followed by the earlier turn (QUIC-1).
-fn next_stream(st: Streams, preferred: Option[u64]) -> Option[u64] {
+fn next_stream(mut st: Streams, preferred: Option[u64]) -> Option[u64] {
     let mut best: Option[u64] = None
-    for i in 0u64 .. list.len(st.list) {
+    let mut best_id = 0u64
+    let mut k = 0u64
+    while k < list.len(st.active_send) {
+        st.stream_visits += 1
+        let id = st.active_send[k]
+        let Some(i) = find(st, id) else {
+            let _ = list.swap_remove(mut st.active_send, k)
+            continue
+        }
+        let mut active = false
         if let Some(s) = st.list[i].send {
             if has_work(s) {
+                active = true
                 let mut better = true
                 if let Some(b) = best {
                     if let Some(other) = st.list[b].send {
-                        better = goes_before(s, other, preferred == Some(i), preferred == Some(b))
+                        better = goes_before(s, id, other, best_id, preferred == Some(i),
+                            preferred == Some(b))
                     }
                 }
                 if better {
                     best = Some(i)
+                    best_id = id
                 }
             }
+        }
+        if !active {
+            if let Some(mut s) = st.list[i].send {
+                s.in_active_send = false
+            }
+            let _ = list.swap_remove(mut st.active_send, k)
+        } else {
+            k += 1
         }
     }
     best
 }
 
-fn goes_before(a: Send, b: Send, lead_a: bool, lead_b: bool) -> bool {
+fn goes_before(a: Send, a_id: u64, b: Send, b_id: u64, lead_a: bool, lead_b: bool) -> bool {
     if lead_a != lead_b && a.priority.urgency_and_then_high == b.priority.urgency_and_then_high &&
         a.priority.order == b.priority.order && a.priority.then == b.priority.then {
         return lead_a
     }
-    ranks_before(a.priority, a.turn, b.priority, b.turn)
+    if ranks_before(a.priority, a.turn, b.priority, b.turn) {
+        return true
+    }
+    if ranks_before(b.priority, b.turn, a.priority, a.turn) {
+        return false
+    }
+    a_id < b_id
 }
 
 /// One schedule for streams and datagrams (QUIC-1): lower (urgency, order, then_high, then) first,
@@ -205,6 +231,55 @@ fn control(f: codec.Frame, record: SentFrame, cap: u64, mut payload: Bytes, mut 
     true
 }
 
+fn stream_needs_control(s: Stream) -> bool {
+    if let Some(r) = s.recv {
+        if r.limit_pending {
+            return true
+        }
+        if let Some(_) = r.stop {
+            if r.stop_pending {
+                return true
+            }
+        }
+    }
+    if let Some(tx) = s.send {
+        if let Some(_) = tx.reset {
+            if tx.reset_pending {
+                return true
+            }
+        }
+        if tx.want_writable && tx.written == tx.credit && tx.blocked_at != Some(tx.credit) {
+            return true
+        }
+    }
+    false
+}
+
+fn has_waiting_writer(mut st: Streams) -> bool {
+    let mut k = 0u64
+    while k < list.len(st.waiting_writers) {
+        st.stream_visits += 1
+        let id = st.waiting_writers[k]
+        let Some(i) = find(st, id) else {
+            let _ = list.swap_remove(mut st.waiting_writers, k)
+            continue
+        }
+        let mut waiting = false
+        if let Some(mut s) = st.list[i].send {
+            if s.want_writable {
+                waiting = true
+            } else {
+                s.in_waiting_writers = false
+            }
+        }
+        if waiting {
+            return true
+        }
+        let _ = list.swap_remove(mut st.waiting_writers, k)
+    }
+    false
+}
+
 /// Flow-control, stop, reset and blocked frames, CID frames, then the test seam's raw
 /// frames.
 fn control_frames(mut st: Streams, is_confirmed: bool, cap: u64, mut payload: Bytes,
@@ -225,9 +300,14 @@ fn control_frames(mut st: Streams, is_confirmed: bool, cap: u64, mut payload: By
         mut frames)
     send_stream_limit_notice(mut st.local_uni_notice, false, st.local_uni_limit, cap, mut payload,
         mut frames)
-    let mut conn_blocked = false
-    for i in 0u64 .. list.len(st.list) {
-        let id = st.list[i].id
+    let mut k = 0u64
+    while k < list.len(st.control_pending) {
+        st.stream_visits += 1
+        let id = st.control_pending[k]
+        let Some(i) = find(st, id) else {
+            let _ = list.swap_remove(mut st.control_pending, k)
+            continue
+        }
         if let Some(mut r) = st.list[i].recv {
             if r.limit_pending && control(MaxStreamData(stream: id, limit: r.limit),
                 MaxStreamDataSent(id), cap, mut payload, mut frames) {
@@ -258,12 +338,16 @@ fn control_frames(mut st: Streams, is_confirmed: bool, cap: u64, mut payload: By
                     s.blocked_at = Some(s.credit)
                 }
             }
-            if s.want_writable && st.written_data == st.peer_max_data {
-                conn_blocked = true
-            }
+        }
+        if !stream_needs_control(st.list[i]) {
+            st.list[i].in_control_pending = false
+            let _ = list.swap_remove(mut st.control_pending, k)
+        } else {
+            k += 1
         }
     }
-    if conn_blocked && st.data_blocked_at != Some(st.peer_max_data) {
+    if st.written_data == st.peer_max_data && st.data_blocked_at != Some(st.peer_max_data) &&
+        has_waiting_writer(mut st) {
         if control(DataBlocked(st.peer_max_data), DataBlockedSent, cap, mut payload, mut frames) {
             st.data_blocked_at = Some(st.peer_max_data)
         }
@@ -296,7 +380,7 @@ fn fill_streams(mut st: Streams, is_confirmed: bool, data: bool, cap: u64, mut p
     let mut preferred: Option[u64] = None
     while cap - list.len(payload) > 4 {
         let stream = if data {
-            next_stream(st, preferred)
+            next_stream(mut st, preferred)
         } else {
             None
         }
@@ -464,6 +548,9 @@ fn ack_frame(mut st: Streams, handle: ConnectionHandle, f: SentFrame, mut events
     if done {
         list.push(mut events, Acked(handle, StreamId(id)))
     }
+    if send_done(st.list[i].send) {
+        list.push(mut st.retire_candidates, id)
+    }
     freed
 }
 
@@ -552,24 +639,32 @@ fn has_pending_streams(st: Streams) -> bool {
             return true
         }
     }
-    for s in st.list {
-        if let Some(r) = s.recv {
-            if r.limit_pending {
-                return true
-            }
-            if let Some(_) = r.stop {
-                if r.stop_pending {
+    for id in st.active_send {
+        if let Some(i) = find(st, id) {
+            if let Some(tx) = st.list[i].send {
+                if has_work(tx) {
                     return true
                 }
             }
         }
-        if let Some(tx) = s.send {
-            if has_work(tx) {
-                return true
-            }
-            if let Some(_) = tx.reset {
-                if tx.reset_pending {
+    }
+    for id in st.control_pending {
+        if let Some(i) = find(st, id) {
+            if let Some(r) = st.list[i].recv {
+                if r.limit_pending {
                     return true
+                }
+                if let Some(_) = r.stop {
+                    if r.stop_pending {
+                        return true
+                    }
+                }
+            }
+            if let Some(tx) = st.list[i].send {
+                if let Some(_) = tx.reset {
+                    if tx.reset_pending {
+                        return true
+                    }
                 }
             }
         }
@@ -697,6 +792,7 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
         Raw => (),
         Data(stream: id, offset: offset, len: len, fin: fin) => {
             if let Some(i) = find(st, id) {
+                let mut active = false
                 if let Some(mut s) = st.list[i].send {
                     let mut end = order.min(offset + len, s.written)
                     if let Some(x) = s.reset {
@@ -709,36 +805,60 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
                     if fin && s.fin && !s.fin_acked {
                         s.fin_pending = true
                     }
+                    active = has_work(s)
+                }
+                if active {
+                    mark_active_send(mut st, i)
                 }
             }
         },
         ResetSent(id) => {
             if let Some(i) = find(st, id) {
+                let mut pending = false
                 if let Some(mut s) = st.list[i].send {
                     if !s.reset_acked {
                         s.reset_pending = true
+                        pending = true
                     }
+                }
+                if pending {
+                    mark_control_pending(mut st, i)
                 }
             }
         },
         StopSent(id) => {
             if let Some(i) = find(st, id) {
+                let mut pending = false
                 if let Some(mut r) = st.list[i].recv {
                     r.stop_pending = true
+                    pending = true
+                }
+                if pending {
+                    mark_control_pending(mut st, i)
                 }
             }
         },
         MaxStreamDataSent(id) => {
             if let Some(i) = find(st, id) {
+                let mut pending = false
                 if let Some(mut r) = st.list[i].recv {
                     r.limit_pending = true
+                    pending = true
+                }
+                if pending {
+                    mark_control_pending(mut st, i)
                 }
             }
         },
         StreamBlockedSent(id) => {
             if let Some(i) = find(st, id) {
+                let mut pending = false
                 if let Some(mut s) = st.list[i].send {
                     s.blocked_at = None
+                    pending = s.want_writable && s.written == s.credit
+                }
+                if pending {
+                    mark_control_pending(mut st, i)
                 }
             }
         },
@@ -768,34 +888,44 @@ fn send_done(send: Option[Send]) -> bool {
     true
 }
 
-/// Forget streams both of whose sides are finished, returning their pages and raising
+/// Forget a stream if both of its sides are finished, returning its pages and raising
 /// the peer's MAX_STREAMS for each peer-opened one (RFC 9000 §4.6).
-fn retire(mut st: Streams) {
-    let mut i = 0u64
-    while i < list.len(st.list) {
-        if recv_done(st.list[i].recv) && send_done(st.list[i].send) {
-            let id = st.list[i].id
-            if let Some(mut r) = st.list[i].recv {
-                release_all(mut st.pool, mut r)
-            }
-            if let Some(s) = st.list[i].send {
-                st.held -= pieces_charge(s)
-            }
-            if !local_stream(st, id) {
-                if uni(id) {
-                    st.uni_limit += 1
-                    st.uni_limit_pending = true
-                } else {
-                    st.bidi_limit += 1
-                    st.bidi_limit_pending = true
-                }
-            }
-            let last = list.len(st.list) - 1
-            list.swap(mut st.list, i, last)
-            let _ = list.pop(mut st.list)
+fn retire_stream(mut st: Streams, id: u64) {
+    let Some(i) = find(st, id) else {
+        return
+    }
+    st.stream_visits += 1
+    if !recv_done(st.list[i].recv) || !send_done(st.list[i].send) {
+        return
+    }
+    if let Some(mut r) = st.list[i].recv {
+        release_all(mut st.pool, mut r)
+    }
+    if let Some(s) = st.list[i].send {
+        st.held -= pieces_charge(s)
+    }
+    if !local_stream(st, id) {
+        if uni(id) {
+            st.uni_limit += 1
+            st.uni_limit_pending = true
         } else {
-            i += 1
+            st.bidi_limit += 1
+            st.bidi_limit_pending = true
         }
+    }
+    let last = list.len(st.list) - 1
+    let _ = map.remove(mut st.stream_index, id)
+    if i != last {
+        list.swap(mut st.list, i, last)
+        let moved_id = st.list[i].id
+        map.insert(mut st.stream_index, moved_id, i)
+    }
+    let _ = list.pop(mut st.list)
+}
+
+fn retire(mut st: Streams) {
+    while let Some(id) = list.pop(mut st.retire_candidates) {
+        retire_stream(mut st, id)
     }
 }
 
@@ -850,10 +980,12 @@ fn gate_wake(st: Streams, now: u64) -> Option[u64] {
     if now >= g.at || !st.ready {
         return None
     }
-    for s in st.list {
-        if let Some(tx) = s.send {
-            if has_work(tx) {
-                return Some(g.at)
+    for id in st.active_send {
+        if let Some(i) = find(st, id) {
+            if let Some(tx) = st.list[i].send {
+                if has_work(tx) {
+                    return Some(g.at)
+                }
             }
         }
     }

@@ -100,6 +100,9 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
     let connection = headroom(st.peer_max_data, st.written_data)
     let mut n = 0u64
     let mut charge = 0u64
+    let mut active = false
+    let mut waiting = false
+    let mut stream_blocked = false
     if let Some(mut s) = st.list[i].send {
         n = order.min(order.min(list.len(data), memory), order.min(headroom(s.credit, s.written),
             connection))
@@ -113,16 +116,29 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
             list.push(mut s.pieces, Piece(offset: s.written, len: n, data: Owned(take owned),
                 charge: charge))
             s.written += n
+            active = true
         }
         if n < list.len(data) {
             s.want_writable = true
+            waiting = true
+            stream_blocked = s.written == s.credit && s.blocked_at != Some(s.credit)
         } else if fin {
             s.fin = true
             s.fin_pending = true
+            active = true
         }
     }
     st.held += charge
     st.written_data += n
+    if active {
+        mark_active_send(mut st, i)
+    }
+    if waiting {
+        mark_waiting_writer(mut st, i)
+    }
+    if stream_blocked {
+        mark_control_pending(mut st, i)
+    }
     Ok(n)
 }
 
@@ -153,6 +169,9 @@ fn write_shared_in(mut st: Streams, id: u64, take data: PayloadSlice, fin: bool,
     let connection = headroom(st.peer_max_data, st.written_data)
     let fits = charge <= headroom(st.send_bytes, st.held)
     let mut n = 0u64
+    let mut active = false
+    let mut waiting = false
+    let mut stream_blocked = false
     if let Some(mut s) = st.list[i].send {
         let room = order.min(connection, headroom(s.credit, s.written))
         if fits && (!whole || len <= room) {
@@ -166,17 +185,30 @@ fn write_shared_in(mut st: Streams, id: u64, take data: PayloadSlice, fin: bool,
             list.push(mut s.pieces, Piece(offset: s.written, len: n, data: Held(take slice),
                 charge: charge))
             s.written += n
+            active = true
         }
         if n < len {
             s.want_writable = true
+            waiting = true
+            stream_blocked = s.written == s.credit && s.blocked_at != Some(s.credit)
         } else if fin {
             s.fin = true
             s.fin_pending = true
+            active = true
         }
     }
     if n > 0 {
         st.held += charge
         st.written_data += n
+    }
+    if active {
+        mark_active_send(mut st, i)
+    }
+    if waiting {
+        mark_waiting_writer(mut st, i)
+    }
+    if stream_blocked {
+        mark_control_pending(mut st, i)
     }
     Ok(n)
 }
@@ -224,6 +256,7 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
     let window = st.stream_window
     let mut n = 0u64
     let mut fin = false
+    let mut limit_pending = false
     let mut reset_code: Option[u64] = None
     if let Some(mut r) = st.list[i].recv {
         let mut end = contiguous(r)
@@ -253,15 +286,19 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
             None => {
                 fin = r.final_size == Some(r.read)
                 raise_stream_credit(window, mut r)
+                limit_pending = r.limit_pending
             },
         }
     } else {
         return Error(StreamState)
     }
+    if limit_pending {
+        mark_control_pending(mut st, i)
+    }
     if n > 0 {
         release_data(mut st, n)
     }
-    retire(mut st)
+    retire_stream(mut st, id)
     if let Some(code) = reset_code {
         return Error(StreamReset(code))
     }
@@ -342,6 +379,9 @@ fn reset_in(mut st: Streams, id: u64, code: u64, reliable: u64) -> Result[(), Qu
     if reliable > 0 && !st.reset_stream_at {
         return Error(Unsupported)
     }
+    let mut freed = 0u64
+    let mut refunded = 0u64
+    let mut done = false
     if let Some(mut s) = st.list[i].send {
         if s.acked_reported || reliable > s.written {
             return Error(StreamState)
@@ -349,10 +389,16 @@ fn reset_in(mut st: Streams, id: u64, code: u64, reliable: u64) -> Result[(), Qu
         if let Some(_) = s.reset {
             return Error(StreamState)
         }
-        let (freed, refunded) = reset_send(mut s, code, reliable)
+        let (f, r) = reset_send(mut s, code, reliable)
+        freed = f
+        refunded = r
+        done = true
+    }
+    if done {
         st.held -= freed
         st.written_data -= refunded
         st.writers_due = st.writers_due || freed > 0 || refunded > 0
+        mark_control_pending(mut st, i)
         return Ok(())
     }
     Error(StreamState)
@@ -382,11 +428,20 @@ fn stop_in(mut st: Streams, id: u64, code: u64) -> Result[(), QuicError] {
     if code > MAX_NUMBER {
         return Error(Config)
     }
+    let mut pending = false
+    let mut found = false
     if let Some(mut r) = st.list[i].recv {
+        found = true
         if let None = r.stop {
             r.stop = Some(code)
             r.stop_pending = true
+            pending = true
         }
+    }
+    if pending {
+        mark_control_pending(mut st, i)
+    }
+    if found {
         return Ok(())
     }
     Error(StreamState)

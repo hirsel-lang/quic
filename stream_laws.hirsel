@@ -1128,3 +1128,40 @@ fn release_gate_holds_stream_packets() -> Result[(), ()] {
     release_gate_holds_retransmission()
     Ok(())
 }
+
+/// bug: fill_streams, control_frames, next_stream, wake_writers and retire linearly scan all open
+/// streams on every packet and ACK, scaling O(F * S) when idle streams are open (S19-F3).
+/// oracle: 1,024 open idle streams plus 1 active stream carrying 4,000 bytes + FIN must deliver
+/// exact bytes and touch only O(active) streams per poll/ACK (<= 128 stream visits, not > 10,000).
+@test
+fn active_stream_ignores_idle_streams() -> Result[(), ()] {
+    let mut t_srv = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
+    t_srv.max_streams_bidi = 1100
+    let mut t_cli = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
+    t_cli.max_streams_bidi = 1100
+    let mut server = stream_server(take t_srv)
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, take t_cli)
+    for _ in 0u64 .. 1024u64 {
+        let _ = result.unwrap(quic.open(mut client, c, true))
+    }
+    let active = result.unwrap(quic.open(mut client, c, true))
+    let payload = pattern(4000, 9)
+    let v0 = quic.stream_visits(client, c)
+    if result.unwrap(quic.write(mut client, c, active, payload, true)) != 4000 {
+        fail("active stream write came back short")
+    }
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    settle(mut client, mut server, 2, mut at_server, mut at_client)
+    let v1 = quic.stream_visits(client, c)
+    let mut got: Bytes = list.with_capacity(8 * KIB)
+    let fin = result.unwrap(quic.read(mut server, s, active, mut got))
+    if !fin || got != payload {
+        fail("active stream payload did not arrive intact")
+    }
+    if v1 - v0 > 128 {
+        fail("active stream send/ACK scanned idle streams")
+    }
+    Ok(())
+}

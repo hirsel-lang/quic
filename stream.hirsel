@@ -92,6 +92,8 @@ type Send {
     reset_pending: bool,
     reset_acked: bool,
     want_writable: bool,
+    in_active_send: bool,
+    in_waiting_writers: bool,
     acked_reported: bool,
     blocked_at: Option[u64],
     priority: PriorityKey,
@@ -100,6 +102,7 @@ type Send {
 
 type Stream {
     id: u64,
+    in_control_pending: bool,
     recv: Option[Recv],
     send: Option[Send]
 }
@@ -158,6 +161,11 @@ type Streams {
     ready: bool,
     side_server: bool,
     list: List[Stream],
+    stream_index: Map[u64, u64],
+    active_send: List[u64],
+    control_pending: List[u64],
+    waiting_writers: List[u64],
+    retire_candidates: List[u64],
     pool: Pool,
     max_gaps: u64,
     window: u64,
@@ -208,7 +216,8 @@ type Streams {
     datagrams_refused: u64,
     payload_copied: u64,
     cids: Cids,
-    gate: Option[Gate]
+    gate: Option[Gate],
+    stream_visits: u64
 }
 
 /// The QUIC-10 release gate: packets with STREAM frames wait until `at`, then spend
@@ -220,18 +229,20 @@ type Gate {
 }
 
 fn no_streams(tie_order: StreamTieOrder) -> Streams {
-    Streams(ready: false, side_server: false, list: list.new(), pool: Pool(data: b"",
-        free: list.new()), max_gaps: 0, window: 0, stream_window: 0, max_data: 0, consumed: 0,
-        released: 0, max_data_pending: false, bidi_limit: 0, uni_limit: 0, bidi_opened: 0,
-        uni_opened: 0, bidi_closed: 0, uni_closed: 0, bidi_limit_pending: false,
-        uni_limit_pending: false, peer_max_data: 0, written_data: 0, writers_due: false,
-        data_blocked_at: None, held: 0, send_bytes: 0, reset_stream_at: false, local_bidi_limit: 0,
-        local_uni_limit: 0, local_bidi_opened: 0, local_uni_opened: 0, local_bidi_notice: NoNotice,
-        local_uni_notice: NoNotice, credit_bidi_local: 0, credit_bidi_remote: 0, credit_uni: 0,
-        turn: 0, tie_order: tie_order, inflight: list.new(), inflight_frames: list.new(), seam: b"",
-        datagrams: list.new(), staged_datagrams: list.new(), datagram_seq: 0, peer_datagram: 0,
-        datagrams_sent: 0, datagrams_late: 0, datagrams_late_total: 0, datagram_room: 0,
-        datagrams_refused: 0, payload_copied: 0, cids: no_cids(), gate: None)
+    Streams(ready: false, side_server: false, list: list.new(), stream_index: map.new(),
+        active_send: list.new(), control_pending: list.new(), waiting_writers: list.new(),
+        retire_candidates: list.new(), pool: Pool(data: b"", free: list.new()), max_gaps: 0,
+        window: 0, stream_window: 0, max_data: 0, consumed: 0, released: 0, max_data_pending: false,
+        bidi_limit: 0, uni_limit: 0, bidi_opened: 0, uni_opened: 0, bidi_closed: 0, uni_closed: 0,
+        bidi_limit_pending: false, uni_limit_pending: false, peer_max_data: 0, written_data: 0,
+        writers_due: false, data_blocked_at: None, held: 0, send_bytes: 0, reset_stream_at: false,
+        local_bidi_limit: 0, local_uni_limit: 0, local_bidi_opened: 0, local_uni_opened: 0,
+        local_bidi_notice: NoNotice, local_uni_notice: NoNotice, credit_bidi_local: 0,
+        credit_bidi_remote: 0, credit_uni: 0, turn: 0, tie_order: tie_order, inflight: list.new(),
+        inflight_frames: list.new(), seam: b"", datagrams: list.new(), staged_datagrams: list.new(),
+        datagram_seq: 0, peer_datagram: 0, datagrams_sent: 0, datagrams_late: 0,
+        datagrams_late_total: 0, datagram_room: 0, datagrams_refused: 0, payload_copied: 0,
+        cids: no_cids(), gate: None, stream_visits: 0)
 }
 
 fn page_count(window: u64) -> u64 {
@@ -276,12 +287,42 @@ fn local_stream(st: Streams, id: u64) -> bool {
 }
 
 fn find(st: Streams, id: u64) -> Option[u64] {
-    for i in 0u64 .. list.len(st.list) {
-        if st.list[i].id == id {
-            return Some(i)
+    option.copied(map.get(st.stream_index, id))
+}
+
+fn mark_active_send(mut st: Streams, i: u64) {
+    let id = st.list[i].id
+    let mut push = false
+    if let Some(mut s) = st.list[i].send {
+        if !s.in_active_send {
+            s.in_active_send = true
+            push = true
         }
     }
-    None
+    if push {
+        list.push(mut st.active_send, id)
+    }
+}
+
+fn mark_control_pending(mut st: Streams, i: u64) {
+    if !st.list[i].in_control_pending {
+        st.list[i].in_control_pending = true
+        list.push(mut st.control_pending, st.list[i].id)
+    }
+}
+
+fn mark_waiting_writer(mut st: Streams, i: u64) {
+    let id = st.list[i].id
+    let mut push = false
+    if let Some(mut s) = st.list[i].send {
+        if !s.in_waiting_writers {
+            s.in_waiting_writers = true
+            push = true
+        }
+    }
+    if push {
+        list.push(mut st.waiting_writers, id)
+    }
 }
 
 fn new_recv(st: Streams) -> Recv {
@@ -297,8 +338,9 @@ fn new_send(credit: u64, send_bytes: u64) -> Send {
     Send(pieces: list.with_capacity(piece_cap), head: 0, written: 0, next: 0, sent: 0,
         staged_end: 0, resend: list.with_capacity(16), acked: list.with_capacity(16), floor: 0,
         credit: credit, fin: false, fin_pending: false, fin_acked: false, reset: None,
-        reset_pending: false, reset_acked: false, want_writable: false, acked_reported: false,
-        blocked_at: None, priority: initial_priority, turn: 0)
+        reset_pending: false, reset_acked: false, want_writable: false, in_active_send: false,
+        in_waiting_writers: false, acked_reported: false, blocked_at: None,
+        priority: initial_priority, turn: 0)
 }
 
 /// Create a stream record. Locally opened bidi streams take the peer's bidi_remote credit,
@@ -319,7 +361,10 @@ fn add_stream(mut st: Streams, id: u64) {
     } else {
         Some(new_send(st.credit_bidi_local, st.send_bytes))
     }
-    list.push(mut st.list, Stream(id: id, recv: take recv, send: take send))
+    let idx = list.len(st.list)
+    list.push(mut st.list, Stream(id: id, in_control_pending: false, recv: take recv,
+        send: take send))
+    map.insert(mut st.stream_index, id, idx)
 }
 
 /// Insert [start, end) into ascending disjoint runs, merging touching ones, in place.

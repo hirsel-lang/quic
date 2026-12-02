@@ -863,3 +863,43 @@ fn q9_end_to_end(tasks: Tasks) waits {
     q9_case("persistent congestion: sends from T, or cwnd 2400 at T + 710", traces[0], persistent,
         710, 2400)
 }
+
+/// bug: recovery.on_ack linearly scans every ACK range for every in-flight packet
+/// (O(|sent| * |ranges|)), scaling quadratically on selective ACKs (S19-F3).
+/// oracle: RFC 9002 Appendix A.7 and RFC 9000 §19.3: 2,048 in-flight packets with 64 disjoint
+/// descending ACK ranges (odd 16-packet blocks acked, even 16-packet blocks lost via packet
+/// threshold) yield 1,024 acked, 1,024 lost, 0 bytes in flight, in O(|sent| + |ranges|) checks.
+@test
+fn ack_multi_range_scales_linearly() -> Result[(), ()] {
+    let mut r = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r, 0)
+    for n in 0u64 .. 2048u64 {
+        send(mut r, 0, n, 1200)
+    }
+    // 64 disjoint descending ACK ranges: block g acks [g * 32 + 16, g * 32 + 31].
+    let mut ranges: List[codec.AckRange] = list.with_capacity(64)
+    for step in 0u64 .. 64u64 {
+        let g = 63 - step
+        list.push(mut ranges, codec.AckRange(smallest: g * 32 + 16, largest: g * 32 + 31))
+    }
+    let mut acked: List[u64] = list.with_capacity(1024)
+    let mut lost: List[u64] = list.with_capacity(1024)
+    recovery.on_ack(mut r, mut acked, mut lost, 20 * MS, recovery.APPLICATION, ranges, 0, None)
+    eq("multi-range acked count", list.len(acked), 1024)
+    eq("multi-range lost count", list.len(lost), 1024)
+    eq("multi-range bytes in flight", recovery.bytes_in_flight(r), 0)
+    for idx in 0u64 .. 1024u64 {
+        let g = idx / 16
+        let off = idx % 16
+        if acked[idx] != g * 32 + 16 + off {
+            fail("multi-range acked packet mismatch")
+        }
+        if lost[idx] != g * 32 + off {
+            fail("multi-range lost packet mismatch")
+        }
+    }
+    if recovery.ack_range_checks(r) > 2048 + 64 {
+        fail("on_ack exceeded O(|sent| + |ranges|) range comparisons")
+    }
+    Ok(())
+}

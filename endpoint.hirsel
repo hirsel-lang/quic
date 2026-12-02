@@ -277,6 +277,17 @@ pub fn slot_visits(e: Endpoint) -> u64 {
     e.slot_visits
 }
 
+/// Total per-stream visits performed by stream scheduling, control, wake and retire loops.
+pub fn stream_visits(e: Endpoint, c: ConnectionHandle) -> u64 {
+    let Some(i) = slot_at(e, c) else {
+        return 0
+    }
+    if let Some(conn) = e.connections[i] {
+        return conn.streams.stream_visits
+    }
+    0
+}
+
 fn enqueue_ready(mut e: Endpoint, slot: u64) {
     if slot >= list.len(e.connections) || e.in_ready[slot] {
         return

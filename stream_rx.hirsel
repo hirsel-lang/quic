@@ -122,6 +122,9 @@ fn receive_stream(mut st: Streams, handle: ConnectionHandle, id: u64, offset: u6
         return Error(Wire(0x05, frame))
     }
     st.consumed += grow
+    if fin {
+        list.push(mut st.retire_candidates, id)
+    }
     if readable {
         list.push(mut events, Readable(handle, StreamId(id)))
     }
@@ -184,6 +187,7 @@ fn receive_reset(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, 
         return Error(Wire(0x05, frame))
     }
     st.consumed += grow
+    list.push(mut st.retire_candidates, id)
     if release > 0 {
         release_data(mut st, release)
     }
@@ -217,6 +221,7 @@ fn receive_stop(mut st: Streams, handle: ConnectionHandle, id: u64, code: u64, m
     st.held -= freed
     st.written_data -= refunded
     if fresh {
+        mark_control_pending(mut st, i)
         list.push(mut events, Stopped(handle, StreamId(id), code))
         if freed > 0 || refunded > 0 {
             wake_writers(mut st, handle, mut events)
@@ -276,13 +281,36 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
     if st.held >= st.send_bytes || st.written_data >= st.peer_max_data {
         return
     }
-    for i in 0u64 .. list.len(st.list) {
-        let id = st.list[i].id
+    let mut k = 0u64
+    while k < list.len(st.waiting_writers) {
+        st.stream_visits += 1
+        let id = st.waiting_writers[k]
+        let Some(i) = find(st, id) else {
+            let _ = list.swap_remove(mut st.waiting_writers, k)
+            continue
+        }
+        let mut keep = false
+        let mut woke = false
         if let Some(mut s) = st.list[i].send {
-            if s.want_writable && s.written < s.credit {
-                s.want_writable = false
-                list.push(mut events, Writable(handle, StreamId(id)))
+            if s.want_writable {
+                if s.written < s.credit {
+                    s.want_writable = false
+                    s.in_waiting_writers = false
+                    woke = true
+                } else {
+                    keep = true
+                }
+            } else {
+                s.in_waiting_writers = false
             }
+        }
+        if woke {
+            list.push(mut events, Writable(handle, StreamId(id)))
+        }
+        if keep {
+            k += 1
+        } else {
+            let _ = list.swap_remove(mut st.waiting_writers, k)
         }
     }
 }
