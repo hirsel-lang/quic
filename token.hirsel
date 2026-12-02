@@ -1,6 +1,8 @@
 /// QUIC-4 Retry tokens carry their type octet first.
 const TOKEN_RETRY: u8 = 0x01
 
+const TOKEN_ADDRESS: u8 = 0x03
+
 const DEFAULT_RETRY_LIFE: u64 = 10000000000
 
 pub fn retry_defaults(policy: RetryPolicy) -> Retry {
@@ -45,43 +47,51 @@ fn check_retry(retry: Retry, unvalidated: u32) -> Result[(), RetryError] {
 const TOKEN_MAX: u64 = 61
 
 /// What a client's Initial token says about its address.
-type TokenVerdict = NoToken | Retried(Bytes) | Invalid
+type TokenVerdict = NoToken | Retried(Bytes) | AddressValidated | Invalid
 
-/// The address a Retry token binds: the IP and port.
-fn put_address(a: Addr, mut out: Bytes) {
-    match std.net.v4_bits(a.ip) {
+/// An address-validation token received over an authenticated connection.
+/// Pass it back only when reconnecting to the same server.
+pub opaque type AddressToken {
+    peer: Addr,
+    name: String,
+    wire: Bytes
+}
+
+fn put_ip(ip: Ip, mut out: Bytes) {
+    match std.net.v4_bits(ip) {
         Some(x) => {
             list.push(mut out, 4u8)
             list.put_word_be(mut out, x)
         },
         None => {
-            let (hi, lo) = option.unwrap(std.net.v6_bits(a.ip))
+            let (hi, lo) = option.unwrap(std.net.v6_bits(ip))
             list.push(mut out, 6u8)
             list.put_word_be(mut out, hi)
             list.put_word_be(mut out, lo)
         },
     }
-    list.put_word_be(mut out, a.port)
 }
 
-/// The AAD: type ‖ salt ‖ address ‖ the Retry's SCID. The address and SCID are recomputed
-/// from the datagram that brings the token back, so a token replayed from another address,
-/// or with another DCID, fails to open.
-fn token_aad(salt: Bytes, from: Addr, scid: Bytes) -> Bytes {
+/// A Retry binds the IP, port, and Retry SCID. NEW_TOKEN binds only the IP
+/// so a client can use a different local port on reconnect (RFC 9000 §8.1.3).
+fn token_aad(kind: u8, salt: Bytes, from: Addr, scid: Bytes) -> Bytes {
     let mut aad: Bytes = list.with_capacity(1 + 16 + 19 + list.len(scid))
-    list.push(mut aad, TOKEN_RETRY)
+    list.push(mut aad, kind)
     list.append(mut aad, salt)
-    put_address(from, mut aad)
-    list.append(mut aad, scid)
+    put_ip(from.ip, mut aad)
+    if kind == TOKEN_RETRY {
+        list.put_word_be(mut aad, from.port)
+        list.append(mut aad, scid)
+    }
     take aad
 }
 
-/// HKDF-SHA256(token_key, salt, "hirsel quic token" ‖ type) as a ChaCha20-Poly1305 key:
-/// each key seals one token, so the zero nonce is never reused.
-fn token_key(key: Secret, salt: Bytes) -> Option[Secret] {
+/// The type separates the per-token keys. Each random salt derives a fresh
+/// ChaCha20-Poly1305 key that seals one token with a zero nonce.
+fn token_key(key: Secret, kind: u8, salt: Bytes) -> Option[Secret] {
     let mut info: Bytes = list.with_capacity(18)
     list.append(mut info, b"hirsel quic token")
-    list.push(mut info, TOKEN_RETRY)
+    list.push(mut info, kind)
     match secret.derive_hkdf_sha256(key, salt, info, 32, "aead(chacha20-poly1305)") {
         Ok(take k) => Some(take k),
         Error(_) => None,
@@ -90,10 +100,10 @@ fn token_key(key: Secret, salt: Bytes) -> Option[Secret] {
 
 const ZERO_NONCE: FrozenBytes = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 
-/// Seal a Retry token for `from`. The plaintext is the original DCID and the issue time.
-fn seal_retry(r: Random, key: Secret, from: Addr, scid: Bytes, odcid: Bytes, now: u64) -> Bytes {
+fn seal_token(r: Random, key: Secret, kind: u8, from: Addr, scid: Bytes, odcid: Bytes, now: u64) ->
+    Bytes {
     let salt = random_id(r, 16)
-    let Some(k) = token_key(key, salt) else {
+    let Some(k) = token_key(key, kind, salt) else {
         return b""
     }
     let mut plain: Bytes = list.with_capacity(list.len(odcid) + 8)
@@ -101,37 +111,33 @@ fn seal_retry(r: Random, key: Secret, from: Addr, scid: Bytes, odcid: Bytes, now
     list.put_word_be(mut plain, now)
     let mut sealed: Bytes = list.with_capacity(list.len(plain) + 16)
     let Ok(_) = secret.aead_seal(k, ChaCha20Poly1305, Public(clone(bytebuf.as_bytes(ZERO_NONCE))),
-        token_aad(salt, from, scid), plain, mut sealed) else {
+        token_aad(kind, salt, from, scid), plain, mut sealed) else {
         return b""
     }
     let mut out: Bytes = list.with_capacity(17 + list.len(sealed))
-    list.push(mut out, TOKEN_RETRY)
+    list.push(mut out, kind)
     list.append(mut out, salt)
     list.append(mut out, sealed)
     take out
 }
 
-/// The original DCID, when `token` is a Retry token for `from` and `scid` that has not
-/// outlived QUIC-4's Retry lifetime.
-fn open_retry(key: Secret, token: Bytes, from: Addr, scid: Bytes, now: u64, life_ns: u64) -> Option[
+fn open_token(key: Secret, token: Bytes, from: Addr, scid: Bytes, now: u64, life_ns: u64) -> Option[
     Bytes] {
     let n = list.len(token)
-    if n < 17 + 8 + 16 || n > TOKEN_MAX || token[0] != TOKEN_RETRY {
+    if n < 17 + 8 + 16 || n > TOKEN_MAX {
         return None
     }
-    let salt: Bytes = clone(list.slice(token, 1, 17))
-    let Some(k) = token_key(key, salt) else {
+    let kind = token[0]
+    let salt = list.slice(token, 1, 17)
+    let Some(k) = token_key(key, kind, salt) else {
         return None
     }
     let mut plain: Bytes = list.with_capacity(n)
     let Ok(_) = secret.aead_open(k, ChaCha20Poly1305, Public(clone(bytebuf.as_bytes(ZERO_NONCE))),
-        token_aad(salt, from, scid), list.slice(token, 17, n), mut plain) else {
+        token_aad(kind, salt, from, scid), list.slice(token, 17, n), mut plain) else {
         return None
     }
     let p = list.len(plain)
-    if p < 8 {
-        return None
-    }
     let issued: u64 = list.word_be(plain, p - 8)
     if now < issued || now - issued > life_ns {
         return None
@@ -139,16 +145,28 @@ fn open_retry(key: Secret, token: Bytes, from: Addr, scid: Bytes, now: u64, life
     Some(clone(list.slice(plain, 0, p - 8)))
 }
 
-/// QUIC-4: a Retry token's failure is INVALID_TOKEN (RFC 9000 §8.1.2). Any other type
-/// octet is not ours: no token.
+/// An invalid NEW_TOKEN is ignored and receives ordinary address validation.
+/// An invalid Retry token instead gets INVALID_TOKEN (RFC 9000 §8.1.2).
 fn check_token(e: Endpoint, now: u64, from: Addr, token: Bytes, dcid: Bytes) -> TokenVerdict {
-    if list.len(token) == 0 || token[0] != TOKEN_RETRY {
+    if list.len(token) == 0 {
         return NoToken
     }
-    match open_retry(e.config.token_key, token, from, dcid, now, e.config.retry.life_ns) {
-        Some(take odcid) if list.len(odcid) >= 8 && list.len(odcid) <= 20 => Retried(take odcid),
-        _ => Invalid,
+    if token[0] == TOKEN_RETRY {
+        return match open_token(e.config.token_key, token, from, dcid, now,
+            e.config.retry.life_ns) {
+            Some(take odcid) if list.len(odcid) >= 8 && list.len(odcid) <= 20 => Retried(
+                take odcid),
+            _ => Invalid,
+        }
     }
+    if token[0] == TOKEN_ADDRESS && list.len(token) == 41 {
+        if let Some(life) = e.address_token_life {
+            if let Some(_) = open_token(e.config.token_key, token, from, b"", now, life) {
+                return AddressValidated
+            }
+        }
+    }
+    NoToken
 }
 
 fn retry_due(e: Endpoint) -> bool {
@@ -192,7 +210,7 @@ fn send_retry(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byte
     }
     let odcid = span(wire, h.destination)
     let scid = next_local_id(e.issuer, e.config.member)
-    let token = seal_retry(e.random, e.config.token_key, from, scid, odcid, now)
+    let token = seal_token(e.random, e.config.token_key, TOKEN_RETRY, from, scid, odcid, now)
     let Some(key) = retry_key() else {
         return
     }

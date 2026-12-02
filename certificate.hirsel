@@ -35,8 +35,71 @@ fn check_pins(certificate: Bytes, pins: List[Pin]) -> Result[Pin, Error] {
     Error(PinMismatch)
 }
 
-fn authenticate_leaf(leaf: Option[Bytes], pins: List[Pin], of: schedule.Side) -> Result[(
-    std.x509_key.PublicKey, Pin), Error] {
+type VerifyKey = Elliptic(std.x509_key.PublicKey) | Rsae(Bytes, Bytes) | Unset
+
+// X.690 §8.1.3 and §10.1: DER lengths are definite and minimally encoded.
+fn der_field(data: Bytes, mut r: Reader, tag: u8) -> Result[Reader, Error] noalloc {
+    if read_uint(data, mut r, 1)? != int.widen(tag) {
+        return Error(BadCertificate)
+    }
+    let first = read_uint(data, mut r, 1)?
+    if first < 128 {
+        return read_range(mut r, first)
+    }
+    let width = first - 128
+    if width == 0 || width > 8 || width > remaining(r) || data[r.at] == 0 {
+        return Error(BadCertificate)
+    }
+    let len = read_uint(data, mut r, width)?
+    if len < 128 {
+        return Error(BadCertificate)
+    }
+    read_range(mut r, len)
+}
+
+fn rsa_integer(data: Bytes, r: Reader) -> Result[Bytes, Error] {
+    if remaining(r) == 0 || data[r.at] >= 128 {
+        return Error(BadCertificate)
+    }
+    let mut positive = r
+    if data[r.at] == 0 {
+        if remaining(r) == 1 || data[r.at + 1] < 128 {
+            return Error(BadCertificate)
+        }
+        positive.at += 1
+    }
+    Ok(bytes_at(data, positive))
+}
+
+// RFC 3279 §2.3.1 requires rsaEncryption with NULL parameters. A key whose
+// SPKI uses id-RSASSA-PSS cannot verify the rsa_pss_rsae_sha256 scheme.
+fn rsae_key(certificate: Bytes) -> Result[VerifyKey, Error] {
+    let Some(range) = std.x509_key.spki_range(certificate) else {
+        return Error(BadCertificate)
+    }
+    let mut outer = Reader(at: range.start, end: range.end)
+    let mut spki = der_field(certificate, mut outer, 0x30)?
+    exact(outer)?
+    let alg = der_field(certificate, mut spki, 0x30)?
+    if list.slice(certificate, alg.at, alg.end) !=
+        b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00" {
+        return Error(BadCertificate)
+    }
+    let mut bits = der_field(certificate, mut spki, 0x03)?
+    exact(spki)?
+    if read_uint(certificate, mut bits, 1)? != 0 {
+        return Error(BadCertificate)
+    }
+    let mut key = der_field(certificate, mut bits, 0x30)?
+    exact(bits)?
+    let modulus = der_field(certificate, mut key, 0x02)?
+    let exponent = der_field(certificate, mut key, 0x02)?
+    exact(key)?
+    Ok(Rsae(rsa_integer(certificate, modulus)?, rsa_integer(certificate, exponent)?))
+}
+
+fn authenticate_leaf(leaf: Option[Bytes], pins: List[Pin], of: schedule.Side) -> Result[(VerifyKey,
+    Pin), Error] {
     let certificate = match leaf {
         Some(der) => der,
         None => {
@@ -47,11 +110,12 @@ fn authenticate_leaf(leaf: Option[Bytes], pins: List[Pin], of: schedule.Side) ->
         },
     }
     let pin = check_pins(certificate, pins)?
-    match std.x509_key.read(certificate) {
-        P256(take point) => Ok((P256(take point), take pin)),
-        Ed25519(take key) => Ok((Ed25519(take key), take pin)),
-        _ => Error(BadCertificate),
+    let key = match std.x509_key.read(certificate) {
+        P256(take point) => Elliptic(P256(take point)),
+        Ed25519(take point) => Elliptic(Ed25519(take point)),
+        _ => rsae_key(certificate) ?=> |_| BadCertificate,
     }
+    Ok((take key, take pin))
 }
 
 fn certificate_message(chain: List[Bytes]) -> Result[Bytes, Error] {
@@ -95,8 +159,12 @@ fn read_certificate(data: Bytes) -> Result[Option[Bytes], Error] {
 }
 
 fn certificate_request() -> Result[Bytes, Error] {
-    // Empty context, one signature_algorithms extension, P-256 and Ed25519.
-    encode_message(CERTIFICATE_REQUEST, b"\x00\x00\x0a\x00\x0d\x00\x06\x00\x04\x04\x03\x08\x07")
+    let mut ext: Bytes = list.new()
+    extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
+    let mut body: Bytes = list.with_capacity(3 + list.len(ext))
+    list.push(mut body, 0)
+    push_vector(mut body, ext, 2)?
+    encode_message(CERTIFICATE_REQUEST, body)
 }
 
 fn read_certificate_request(data: Bytes) -> Result[List[u16], Error] {
@@ -154,11 +222,15 @@ fn certificate_verify(id: Identity, random: Random, of: schedule.Side, hash: Byt
     encode_message(CERTIFICATE_VERIFY, body)
 }
 
-fn verify_signature(key: std.x509_key.PublicKey, scheme: u16, message: Bytes, signature: Bytes) ->
-    Result[(), Error] {
+fn verify_signature(key: VerifyKey, scheme: u16, message: Bytes, signature: Bytes) -> Result[(),
+    Error] {
     let valid = match key {
-        P256(point) if scheme == ECDSA_P256_CODE => p256.verify_der(point, message, signature),
-        Ed25519(point) if scheme == ED25519_CODE => ed25519.verify(point, message, signature),
+        Elliptic(P256(point)) if scheme == ECDSA_P256_CODE => p256.verify_der(point, message,
+            signature),
+        Elliptic(Ed25519(point)) if scheme == ED25519_CODE => ed25519.verify(point, message,
+            signature),
+        Rsae(n, e) if scheme == RSA_PSS_RSAE_SHA256_CODE => rsa.verify_pss_sha256(n, e, message,
+            signature),
         _ => false,
     }
     if !valid {
@@ -167,13 +239,13 @@ fn verify_signature(key: std.x509_key.PublicKey, scheme: u16, message: Bytes, si
     Ok(())
 }
 
-fn read_certificate_verify(key: std.x509_key.PublicKey, of: schedule.Side, hash: Bytes,
-    data: Bytes) -> Result[(), Error] {
+fn read_certificate_verify(key: VerifyKey, of: schedule.Side, hash: Bytes, data: Bytes) -> Result[
+    (), Error] {
     let mut r = reader(data)
     let scheme: u16 = int.narrow(read_uint(data, mut r, 2)?)
     let signature = read_vector(data, mut r, 2)?
     exact(r)?
-    if scheme != ECDSA_P256_CODE && scheme != ED25519_CODE {
+    if scheme != ECDSA_P256_CODE && scheme != ED25519_CODE && scheme != RSA_PSS_RSAE_SHA256_CODE {
         return Error(IllegalParameter)
     }
     verify_signature(key, scheme, verify_content(of, hash), bytes_at(data, signature))

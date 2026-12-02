@@ -1,0 +1,309 @@
+// draft-cardwell-iccrg-bbr-congestion-control-02. Bytes and monotonic
+// nanoseconds at the recovery boundary, bytes per second in the path model.
+const BBR_SECOND: u64 = 1000000000
+
+const BBR_INFINITY: u64 = 0xffffffffffffffff
+
+type BbrPhase: key = Startup | Drain | ProbeDown | ProbeCruise | ProbeRefill | ProbeUp | ProbeRtt
+
+type BbrSample {
+    delivered: u64,
+    delivered_at: u64,
+    first_sent: u64,
+    inflight: u64,
+    app_limited: bool,
+    probe: bool
+}
+
+type Bbr {
+    phase: BbrPhase,
+    path_start: u64,
+    delivered: u64,
+    delivered_at: u64,
+    first_sent: u64,
+    next_round: u64,
+    round: u64,
+    round_bw: u64,
+    round_inflight: u64,
+    round_acked: u64,
+    round_lost: u64,
+    round_marks: u64,
+    round_losses: u64,
+    full_bw: u64,
+    full_rounds: u64,
+    bw_cycle: u64,
+    bw_previous: u64,
+    bw_hi: u64,
+    bw_lo: u64,
+    inflight_hi: u64,
+    inflight_lo: u64,
+    min_rtt: u64,
+    min_rtt_at: u64,
+    probe_rtt_min: u64,
+    probe_rtt_at: u64,
+    probe_rtt_done: Option[u64],
+    phase_at: u64,
+    phase_round: u64,
+    next_probe: u64,
+    probe_acks: u64,
+    probe_rounds: u64,
+    extra_start: u64,
+    extra_delivered: u64,
+    extra_acked: Inline[u64, 10],
+    rate: u64
+}
+
+fn bbr_new(path_start: u64) -> Bbr noalloc {
+    Bbr(phase: Startup, path_start: path_start, delivered: 0, delivered_at: 0, first_sent: 0,
+        next_round: 0, round: 0, round_bw: 0, round_inflight: 0, round_acked: 0, round_lost: 0,
+        round_marks: 0, round_losses: 0, full_bw: 0, full_rounds: 0, bw_cycle: 0, bw_previous: 0,
+        bw_hi: BBR_INFINITY, bw_lo: BBR_INFINITY, inflight_hi: BBR_INFINITY,
+        inflight_lo: BBR_INFINITY, min_rtt: 0, min_rtt_at: 0, probe_rtt_min: 0, probe_rtt_at: 0,
+        probe_rtt_done: None, phase_at: 0, phase_round: 0, next_probe: 0, probe_acks: 0,
+        probe_rounds: 0, extra_start: 0, extra_delivered: 0, extra_acked: [0; 10], rate: 0)
+}
+
+fn bbr_mul_div(n: u64, mul: u64, div: u64) -> u64 noalloc {
+    let (hi, lo) = int.mul_wide(n, mul)
+    if hi == 0 {
+        return lo / div
+    }
+    div_wide(hi, lo, div)
+}
+
+fn bbr_sent(mut b: Bbr, now: u64, in_flight: u64, size: u64, limited: bool) -> BbrSample noalloc {
+    if in_flight == 0 {
+        b.delivered_at = now
+        b.first_sent = now
+    }
+    BbrSample(delivered: b.delivered, delivered_at: b.delivered_at, first_sent: b.first_sent,
+        inflight: int.saturating_add(in_flight, size), app_limited: limited || b.phase == ProbeRtt,
+        probe: b.phase == ProbeUp || b.phase == ProbeRefill)
+}
+
+fn bbr_bandwidth(b: Bbr) -> u64 noalloc {
+    order.min(order.max(b.bw_cycle, b.bw_previous), order.min(b.bw_hi, b.bw_lo))
+}
+
+fn bbr_bdp(b: Bbr, bw: u64) -> u64 noalloc {
+    bbr_mul_div(bw, b.min_rtt, BBR_SECOND)
+}
+
+fn bbr_down(mut b: Bbr, now: u64) noalloc {
+    if b.phase == ProbeUp && b.bw_cycle != 0 {
+        b.bw_previous = b.bw_cycle
+        b.bw_cycle = 0
+    }
+    b.phase = ProbeDown
+    b.phase_at = now
+    b.phase_round = b.round
+    // Pick [2 s, 3 s) independently for each cycle using the observed delivery
+    // history and phase timestamp. The Reno-round limit also bounds the wait.
+    let mixed = int.wrapping_mul(now ^ b.delivered, 0x9e3779b97f4a7c15u64)
+    b.next_probe = int.saturating_add(now, 2 * BBR_SECOND + mixed % BBR_SECOND)
+    b.probe_acks = 0
+    b.probe_rounds = 0
+}
+
+fn bbr_loss(mut b: Bbr, sample: BbrSample, size: u64, starts_range: bool, now: u64) noalloc {
+    b.round_lost = int.saturating_add(b.round_lost, size)
+    if starts_range {
+        b.round_losses += 1
+    }
+    if sample.probe && !sample.app_limited && b.phase == ProbeUp && b.round_lost > sample.inflight /
+        50 {
+        let minimum = bbr_mul_div(bbr_bdp(b, bbr_bandwidth(b)), 7, 10)
+        b.inflight_hi = order.max(int.saturating_sub(sample.inflight, b.round_lost), minimum)
+        b.bw_hi = order.max(b.round_bw, bbr_bandwidth(b))
+        bbr_down(mut b, now)
+    }
+}
+
+fn bbr_round(mut b: Bbr, limited: bool, cwnd: u64, mss: u64) noalloc {
+    if b.phase == Startup && !limited {
+        let bw = order.max(b.bw_cycle, b.bw_previous)
+        if bw >= bbr_mul_div(b.full_bw, 5, 4) {
+            b.full_bw = bw
+            b.full_rounds = 0
+        } else {
+            b.full_rounds += 1
+        }
+        let high_loss = b.round_losses >= 3 && b.round_lost > b.round_inflight / 50
+        if high_loss || b.full_rounds >= 3 {
+            if high_loss {
+                b.inflight_hi = order.max(4 * mss, bbr_bdp(b, bw))
+            }
+            b.phase = Drain
+        }
+    }
+    if b.phase != Startup && b.phase != ProbeRefill && b.phase != ProbeUp && (b.round_lost != 0 ||
+        b.round_marks > b.round_acked / 10) {
+        let bw = bbr_bandwidth(b)
+        let inflight = order.min(b.inflight_lo, cwnd)
+        b.bw_lo = order.max(b.round_bw, bbr_mul_div(bw, 7, 10))
+        b.inflight_lo = order.max(b.round_inflight, bbr_mul_div(inflight, 7, 10))
+    }
+    b.round += 1
+    b.round_bw = 0
+    b.round_inflight = 0
+    b.round_acked = 0
+    b.round_lost = 0
+    b.round_marks = 0
+    b.round_losses = 0
+    b.extra_acked[b.round % 10] = 0
+}
+
+fn bbr_probe_window(mut b: Bbr, now: u64, rtt: u64, inflight: u64, bdp: u64, mss: u64) noalloc {
+    let old_rtt = b.probe_rtt_at
+    if rtt != 0 && (b.min_rtt == 0 || rtt < b.min_rtt || now - b.min_rtt_at >= 10 * BBR_SECOND) {
+        b.min_rtt = rtt
+        b.min_rtt_at = now
+    }
+    if rtt != 0 && (b.probe_rtt_min == 0 || rtt <= b.probe_rtt_min) {
+        b.probe_rtt_min = rtt
+        b.probe_rtt_at = now
+    }
+    if b.phase != ProbeRtt && now - old_rtt >= 5 * BBR_SECOND {
+        b.phase = ProbeRtt
+        b.probe_rtt_done = None
+        b.probe_rtt_min = 0
+    }
+    if b.phase == ProbeRtt {
+        let target = order.max(bdp / 2, 4 * mss)
+        match b.probe_rtt_done {
+            None if inflight <= target => {
+                b.probe_rtt_done = Some(int.saturating_add(now, 200000000))
+                b.phase_round = b.round
+                b.probe_rtt_min = 0
+            },
+            Some(end) if now >= end && b.round > b.phase_round && b.probe_rtt_min != 0 => {
+                b.min_rtt = b.probe_rtt_min
+                b.min_rtt_at = now
+                b.probe_rtt_at = now
+                if b.full_rounds < 3 && b.full_bw == 0 {
+                    b.phase = Startup
+                } else {
+                    bbr_down(mut b, now)
+                }
+            },
+            _ => (),
+        }
+        return
+    }
+    let headroom = if b.inflight_hi == BBR_INFINITY {
+        BBR_INFINITY
+    } else {
+        order.max(4 * mss, bbr_mul_div(b.inflight_hi, 85, 100))
+    }
+    if b.phase == Drain && inflight <= order.max(bdp, 4 * mss) {
+        bbr_down(mut b, now)
+    }
+    match b.phase {
+        _ if b.phase == ProbeDown || b.phase == ProbeCruise => {
+            let reno_rounds = order.max(1u64, order.min(bdp / order.max(mss, 1u64), 63u64))
+            if now >= b.next_probe || b.round - b.phase_round >= reno_rounds {
+                b.phase = ProbeRefill
+                b.phase_round = b.round
+                b.bw_lo = BBR_INFINITY
+                b.inflight_lo = BBR_INFINITY
+            } else if inflight <= order.max(4 * mss, order.min(bdp, headroom)) {
+                b.phase = ProbeCruise
+            }
+        },
+        ProbeRefill if b.round > b.phase_round => {
+            b.phase = ProbeUp
+            b.phase_at = now
+            b.phase_round = b.round
+        },
+        ProbeUp if now - b.phase_at > b.min_rtt && inflight >= bbr_mul_div(bdp, 5, 4) => {
+            bbr_down(mut b, now)
+        },
+        _ => (),
+    }
+}
+
+fn bbr_ack(mut b: Bbr, delivery: BbrSample, sent: u64, now: u64, rtt: u64, acked: u64, marks: u64,
+    inflight: u64, mut cwnd: u64, mss: u64) noalloc {
+    let new_round = delivery.delivered >= b.next_round
+    if new_round {
+        bbr_round(mut b, delivery.app_limited, cwnd, mss)
+        b.next_round = int.saturating_add(b.delivered, acked)
+    }
+    b.delivered = int.saturating_add(b.delivered, acked)
+    b.delivered_at = now
+    b.first_sent = order.max(sent, b.first_sent)
+    let elapsed = order.max(int.saturating_sub(sent, delivery.first_sent), now -
+        delivery.delivered_at)
+    let bw = bbr_mul_div(b.delivered - delivery.delivered, BBR_SECOND, order.max(elapsed, 1u64))
+    let old_bw = order.max(b.bw_cycle, b.bw_previous)
+    if (!delivery.app_limited || bw >= old_bw) && (rtt == 0 || elapsed >= b.min_rtt) {
+        b.bw_cycle = order.max(b.bw_cycle, bw)
+        b.round_bw = order.max(b.round_bw, bw)
+    }
+    b.round_inflight = order.max(b.round_inflight, delivery.inflight)
+    b.round_acked = int.saturating_add(b.round_acked, acked)
+    b.round_marks = int.saturating_add(b.round_marks, int.saturating_mul(marks, mss))
+    if delivery.probe && b.phase == ProbeUp && !delivery.app_limited && b.round_lost == 0 {
+        if b.bw_hi != BBR_INFINITY {
+            b.bw_hi = order.max(b.bw_hi, bw)
+        }
+        if b.inflight_hi != BBR_INFINITY && delivery.inflight >= b.inflight_hi {
+            let growth = mss << order.min(b.probe_rounds, 30u64)
+            let per_byte = order.max(cwnd / order.max(growth, 1u64), 1u64)
+            b.probe_acks = int.saturating_add(b.probe_acks, acked)
+            b.inflight_hi = int.saturating_add(b.inflight_hi, b.probe_acks / per_byte)
+            b.probe_acks = b.probe_acks % per_byte
+            if new_round {
+                b.probe_rounds += 1
+            }
+        }
+    }
+    let bw_model = bbr_bandwidth(b)
+    let before_bdp = bbr_bdp(b, bw_model)
+    bbr_probe_window(mut b, now, rtt, inflight, before_bdp, mss)
+    let bdp = bbr_bdp(b, bbr_bandwidth(b))
+    let gain: u64 = match b.phase {
+        Startup => 277,
+        Drain => 50,
+        ProbeDown => 90,
+        ProbeUp => 125,
+        _ => 100,
+    }
+    let paced = order.max(1u64, bbr_mul_div(bw_model, gain * 99, 10000))
+    b.rate = if b.phase == Startup {
+        order.max(b.rate, paced)
+    } else {
+        paced
+    }
+    let mut expected = bbr_mul_div(bw_model, now - b.extra_start, BBR_SECOND)
+    if b.extra_delivered <= expected {
+        b.extra_start = now
+        b.extra_delivered = 0
+        expected = 0
+    }
+    b.extra_delivered = int.saturating_add(b.extra_delivered, acked)
+    let extra = order.min(b.extra_delivered - expected, cwnd)
+    let slot = b.round % 10
+    b.extra_acked[slot] = order.max(b.extra_acked[slot], extra)
+    let mut aggregated = 0u64
+    for value in b.extra_acked {
+        aggregated = order.max(aggregated, value)
+    }
+    let floor = 4 * mss
+    let target = order.max(floor, int.saturating_add(int.saturating_mul(2, bdp), aggregated))
+    let hi = if (b.phase == ProbeCruise || b.phase == ProbeRtt) && b.inflight_hi != BBR_INFINITY {
+        bbr_mul_div(b.inflight_hi, 85, 100)
+    } else {
+        b.inflight_hi
+    }
+    let grown = int.saturating_add(cwnd, acked)
+    let max_window = if b.phase == Startup {
+        order.max(target, cwnd)
+    } else {
+        target
+    }
+    cwnd = order.max(floor, order.min(grown, order.min(max_window, order.min(hi, b.inflight_lo))))
+    if b.phase == ProbeRtt {
+        cwnd = order.min(cwnd, order.max(floor, bdp / 2))
+    }
+}

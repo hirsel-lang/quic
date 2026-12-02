@@ -131,11 +131,13 @@ fn apply_frame(mut c: Connection, now: u64, kind: codec.PacketKind, f: codec.Fra
         TransportClose(code: code, frame_type: frame, ..) => Ok(PeerClose(Transport(code: code,
             frame: frame))),
         ApplicationClose(code: code, ..) => Ok(PeerClose(Application(code: code))),
-        NewToken(_) => {
-            // RFC 9000 §19.7: only a server sends NEW_TOKEN. Hirsel does not use the
-            // token for later address validation, so a client acknowledges and drops it.
+        NewToken(token) => {
             if let Server = c.side {
                 return Error(Wire(0x0a, 0x07))
+            }
+            if let Some(name) = c.server_name {
+                c.address_token = Some(AddressToken(peer: c.peer, name: clone(name), wire: span(
+                    input, token)))
             }
             Ok(ElicitsAck)
         },

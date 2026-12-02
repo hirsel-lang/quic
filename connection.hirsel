@@ -1,6 +1,6 @@
 pub type ConnectionHandle: key = ConnectionHandle(u32)
 
-pub type Controller: key + cross = NewReno | Cubic
+pub type Controller: key + cross = NewReno | Cubic | Bbr2
 
 pub type RetryPolicy: cross = Never | Always | Above(u32)
 
@@ -246,6 +246,7 @@ pub opaque type Connection {
     params: Option[handshake.TransportParameters],
     peer_pin: Option[handshake.Pin],
     server_name: Option[String],
+    address_token: Option[AddressToken],
     handshake_done: bool,
     done_acked: bool,
     life: Life,
@@ -308,6 +309,7 @@ fn controller(flow: FlowPolicy) -> recovery.Algorithm {
     match flow.congestion_controller {
         NewReno => Reno,
         Cubic => CubicHystart,
+        Bbr2 => Bbr2,
     }
 }
 
@@ -353,14 +355,14 @@ fn new_connection(handle: ConnectionHandle, side: schedule.Side, peer: Addr, tak
         peer_id: take peer_id, authenticated: false, initial: take initial,
         encrypted: take encrypted, application: take application, ack_wait_ns: wait_ns,
         local_ack_delay_ms: ms, tls: None, transport: take transport, params: None, peer_pin: None,
-        server_name: None, handshake_done: false, done_acked: false, life: Open, deadline: None,
-        idle_rearmed: false, recovery: take rec, wake: None, streams: no_streams(
-        path.stream_tie_order), reset: b"", peer_reset: None, validated: !server, path_received: 0,
-        path_sent: 0, keys: no_key_update(), probe: None, path_replies: list.new(),
-        probing_only: false, stream_packets: 0, mtu: base_mtu(), path: path, datagram_due: None,
-        release_due: None, tx_payload: list.with_capacity(order.max(int.widen(mtu), BASE_MTU)),
-        rx_ack_ranges: list.with_capacity(64), ack_acked: list.with_capacity(order.min(cap, 128)),
-        ack_lost: list.with_capacity(16))
+        server_name: None, address_token: None, handshake_done: false, done_acked: false,
+        life: Open, deadline: None, idle_rearmed: false, recovery: take rec, wake: None,
+        streams: no_streams(path.stream_tie_order), reset: b"", peer_reset: None,
+        validated: !server, path_received: 0, path_sent: 0, keys: no_key_update(), probe: None,
+        path_replies: list.new(), probing_only: false, stream_packets: 0, mtu: base_mtu(),
+        path: path, datagram_due: None, release_due: None, tx_payload: list.with_capacity(order.max(
+        int.widen(mtu), BASE_MTU)), rx_ack_ranges: list.with_capacity(64),
+        ack_acked: list.with_capacity(order.min(cap, 128)), ack_lost: list.with_capacity(16))
     refresh_idle(mut c, now)
     Ok(take c)
 }

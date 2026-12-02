@@ -123,6 +123,7 @@ type SentFrame =
     | StreamBlockedSent(u64)
     | StreamsBlockedSent(bidi: bool, limit: u64)
     | DatagramSent(u64)
+    | NewAddressTokenSent
     | NewCidSent(u64)
     | RetireSent(u64)
     | Raw
@@ -218,6 +219,8 @@ type Streams {
     datagrams_refused: u64,
     payload_copied: u64,
     cids: Cids,
+    address_token: Bytes,
+    address_token_pending: bool,
     gate: Option[Gate],
     stream_visits: u64
 }
@@ -244,7 +247,8 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         turn: 0, tie_order: tie_order, inflight: list.new(), inflight_frames: list.new(), seam: b"",
         datagrams: list.new(), staged_datagrams: list.new(), datagram_seq: 0, peer_datagram: 0,
         datagrams_sent: 0, datagrams_late: 0, datagrams_late_total: 0, datagram_room: 0,
-        datagrams_refused: 0, payload_copied: 0, cids: no_cids(), gate: None, stream_visits: 0)
+        datagrams_refused: 0, payload_copied: 0, cids: no_cids(), address_token: b"",
+        address_token_pending: false, gate: None, stream_visits: 0)
 }
 
 fn page_count(window: u64) -> u64 noalloc {

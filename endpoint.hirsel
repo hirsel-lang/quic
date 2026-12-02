@@ -153,6 +153,7 @@ pub opaque type Endpoint {
     random: Random,
     issuer: CidIssuer,
     config: EndpointConfig,
+    address_token_life: Option[u64],
     profiles: List[Listener],
     listen_idle_ms: u32,
     connections: List[Option[Connection]],
@@ -263,10 +264,10 @@ pub fn endpoint(r: Random, take c: EndpointConfig, take profiles: List[ListenerP
         map.try_reserve(mut initial_cids, int.widen(c.limits.unvalidated)) ?=> Capacity
     }
     let issuer = cid_issuer(r, c.cid.cid_len)?
-    Ok(Endpoint(random: r, issuer: take issuer, config: take c, profiles: take served,
-        listen_idle_ms: idle, connections: list.new(), handle_slots: map.new(),
-        free_slots: list.new(), ready_head: NO_SLOT, ready_tail: NO_SLOT, ready_len: 0,
-        ready_prev: list.new(), ready_next: list.new(), in_ready: list.new(),
+    Ok(Endpoint(random: r, issuer: take issuer, config: take c, address_token_life: None,
+        profiles: take served, listen_idle_ms: idle, connections: list.new(),
+        handle_slots: map.new(), free_slots: list.new(), ready_head: NO_SLOT, ready_tail: NO_SLOT,
+        ready_len: 0, ready_prev: list.new(), ready_next: list.new(), in_ready: list.new(),
         timeout_heap: new_heap(), wake_heap: new_heap(), due_slots: list.with_capacity(DRIVE_BATCH),
         limit_hit_slots: list.new(), in_limit_hit: list.new(), cids: take cids,
         initial_cids: take initial_cids, next_handle: 0, unconfirmed: 0, live: 0,
@@ -508,6 +509,21 @@ fn add_connection(mut e: Endpoint, take c: Connection) {
 pub fn connect(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
     handshake.Pin], take identity: Option[handshake.Identity], take t: TransportConfig) -> Result[
     ConnectionHandle, QuicError] {
+    connect_with_address_token(mut e, now, to, take name, take pins, take identity, take t, None)
+}
+
+/// Start a connection with an optional token previously issued by the same server.
+/// A token for a different destination or server name is refused before sending.
+pub fn connect_with_address_token(mut e: Endpoint, now: u64, to: Addr, take name: String,
+    take pins: List[handshake.Pin], take identity: Option[handshake.Identity],
+    take t: TransportConfig, take token: Option[AddressToken]) -> Result[ConnectionHandle,
+    QuicError] {
+    let incoming_token = match take token {
+        Some(AddressToken(peer, name: origin, wire: take wire)) if peer == to && origin == name =>
+            take wire,
+        Some(_) => return Error(Config),
+        None => b"",
+    }
     check_cid_space(mut e)?
     let handle = reserve_handle(e)?
     let pages = receive_pages(t)?
@@ -515,11 +531,38 @@ pub fn connect(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins
     let mut c = new_connection(handle, Client, to, next_local_id(e.issuer, e.config.member), clone(
         original), clone(original), take original, take t, e.config.max_mtu, e.config.ack,
         e.config.path, now)?
+    if payload_room(Initial, c.peer_id, c.local_id, incoming_token, 1200) <= 17 {
+        return Error(Config)
+    }
+    c.initial.token = take incoming_token
+    c.server_name = Some(clone(name))
     reserve_cids(mut c.streams, e.config.cid.active_cids) ?=> Capacity
     reserve_pool(mut c.streams, pages) ?=> Capacity
     start_client(mut c, e.random, e.config.max_mtu, take name, take pins, take identity)?
     add_connection(mut e, take c)
     Ok(handle)
+}
+
+/// Enable issuing and validating NEW_TOKEN on this endpoint for the given
+/// lifetime in nanoseconds. The default is disabled. A zero lifetime refuses.
+/// Issuers and validators sharing a token key must use the same time origin.
+pub fn set_address_token_life(mut e: Endpoint, life_ns: Option[u64]) -> Result[(), QuicError] {
+    if life_ns == Some(0) {
+        return Error(Config)
+    }
+    e.address_token_life = life_ns
+    Ok(())
+}
+
+/// Take the newest authenticated NEW_TOKEN delivered by this connection.
+pub fn take_address_token(mut e: Endpoint, id: ConnectionHandle) -> Option[AddressToken] {
+    let Some(i) = slot_at_mut(mut e, id) else {
+        return None
+    }
+    if let Some(mut c) = e.connections[i] {
+        return replace(mut c.address_token, None)
+    }
+    None
 }
 
 fn slot_at_mut(mut e: Endpoint, id: ConnectionHandle) -> Option[u64] noalloc {
@@ -588,7 +631,10 @@ pub fn server_name(e: Endpoint, id: ConnectionHandle) -> Option[String] {
     let Some(c) = e.connections[i] else {
         return None
     }
-    clone(c.server_name)
+    match c.side {
+        Server => clone(c.server_name),
+        Client => None,
+    }
 }
 
 pub fn peer_pin(e: Endpoint, id: ConnectionHandle) -> Option[handshake.Pin] {

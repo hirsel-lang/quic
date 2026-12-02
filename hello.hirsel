@@ -22,6 +22,10 @@ const ECDSA_P256_CODE: u16 = 0x0403
 
 const ED25519_CODE: u16 = 0x0807
 
+const RSA_PSS_RSAE_SHA256_CODE: u16 = 0x0804
+
+const SIGNATURE_SCHEMES: FrozenBytes = b"\x00\x06\x04\x03\x08\x07\x08\x04"
+
 fn group_code(group: secret.Group) -> u16 {
     match group {
         X25519 => X25519_CODE,
@@ -244,7 +248,7 @@ fn client_hello(random: Bytes, group: secret.Group, public: Bytes, name: Bytes, 
     let mut ext: Bytes = list.new()
     extension(mut ext, SUPPORTED_VERSIONS, b"\x02\x03\x04")?
     extension(mut ext, SUPPORTED_GROUPS, b"\x00\x04\x00\x1d\x00\x17")?
-    extension(mut ext, SIGNATURE_ALGORITHMS, b"\x00\x04\x04\x03\x08\x07")?
+    extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
     if list.len(name) > 0 {
         extension(mut ext, SERVER_NAME, name_bytes(name)?)?
     }

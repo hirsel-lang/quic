@@ -327,3 +327,55 @@ fn retry_validates_address() -> Result[(), ()] {
     type_02_token_is_tokenless()
     Ok(())
 }
+
+fn address_token_reconnect(start: u64, from: Addr, accepted: bool) {
+    let mut issuer = retry_server(17, 0, 1)
+    result.unwrap(quic.set_address_token_life(mut issuer, Some(TEN_S)))
+    let mut first = get_retry(mut issuer, 41)
+    handshake_completes(mut issuer, mut first.client, 3)
+    let Some(take token) = quic.take_address_token(mut first.client, first.handle) else {
+        fail("the confirmed server did not issue NEW_TOKEN")
+    }
+    let mut client = seeded_client(57)
+    let _ = result.unwrap(quic.connect_with_address_token(mut client, start, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, transport_config(None), Some(take token)))
+    let mut next = retry_server(29, 0, 1)
+    result.unwrap(quic.set_address_token_life(mut next, Some(TEN_S)))
+    let mut events: List[quic.Event] = list.new()
+    let wire = drain(mut client, start)
+    deliver(mut next, start, from, wire[0], mut events)
+    let replies = drain(mut next, start)
+    if list.len(replies) == 0 {
+        fail("no response to an Initial carrying NEW_TOKEN")
+    }
+    let retried = replies[0][0] & 0xf0 == 0xf0
+    if accepted {
+        if retried || quic.live_connections(next) != 1 {
+            fail("a fresh token from the same IP did not bypass Retry")
+        }
+        let mut client_events: List[quic.Event] = list.new()
+        for d in replies {
+            deliver(mut client, start, SERVER_ADDR, d, mut client_events)
+        }
+        for d in drain(mut client, start + 1) {
+            deliver(mut next, start + 1, from, d, mut events)
+        }
+        if !connected(events) || !connected(client_events) {
+            fail("the token was accepted as Retry and changed the handshake connection IDs")
+        }
+    } else if !retried || quic.live_connections(next) != 0 {
+        fail("an expired token or a token from another IP bypassed Retry")
+    }
+}
+
+/// bug: Lose address validation on a change of source port, extend it to an
+/// unrelated IP or beyond the configured lifetime, or treat NEW_TOKEN as Retry.
+/// oracle: RFC 9000 §8.1.3 and §17.2.5. An eligible Initial bypasses Retry and
+/// completes with its own destination connection ID. An ineligible one gets Retry.
+@test
+fn new_token_validates_reconnect_address() -> Result[(), ()] {
+    address_token_reconnect(30, OTHER_PORT, true)
+    address_token_reconnect(30, OTHER_IP, false)
+    address_token_reconnect(TEN_S + 100, OTHER_PORT, false)
+    Ok(())
+}

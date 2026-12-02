@@ -30,7 +30,7 @@ const CSS_GROWTH_DIVISOR: u64 = 4
 
 const CSS_ROUNDS: u64 = 5
 
-pub type Algorithm = Reno | CubicHystart
+pub type Algorithm = Reno | CubicHystart | Bbr2
 
 /// ECN validation (RFC 9000 §13.4.2). Testing and Capable mark ECT(0).
 pub type Ecn = Testing | Capable | Failed
@@ -48,7 +48,8 @@ type Sent {
     eliciting: bool,
     in_flight: bool,
     ect: bool,
-    probe: bool
+    probe: bool,
+    delivery: Option[BbrSample]
 }
 
 type Track {
@@ -104,6 +105,7 @@ pub opaque type Recovery {
     app_limited: bool,
     cubic: Cubic,
     hystart: Hystart,
+    bbr: Bbr,
     ecn: Ecn,
     next_seq: u64,
     tokens: u64,
@@ -132,9 +134,9 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         pto_count: 0, timer: None, tracks: take tracks, window: initial, ssthresh: None,
         recovery_start: None, in_flight: 0, app_limited: false, cubic: Cubic(w_max: 0, k_ms: 0,
         epoch: None, cwnd_epoch: 0, w_est: 0, prior: 0), hystart: Hystart(phase: SlowStart,
-        window_end: None, last_min: None, current_min: None, samples: 0), ecn: Testing, next_seq: 0,
-        tokens: BURST_PACKETS * mss, refilled: None, collapsed: false, newly_buf: list.new(),
-        lost_buf: list.new(), ack_range_checks: 0)
+        window_end: None, last_min: None, current_min: None, samples: 0), bbr: bbr_new(0),
+        ecn: Testing, next_seq: 0, tokens: BURST_PACKETS * mss, refilled: None, collapsed: false,
+        newly_buf: list.new(), lost_buf: list.new(), ack_range_checks: 0)
 }
 
 /// Total ACK-range comparisons performed by `on_ack`.
@@ -170,6 +172,7 @@ pub fn new_path(mut r: Recovery) {
     r.cubic = Cubic(w_max: 0, k_ms: 0, epoch: None, cwnd_epoch: 0, w_est: 0, prior: 0)
     r.hystart = Hystart(phase: SlowStart, window_end: None, last_min: None, current_min: None,
         samples: 0)
+    r.bbr = bbr_new(r.next_seq)
     r.ecn = Testing
     r.tokens = BURST_PACKETS * r.mss
     r.refilled = None
@@ -308,8 +311,15 @@ pub fn on_sent(mut r: Recovery, now: u64, space: u64, number: u64, size: u64, el
     r.next_seq += 1
     let prev = r.tracks[space].last_number
     r.tracks[space].last_number = Some(number)
+    let inflight = r.in_flight
+    let delivery: Option[BbrSample] = match r.algorithm {
+        Bbr2 if space == APPLICATION && in_flight && eliciting && !probe => Some(bbr_sent(mut r.bbr,
+            now, inflight, size, r.app_limited)),
+        _ => None,
+    }
     list.push(mut r.tracks[space].sent, Sent(number: number, prev: prev, seq: seq, time: now,
-        size: size, eliciting: eliciting, in_flight: in_flight, ect: ect, probe: probe))
+        size: size, eliciting: eliciting, in_flight: in_flight, ect: ect, probe: probe,
+        delivery: delivery))
     if let CubicHystart = r.algorithm {
         if let None = r.hystart.window_end {
             if hystart_active(r) {
@@ -398,7 +408,7 @@ pub fn on_ack(mut r: Recovery, mut acked: List[u64], mut lost: List[u64], now: u
     if space == HANDSHAKE {
         r.handshake_acked = true
     }
-    process_ecn(mut r, now, space, last.time, ecn)
+    let marks = process_ecn(mut r, now, space, last.time, ecn)
     detect_lost(mut r, now, space)
     if list.len(r.lost_buf) != 0 {
         on_lost(mut r, now)
@@ -406,7 +416,7 @@ pub fn on_ack(mut r: Recovery, mut acked: List[u64], mut lost: List[u64], now: u
     for p in r.lost_buf {
         list.push(mut lost, p.number)
     }
-    on_acked(mut r, now, sampled)
+    on_acked(mut r, now, sampled, marks)
     if peer_validated(r) {
         r.pto_count = 0
     }
@@ -497,10 +507,18 @@ fn in_recovery(r: Recovery, sent: u64) -> bool noalloc {
 /// probe leaves the window alone and starts no persistent congestion period (RFC 9000 §14.4).
 fn on_lost(mut r: Recovery, now: u64) {
     let mut last_loss: Option[u64] = None
+    let mut last_bbr_loss: Option[u64] = None
     for i in 0u64 .. list.len(r.lost_buf) {
         let p = r.lost_buf[i]
         if p.in_flight {
             r.in_flight -= p.size
+        }
+        if let Some(sample) = p.delivery {
+            if p.seq >= r.bbr.path_start {
+                let starts_range = last_bbr_loss == None || p.prev != last_bbr_loss
+                bbr_loss(mut r.bbr, sample, p.size, starts_range, now)
+                last_bbr_loss = Some(p.number)
+            }
         }
         if p.in_flight && !p.probe {
             last_loss = Some(match last_loss {
@@ -544,6 +562,7 @@ fn on_lost(mut r: Recovery, now: u64) {
                         r.window = 2 * r.mss
                         r.recovery_start = None
                         r.cubic.epoch = None
+                        r.bbr = bbr_new(r.next_seq)
                         r.collapsed = true
                         return
                     }
@@ -556,12 +575,16 @@ fn on_lost(mut r: Recovery, now: u64) {
 /// B.6 for NewReno; RFC 9438 §4.6 and §4.7 for CUBIC, which also ends HyStart++
 /// (RFC 9406 §4.2).
 fn congestion_event(mut r: Recovery, now: u64, sent: u64) {
+    if let Bbr2 = r.algorithm {
+        return
+    }
     if in_recovery(r, sent) {
         return
     }
     r.recovery_start = Some(now)
     let floor = 2 * r.mss
     match r.algorithm {
+        Bbr2 => (),
         Reno => {
             let half = r.window / 2
             r.ssthresh = Some(half)
@@ -590,7 +613,7 @@ fn congestion_event(mut r: Recovery, now: u64, sent: u64) {
 
 /// B.7, and RFC 9000 §13.4.2.1's validation of the reported counts over `r.newly_buf`.
 fn process_ecn(mut r: Recovery, now: u64, space: u64, largest_time: u64, ecn: Option[
-    codec.EcnCounts]) {
+    codec.EcnCounts]) -> u64 {
     let mut marked = 0u64
     for i in 0u64 .. list.len(r.newly_buf) {
         if r.newly_buf[i].ect {
@@ -598,28 +621,31 @@ fn process_ecn(mut r: Recovery, now: u64, space: u64, largest_time: u64, ecn: Op
         }
     }
     if let Failed = r.ecn {
-        return
+        return 0
     }
     let Some(counts) = ecn else {
         if marked != 0 {
             r.ecn = Failed
         }
-        return
+        return 0
     }
     let reported = counts.ect0 + counts.ce
     if counts.ect1 != 0 || reported < r.tracks[space].ect_reported || reported -
         r.tracks[space].ect_reported < marked {
         r.ecn = Failed
-        return
+        return 0
     }
     r.tracks[space].ect_reported = reported
     if marked != 0 {
         r.ecn = Capable
     }
     if counts.ce > r.tracks[space].ce {
+        let delta = counts.ce - r.tracks[space].ce
         r.tracks[space].ce = counts.ce
         congestion_event(mut r, now, largest_time)
+        return delta
     }
+    0
 }
 
 fn hystart_active(r: Recovery) -> bool noalloc {
@@ -635,7 +661,11 @@ fn hystart_active(r: Recovery) -> bool noalloc {
 }
 
 /// B.5 for NewReno, per packet. CUBIC and HyStart++ act once per ACK.
-fn on_acked(mut r: Recovery, now: u64, sampled: bool) {
+fn on_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
+    if let Bbr2 = r.algorithm {
+        bbr_acked(mut r, now, sampled, marks)
+        return
+    }
     let mut size = 0u64
     let mut round_end = false
     for i in 0u64 .. list.len(r.newly_buf) {
@@ -653,6 +683,7 @@ fn on_acked(mut r: Recovery, now: u64, sampled: bool) {
             continue
         }
         match r.algorithm {
+            Bbr2 => (),
             Reno => {
                 if slow_start(r) {
                     r.window += p.size
@@ -680,6 +711,31 @@ fn on_acked(mut r: Recovery, now: u64, sampled: bool) {
                 }
             }
         }
+    }
+}
+
+fn bbr_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
+    let mut acked = 0u64
+    let mut latest: Option[(BbrSample, u64)] = None
+    for p in r.newly_buf {
+        if !p.in_flight {
+            continue
+        }
+        r.in_flight -= p.size
+        if let Some(delivery) = p.delivery {
+            if p.seq >= r.bbr.path_start {
+                latest = Some((delivery, p.time))
+                acked += p.size
+            }
+        }
+    }
+    if let Some((delivery, sent)) = latest {
+        let rtt = if sampled {
+            r.latest_rtt
+        } else {
+            0u64
+        }
+        bbr_ack(mut r.bbr, delivery, sent, now, rtt, acked, marks, r.in_flight, mut r.window, r.mss)
     }
 }
 
@@ -962,6 +1018,10 @@ fn tokens_at(r: Recovery, now: u64) -> u64 noalloc {
         return r.tokens
     }
     let elapsed = now - at
+    if let Bbr2 = r.algorithm {
+        let rate = bbr_pacing_rate(r)
+        return order.min(cap, int.saturating_add(r.tokens, bbr_mul_div(rate, elapsed, BBR_SECOND)))
+    }
     if elapsed >= r.smoothed_rtt {
         return cap
     }
@@ -976,7 +1036,19 @@ pub fn pacing_delay(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u6
         return None
     }
     let short = pending + size - tokens
+    if let Bbr2 = r.algorithm {
+        let rate = bbr_pacing_rate(r)
+        let delay = 1 + (short * BBR_SECOND - 1) / rate
+        return Some(int.saturating_add(now, delay))
+    }
     Some(now + (short * r.smoothed_rtt + r.window - 1) / r.window)
+}
+
+fn bbr_pacing_rate(r: Recovery) -> u64 noalloc {
+    if r.bbr.rate != 0 {
+        return r.bbr.rate
+    }
+    order.max(1u64, bbr_mul_div(r.window, 2770000000, order.max(r.smoothed_rtt, 1)))
 }
 
 fn pace(mut r: Recovery, now: u64, size: u64) noalloc {

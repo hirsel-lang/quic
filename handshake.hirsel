@@ -46,7 +46,7 @@ pub opaque type Handshake {
     public: Bytes,
     keys: Option[schedule.Schedule],
     log: Transcript,
-    peer_key: std.x509_key.PublicKey,
+    peer_key: VerifyKey,
     pin: Option[Pin],
     alpn: Bytes,
     peer_parameters: Option[TransportParameters]
@@ -80,7 +80,7 @@ pub fn start_client(random: Random, take config: ClientConfig) -> Result[(Handsh
     let h = Handshake(stage: AwaitServerHello, side: Client, suite: Aes128GcmSha256, group: group,
         client: Some(take config), client_signatures: None, pins: list.new(), random: random,
         client_random: take client_random, retried: false, share: Some(take share),
-        public: take public, keys: None, log: take log, peer_key: Invalid, pin: None, alpn: b"",
+        public: take public, keys: None, log: take log, peer_key: Unset, pin: None, alpn: b"",
         peer_parameters: None)
     Ok((take h, Flight(initial: take initial, encrypted: b"")))
 }
@@ -184,7 +184,7 @@ pub fn accept_client(random: Random, config: ServerConfig, ids: PeerConnectionId
     let h = Handshake(stage: stage, side: Server, suite: suite, group: group, client: None,
         client_signatures: None, pins: take pins, random: random, client_random: b"",
         retried: false, share: None, public: b"", keys: Some(take keys), log: take log,
-        peer_key: Invalid, pin: None, alpn: take alpn, peer_parameters: Some(take peer_parameters))
+        peer_key: Unset, pin: None, alpn: take alpn, peer_parameters: Some(take peer_parameters))
     Ok((take h, Flight(initial: take initial, encrypted: take encrypted)))
 }
 

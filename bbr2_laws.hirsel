@@ -1,0 +1,171 @@
+const BBR_RELAY: Addr = Addr(ip: V4(10, 0, 0, 3), port: 4433)
+
+const BBR_RATE: u64 = 1000000
+
+const BBR_HOP: u64 = 10000000
+
+const BBR_MEASURE: u64 = 1200000000
+
+const BBR_END: u64 = 3000000000
+
+type BbrTestEnd: send {
+    clock: Clock,
+    socket: UdpSocket
+}
+
+type BbrTestDatagram {
+    at: u64,
+    ecn: u8,
+    wire: Bytes
+}
+
+fn bbr_test_transport() -> quic.TransportConfig {
+    let mut t = stream_transport(4 * 1024 * KIB, 4 * 1024 * KIB, 4 * 1024 * KIB)
+    t.flow.congestion_controller = Bbr2
+    take t
+}
+
+fn bbr_test_send(mut socket: UdpSocket, to: Addr, wire: Bytes, ecn: u8) waits {
+    let tx: List[UdpTx] =[UdpTx(to, at: 0, len: list.len(wire), ecn, dscp: 0)]
+    if result.unwrap(host.udp_send(mut socket, wire, tx, Never)) != 1 {
+        fail("bottleneck datagram did not leave")
+    }
+}
+
+fn bbr_relay(take plan: BbrTestEnd) -> u64 waits {
+    let BbrTestEnd(clock, socket: take given) = take plan
+    let mut socket = take given
+    let mut depart = 0u64
+    let mut max_backlog = 0u64
+    let mut waiting: List[BbrTestDatagram] = list.new()
+    let mut buf: Bytes = list.with_capacity(64 * 1536)
+    let mut packets: List[UdpPacket] = list.with_capacity(64)
+    loop {
+        let now = host.mono_ns(clock)
+        if now >= BBR_END {
+            return max_backlog
+        }
+        let mut wake = BBR_END
+        while list.len(waiting) > 0 {
+            if waiting[0].at > now {
+                wake = order.min(BBR_END, waiting[0].at)
+                break
+            }
+            let d = list.remove(mut waiting, 0)
+            bbr_test_send(mut socket, SIM_SERVER, d.wire, d.ecn)
+        }
+        list.clear(mut packets)
+        list.clear(mut buf)
+        match host.udp_recv(mut socket, mut buf, mut packets, At(clock, wake)) {
+            Ok(_) => (),
+            Error(TimedOut) => (),
+            Error(_) => fail("bottleneck receive failed"),
+        }
+        let at = host.mono_ns(clock)
+        for packet in packets {
+            let UdpPacket(peer, at: start, len, truncated, ecn) = packet
+            if truncated {
+                fail("bottleneck datagram was truncated")
+            }
+            let wire = list.slice(buf, start, start + len)
+            if peer == SIM_CLIENT {
+                depart = order.max(depart, at) + len * 1000000000 / BBR_RATE
+                max_backlog = order.max(max_backlog, (depart - at) * BBR_RATE / 1000000000)
+                list.push(mut waiting, BbrTestDatagram(at: depart, ecn: ecn, wire: clone(wire)))
+            } else if peer == SIM_SERVER {
+                bbr_test_send(mut socket, SIM_CLIENT, wire, ecn)
+            }
+        }
+    }
+}
+
+fn bbr_test_client(take plan: BbrTestEnd) -> () waits {
+    let BbrTestEnd(clock, socket: take given) = take plan
+    let mut socket = take given
+    let mut e = result.unwrap(quic.endpoint(provide.random(50), endpoint_config(), list.new()))
+    let _ = result.unwrap(quic.connect(mut e, 0, BBR_RELAY, "server", cert_pin(old_digest()), None,
+        bbr_test_transport()))
+    let mut events: List[quic.Event] = list.new()
+    while host.mono_ns(clock) < BBR_END {
+        result.unwrap(quic.drive(mut e, clock, mut socket, mut events, BBR_END))
+        for event in events {
+            if let Connected(c, ..) = event {
+                let stream = result.unwrap(quic.open(mut e, c, true))
+                let data = pattern(3 * 1024 * KIB, 7)
+                if result.unwrap(quic.write(mut e, c, stream, data, true)) != list.len(data) {
+                    fail("bottleneck sender could not queue the stream")
+                }
+            }
+        }
+        list.clear(mut events)
+    }
+}
+
+fn bbr_test_server(take plan: BbrTestEnd) -> u64 waits {
+    let BbrTestEnd(clock, socket: take given) = take plan
+    let mut socket = take given
+    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), serving(
+        p256_identity(false), bbr_test_transport())))
+    let mut events: List[quic.Event] = list.new()
+    let mut out: Bytes = list.with_capacity(64 * 1536)
+    let mut delivered = 0u64
+    while host.mono_ns(clock) < BBR_END {
+        let now = host.mono_ns(clock)
+        let until = if now < BBR_MEASURE {
+            BBR_MEASURE
+        } else {
+            BBR_END
+        }
+        result.unwrap(quic.drive(mut e, clock, mut socket, mut events, until))
+        let at = host.mono_ns(clock)
+        for event in events {
+            if let Readable(c, stream) = event {
+                list.clear(mut out)
+                let _ = result.unwrap(quic.read(mut e, c, stream, mut out))
+                if at >= BBR_MEASURE && at < BBR_END {
+                    delivered += list.len(out)
+                }
+            }
+        }
+        list.clear(mut events)
+    }
+    delivered
+}
+
+/// bug: BBRv2 underfills the bottleneck or builds a queue larger than twice
+/// the path BDP under continuous stream load.
+/// oracle: an independent FIFO serializes forward datagrams at 1 MB/s.
+/// Four sim.udp hops of 10 ms give a 40,000-byte BDP, before serialization.
+/// Delivered application bytes after startup must reach 90% of the wire rate.
+@test
+fn bbr2_fills_simulated_bottleneck(tasks: Tasks) -> Result[(), ()] waits {
+    let mut config = std.sim.udp.defaults()
+    config.delay_ns = BBR_HOP
+    let (vnet, take port) = provide.net(bytes 1048576)
+    let (take world, clock) = std.sim.world.new(23, 0, 0)
+    let sim = std.sim.udp.Server(config, plan: std.sim.world.plan(23), world: take world, clock,
+        tasks, port: take port, captures: list.new())
+    let network = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
+    let (take relay_socket, _) = result.unwrap(host.udp_bind(vnet, BBR_RELAY, SIM_SOCKET))
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let relay = task.spawn(tasks, bytes 4194304, BbrTestEnd(clock, socket: take relay_socket),
+        bbr_relay)
+    let client = task.spawn(tasks, bytes 16777216, BbrTestEnd(clock, socket: take client_socket),
+        bbr_test_client)
+    let server = task.spawn(tasks, bytes 16777216, BbrTestEnd(clock, socket: take server_socket),
+        bbr_test_server)
+    let delivered = result.unwrap(task.join(take server))
+    result.unwrap(task.join(take client))
+    let queue = result.unwrap(task.join(take relay))
+    result.unwrap(task.join(take network))
+    let expected = BBR_RATE * (BBR_END - BBR_MEASURE) / 1000000000
+    if delivered < expected * 9 / 10 || delivered > expected * 11 / 10 {
+        fail("BBRv2 delivery differed from bottleneck rate by over ten percent")
+    }
+    let bdp = 4 * BBR_HOP * BBR_RATE / 1000000000
+    if queue >= 2 * bdp {
+        fail("BBRv2 queued two bandwidth-delay products")
+    }
+    Ok(())
+}

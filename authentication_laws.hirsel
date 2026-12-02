@@ -146,8 +146,8 @@ fn check_server_pin_refusal() {
     }
 }
 
-fn check_external_flight(take pins: List[handshake.Pin], wire: Bytes, expected: Bytes,
-    tamper: bool) {
+fn check_external_flight(take pins: List[handshake.Pin], wire: Bytes, expected: Bytes, tamper: bool,
+    refuse: bool) {
     let cfg = config_client(take pins, None)
     let (take pending, take first) = result.unwrap(handshake.start_client(client_random_tape(),
         take cfg))
@@ -169,8 +169,8 @@ fn check_external_flight(take pins: List[handshake.Pin], wire: Bytes, expected: 
         }
     }
     match feed_flight(mut peer, ids, encrypted) {
-        Error(e) if tamper => assert_refused(peer, e, DecryptError, 0x0133),
-        Ok(reply) if !tamper => {
+        Error(e) if refuse => assert_refused(peer, e, DecryptError, 0x0133),
+        Ok(reply) if !refuse => {
             if reply != expected || !handshake.connected(peer) {
                 fail("Finished or authenticated TLS state differs from the independent oracle")
             }
@@ -304,12 +304,14 @@ fn minimal_der_vector() {
 fn pin_mismatch_refuses() -> Result[(), ()] {
     minimal_der_vector()
     check_server_pin_refusal()
-    check_external_flight(spki_pin(), reference_p256_flight(), reference_p256_finished(), false)
-    check_external_flight(spki_pin(), reference_p256_flight(), reference_p256_finished(), true)
-    check_external_flight(cert_pin(ed_digest()), reference_ed_flight(), reference_ed_finished(),
+    check_external_flight(spki_pin(), reference_p256_flight(), reference_p256_finished(), false,
         false)
-    check_external_flight(cert_pin(ed_digest()), reference_ed_flight(), reference_ed_finished(),
+    check_external_flight(spki_pin(), reference_p256_flight(), reference_p256_finished(), true,
         true)
+    check_external_flight(cert_pin(ed_digest()), reference_ed_flight(), reference_ed_finished(),
+        false, false)
+    check_external_flight(cert_pin(ed_digest()), reference_ed_flight(), reference_ed_finished(),
+        true, true)
     check_ed_signing()
     check_rotation(false)
     check_rotation(true)
@@ -317,5 +319,19 @@ fn pin_mismatch_refuses() -> Result[(), ()] {
     check_client_pins(Some(p256_identity_for(false, "sign(p256)")), Some(PinMismatch))
     check_client_pins(Some(p256_identity_for(true, "sign(p256)")), None)
     check_hello_retry()
+    Ok(())
+}
+
+/// bug: Refuse a pinned RSA encryption key, accept an altered CertificateVerify,
+/// or accept an RSA-PSS signature with the wrong salt length.
+/// oracle: RFC 8446 §4.2.3 and §4.4.3, independently signed OpenSSL flights,
+/// and the Wycheproof SHA-256/MGF1 SHA-256 empty-salt refusal class.
+@test
+fn rsa_pss_certificate_verify() -> Result[(), ()] {
+    check_external_flight(cert_pin(rsa_digest()), reference_rsa_flight(), reference_rsa_finished(),
+        false, false)
+    check_external_flight(cert_pin(rsa_digest()), reference_rsa_flight(), reference_rsa_finished(),
+        true, true)
+    check_external_flight(cert_pin(rsa_digest()), reference_rsa_zero_salt(), b"", false, true)
     Ok(())
 }

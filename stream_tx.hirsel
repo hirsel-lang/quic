@@ -284,6 +284,16 @@ fn has_waiting_writer(mut st: Streams) -> bool noalloc {
 /// frames.
 fn control_frames(mut st: Streams, is_confirmed: bool, cap: u64, mut payload: Bytes,
     mut frames: List[SentFrame]) {
+    if st.address_token_pending {
+        let n = list.len(st.address_token)
+        let token = codec.Span(at: 0, len: n)
+        if cap - list.len(payload) >= 1 + codec.varint_len(n) + n {
+            if let Ok(()) = codec.write_frame(mut payload, NewToken(token), st.address_token) {
+                st.address_token_pending = false
+                list.push(mut frames, NewAddressTokenSent)
+            }
+        }
+    }
     if st.max_data_pending && control(MaxData(st.max_data), MaxDataSent, cap, mut payload,
         mut frames) {
         st.max_data_pending = false
@@ -487,6 +497,11 @@ fn ack_frame(mut st: Streams, handle: ConnectionHandle, f: SentFrame, mut events
     u64 {
     let id = match f {
         Data(stream: id, ..) => id,
+        NewAddressTokenSent => {
+            st.address_token_pending = false
+            list.clear(mut st.address_token)
+            return 0
+        },
         RetireSent(seq) => {
             settle_retire(mut st.cids, seq, true)
             return 0
@@ -624,9 +639,9 @@ fn has_pending_streams(st: Streams) -> bool {
     if !st.ready {
         return false
     }
-    if st.max_data_pending || st.bidi_limit_pending || st.uni_limit_pending ||
-        st.local_bidi_notice == NoticePending || st.local_uni_notice == NoticePending || list.len(
-        st.seam) > 0 {
+    if st.address_token_pending || st.max_data_pending || st.bidi_limit_pending ||
+        st.uni_limit_pending || st.local_bidi_notice == NoticePending || st.local_uni_notice ==
+        NoticePending || list.len(st.seam) > 0 {
         return true
     }
     for entry in st.cids.retire_out {
@@ -776,6 +791,9 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
             } else {
                 st.uni_limit_pending = true
             }
+        },
+        NewAddressTokenSent => {
+            st.address_token_pending = list.len(st.address_token) != 0
         },
         NewCidSent(seq) => resend_new_cid(mut st.cids, seq),
         RetireSent(seq) => settle_retire(mut st.cids, seq, false),
