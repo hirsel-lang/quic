@@ -28,41 +28,16 @@ pub type CodecError =
     | ProtocolViolation(u64)
     | NoCapacity(Capacity)
 
-type Cursor {
-    at: u64,
-    end: u64
-}
-
 pub const MAX_VARINT: u64 = 0x3fffffffffffffff
 
-fn cursor(input: Bytes, at: u64, end: u64) -> Result[Cursor, CodecError] noalloc {
-    if at > end || end > list.len(input) {
-        return Error(Bounds)
-    }
-    Ok(Cursor(at: at, end: end))
+fn cursor(input: Bytes, at: u64, end: u64) -> Result[bitpack.Cursor, CodecError] in input noalloc {
+    Ok(bitpack.cursor(input, at, end) ?=> |_| Bounds)
 }
 
-fn take_span(mut c: Cursor, len: u64) -> Result[Span, CodecError] noalloc {
-    if len > c.end - c.at {
-        return Error(Truncated)
-    }
-    let at = c.at
-    c.at += len
+fn take_span(mut c: bitpack.Cursor, len: u64) -> Result[Span, CodecError] noalloc {
+    let at = bitpack.position(c)
+    let _ = bitpack.subreader(mut c, len) ?=> |_| Truncated
     Ok(Span(at: at, len: len))
-}
-
-fn octet(input: Bytes, mut c: Cursor) -> Result[u8, CodecError] noalloc {
-    let s = take_span(mut c, 1)?
-    Ok(input[s.at])
-}
-
-fn uint(input: Bytes, s: Span) -> u64 noalloc {
-    let mut n = 0u64
-    for i in s.at .. s.at + s.len {
-        let byte: u64 = int.widen(input[i])
-        n = (n << 8) | byte
-    }
-    n
 }
 
 /// The minimal encoded width for a value in the RFC 9000 §16 range.
@@ -84,18 +59,25 @@ pub fn varint_wire_len(first: u8) -> u64 noalloc {
     1u64 << shift
 }
 
-fn varint(input: Bytes, mut c: Cursor) -> Result[u64, CodecError] noalloc {
-    let first = octet(input, mut c)?
-    let size = varint_wire_len(first)
-    let tail = take_span(mut c, size - 1)?
-    let high: u64 = int.widen(first & 0x3f)
-    Ok((high << (8 * tail.len)) | uint(input, tail))
+/// Takes an RFC 9000 §16 varint from a bounded cursor.
+/// If the tail is truncated, only the leading byte is consumed.
+pub fn take_varint(mut c: bitpack.Cursor) -> Result[u64, CodecError] noalloc {
+    let first: u8 = bitpack.take_be(mut c) ?=> |_| Truncated
+    let mut n: u64 = int.widen(first & 0x3f)
+    if first < 64 {
+        return Ok(n)
+    }
+    let tail = bitpack.take_bytes(mut c, varint_wire_len(first) - 1) ?=> |_| Truncated
+    for byte in tail {
+        n = (n << 8) | int.widen(byte)
+    }
+    Ok(n)
 }
 
 pub fn read_varint(input: Bytes, mut at: u64, end: u64) -> Result[u64, CodecError] noalloc {
     let mut c = cursor(input, at, end)?
-    let n = varint(input, mut c)?
-    at = c.at
+    let n = take_varint(mut c)?
+    at = bitpack.position(c)
     Ok(n)
 }
 

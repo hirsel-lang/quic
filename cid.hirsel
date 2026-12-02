@@ -9,7 +9,7 @@ type CidKey: key {
 }
 
 fn cid_key(id: Bytes) -> CidKey {
-    let mut octets: Inline[u8, 20] =[0; 20]
+    let mut octets: Inline[u8, 20] = [0; 20]
     for i in 0u64 .. list.len(id) {
         octets[i] = id[i]
     }
@@ -100,7 +100,7 @@ fn top_up_cids(mut e: Endpoint, slot: u64, require_confirmed: bool) {
         if let Error(_) = codec.write_new_cid(mut encoded, seq, 0, id, token) {
             return
         }
-        let mut frame: Inline[u8, 47] =[0; 47]
+        let mut frame: Inline[u8, 47] = [0; 47]
         for i in 0u64 .. list.len(encoded) {
             frame[i] = encoded[i]
         }
@@ -239,7 +239,7 @@ fn inline_token_eq(tok: Inline[u8, 16], other: Bytes) -> bool noalloc {
 
 fn pack_peer_cid(seq: u64, id: Bytes, token: Bytes) -> PeerCid {
     let key = cid_key(id)
-    let mut tok_buf: Inline[u8, 16] =[0; 16]
+    let mut tok_buf: Inline[u8, 16] = [0; 16]
     for i in 0u64 .. 16 {
         tok_buf[i] = token[i]
     }

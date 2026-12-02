@@ -102,12 +102,12 @@ pub fn next_frame(mut reader: FrameReader, mut ack_ranges: List[AckRange], input
     }
     let start = reader.next
     let mut c = cursor(input, start, reader.end)?
-    let t = match varint(input, mut c) {
+    let t = match take_varint(mut c) {
         Ok(n) => n,
         Error(_) => return Error(FrameEncodingError(0)),
     }
     let allowed = frame_permissions(t)
-    if c.at - start != varint_len(t) || allowed == 0 {
+    if bitpack.position(c) - start != varint_len(t) || allowed == 0 {
         return Error(FrameEncodingError(t))
     }
     if (allowed & packet_permission(reader.kind)) == 0 {
@@ -117,12 +117,12 @@ pub fn next_frame(mut reader: FrameReader, mut ack_ranges: List[AckRange], input
         return Error(ProtocolViolation(t))
     }
     let mark = list.len(ack_ranges)
-    match frame_body(input, mut c, t, mut ack_ranges) {
+    match frame_body(input, mut c, reader.end, t, mut ack_ranges) {
         Ok(frame) => {
-            if (t == 0x30 || t == 0x31) && c.at - start > reader.max_datagram_frame {
+            if (t == 0x30 || t == 0x31) && bitpack.position(c) - start > reader.max_datagram_frame {
                 return Error(ProtocolViolation(t))
             }
-            reader.next = c.at
+            reader.next = bitpack.position(c)
             Ok(Some(take frame))
         },
         Error(e) => {
@@ -135,83 +135,83 @@ pub fn next_frame(mut reader: FrameReader, mut ack_ranges: List[AckRange], input
     }
 }
 
-fn sized_data(input: Bytes, mut c: Cursor) -> Result[Span, CodecError] noalloc {
-    let n = varint(input, mut c)?
+fn sized_data(mut c: bitpack.Cursor) -> Result[Span, CodecError] noalloc {
+    let n = take_varint(mut c)?
     take_span(mut c, n)
 }
 
-fn frame_data(input: Bytes, mut c: Cursor, explicit_len: bool) -> Result[Span, CodecError] noalloc {
+fn frame_data(mut c: bitpack.Cursor, end: u64, explicit_len: bool) -> Result[Span,
+    CodecError] noalloc {
     if explicit_len {
-        sized_data(input, mut c)
+        sized_data(mut c)
     } else {
-        let data = rest(c)
-        c.at = c.end
-        Ok(data)
+        let len = end - bitpack.position(c)
+        take_span(mut c, len)
     }
 }
 
-fn frame_body(input: Bytes, mut c: Cursor, t: u64, mut ack_ranges: List[AckRange]) -> Result[Frame,
-    CodecError] {
+fn frame_body(input: Bytes, mut c: bitpack.Cursor, end: u64, t: u64, mut ack_ranges: List[
+    AckRange]) -> Result[Frame, CodecError] {
     match t {
         0x00 => {
-            let start = c.at - 1
-            while c.at < c.end && input[c.at] == 0 {
-                c.at += 1
+            let start = bitpack.position(c)
+            let mut at = start
+            while at < end && input[at] == 0 {
+                at += 1
             }
-            Ok(Padding(c.at - start))
+            let _ = take_span(mut c, at - start)?
+            Ok(Padding(at - start + 1))
         },
         0x01 => Ok(Ping),
-        0x02 ..= 0x03 => Ok(Ack(read_ack_into(input, mut c, t == 0x03, mut ack_ranges)?)),
-        0x04 => read_reset(input, mut c, false),
+        0x02 ..= 0x03 => Ok(Ack(read_ack_into(mut c, end, t == 0x03, mut ack_ranges)?)),
+        0x04 => read_reset(mut c, false),
         0x05 => {
-            let stream = varint(input, mut c)?
-            Ok(StopSending(stream: stream, code: varint(input, mut c)?))
+            let stream = take_varint(mut c)?
+            Ok(StopSending(stream: stream, code: take_varint(mut c)?))
         },
         0x06 => {
-            let offset = varint(input, mut c)?
-            let data = sized_data(input, mut c)?
+            let offset = take_varint(mut c)?
+            let data = sized_data(mut c)?
             validate_offset(offset, data.len)?
             Ok(Crypto(offset: offset, data: data))
         },
         0x07 => {
-            let token = sized_data(input, mut c)?
+            let token = sized_data(mut c)?
             if token.len == 0 {
                 return Error(InvalidValue)
             }
             Ok(NewToken(token))
         },
-        0x08 ..= 0x0f => read_stream(input, mut c, t),
-        0x10 => Ok(MaxData(varint(input, mut c)?)),
+        0x08 ..= 0x0f => read_stream(mut c, end, t),
+        0x10 => Ok(MaxData(take_varint(mut c)?)),
         0x11 => {
-            let stream = varint(input, mut c)?
-            Ok(MaxStreamData(stream: stream, limit: varint(input, mut c)?))
+            let stream = take_varint(mut c)?
+            Ok(MaxStreamData(stream: stream, limit: take_varint(mut c)?))
         },
-        0x12 ..= 0x13 => Ok(
-            MaxStreams(bidi: t == 0x12, limit: stream_limit(varint(input, mut c)?)?)),
-        0x14 => Ok(DataBlocked(varint(input, mut c)?)),
+        0x12 ..= 0x13 => Ok(MaxStreams(bidi: t == 0x12, limit: stream_limit(take_varint(mut c)?)?)),
+        0x14 => Ok(DataBlocked(take_varint(mut c)?)),
         0x15 => {
-            let stream = varint(input, mut c)?
-            Ok(StreamDataBlocked(stream: stream, limit: varint(input, mut c)?))
+            let stream = take_varint(mut c)?
+            Ok(StreamDataBlocked(stream: stream, limit: take_varint(mut c)?))
         },
         0x16 ..= 0x17 => Ok(
-            StreamsBlocked(bidi: t == 0x16, limit: stream_limit(varint(input, mut c)?)?)),
-        0x18 => read_new_cid(input, mut c),
-        0x19 => Ok(RetireConnectionId(varint(input, mut c)?)),
+            StreamsBlocked(bidi: t == 0x16, limit: stream_limit(take_varint(mut c)?)?)),
+        0x18 => read_new_cid(mut c),
+        0x19 => Ok(RetireConnectionId(take_varint(mut c)?)),
         0x1a => Ok(PathChallenge(take_span(mut c, 8)?)),
         0x1b => Ok(PathResponse(take_span(mut c, 8)?)),
         0x1c => {
-            let code = varint(input, mut c)?
-            let frame_type = varint(input, mut c)?
-            Ok(TransportClose(code: code, frame_type: frame_type, reason: sized_data(input,
-                mut c)?))
+            let code = take_varint(mut c)?
+            let frame_type = take_varint(mut c)?
+            Ok(TransportClose(code: code, frame_type: frame_type, reason: sized_data(mut c)?))
         },
         0x1d => {
-            let code = varint(input, mut c)?
-            Ok(ApplicationClose(code: code, reason: sized_data(input, mut c)?))
+            let code = take_varint(mut c)?
+            Ok(ApplicationClose(code: code, reason: sized_data(mut c)?))
         },
         0x1e => Ok(HandshakeDone),
-        0x24 => read_reset(input, mut c, true),
-        0x30 ..= 0x31 => Ok(Datagram(explicit_len: t == 0x31, data: frame_data(input, mut c, t ==
+        0x24 => read_reset(mut c, true),
+        0x30 ..= 0x31 => Ok(Datagram(explicit_len: t == 0x31, data: frame_data(mut c, end, t ==
             0x31)?)),
         _ => Error(FrameEncodingError(t)),
     }
@@ -231,28 +231,28 @@ fn validate_offset(offset: u64, len: u64) -> Result[(), CodecError] noalloc {
     Ok(())
 }
 
-fn read_stream(input: Bytes, mut c: Cursor, t: u64) -> Result[Frame, CodecError] noalloc {
-    let stream = varint(input, mut c)?
+fn read_stream(mut c: bitpack.Cursor, end: u64, t: u64) -> Result[Frame, CodecError] noalloc {
+    let stream = take_varint(mut c)?
     let offset = if (t & 4) != 0 {
-        varint(input, mut c)?
+        take_varint(mut c)?
     } else {
         0
     }
     let explicit_len = (t & 2) != 0
-    let data = frame_data(input, mut c, explicit_len)?
+    let data = frame_data(mut c, end, explicit_len)?
     validate_offset(offset, data.len)?
     Ok(Stream(stream: stream, offset: offset, fin: (t & 1) != 0, explicit_len: explicit_len,
         data: data))
 }
 
-fn read_reset(input: Bytes, mut c: Cursor, at_reliable: bool) -> Result[Frame, CodecError] noalloc {
-    let stream = varint(input, mut c)?
-    let code = varint(input, mut c)?
-    let final_size = varint(input, mut c)?
+fn read_reset(mut c: bitpack.Cursor, at_reliable: bool) -> Result[Frame, CodecError] noalloc {
+    let stream = take_varint(mut c)?
+    let code = take_varint(mut c)?
+    let final_size = take_varint(mut c)?
     if !at_reliable {
         return Ok(ResetStream(stream: stream, code: code, final_size: final_size))
     }
-    let reliable_size = varint(input, mut c)?
+    let reliable_size = take_varint(mut c)?
     if reliable_size > final_size {
         return Error(InvalidValue)
     }
@@ -260,10 +260,10 @@ fn read_reset(input: Bytes, mut c: Cursor, at_reliable: bool) -> Result[Frame, C
         reliable_size: reliable_size))
 }
 
-fn read_new_cid(input: Bytes, mut c: Cursor) -> Result[Frame, CodecError] noalloc {
-    let sequence = varint(input, mut c)?
-    let retire_prior_to = varint(input, mut c)?
-    let id = connection_id(input, mut c)?
+fn read_new_cid(mut c: bitpack.Cursor) -> Result[Frame, CodecError] noalloc {
+    let sequence = take_varint(mut c)?
+    let retire_prior_to = take_varint(mut c)?
+    let id = connection_id(mut c)?
     if retire_prior_to > sequence || id.len < 1 || id.len > 20 {
         return Error(InvalidValue)
     }
@@ -272,13 +272,13 @@ fn read_new_cid(input: Bytes, mut c: Cursor) -> Result[Frame, CodecError] noallo
         reset_token: reset_token))
 }
 
-fn read_ack_into(input: Bytes, mut c: Cursor, has_ecn: bool, mut ranges: List[AckRange]) -> Result[
-    AckFields, CodecError] {
-    let mut largest = varint(input, mut c)?
-    let delay = varint(input, mut c)?
-    let count = varint(input, mut c)?
-    let first = varint(input, mut c)?
-    if first > largest || count > (c.end - c.at) / 2 {
+fn read_ack_into(mut c: bitpack.Cursor, end: u64, has_ecn: bool, mut ranges: List[AckRange]) ->
+    Result[AckFields, CodecError] {
+    let mut largest = take_varint(mut c)?
+    let delay = take_varint(mut c)?
+    let count = take_varint(mut c)?
+    let first = take_varint(mut c)?
+    if first > largest || count > (end - bitpack.position(c)) / 2 {
         return Error(InvalidValue)
     }
     if let Error(e) = list.try_reserve(mut ranges, count + 1) {
@@ -287,8 +287,8 @@ fn read_ack_into(input: Bytes, mut c: Cursor, has_ecn: bool, mut ranges: List[Ac
     let mut smallest = largest - first
     list.push(mut ranges, AckRange(smallest: smallest, largest: largest))
     for _ in 0u64 .. count {
-        let gap = varint(input, mut c)?
-        let span = varint(input, mut c)?
+        let gap = take_varint(mut c)?
+        let span = take_varint(mut c)?
         if smallest < gap + 2 {
             return Error(InvalidValue)
         }
@@ -300,9 +300,9 @@ fn read_ack_into(input: Bytes, mut c: Cursor, has_ecn: bool, mut ranges: List[Ac
         list.push(mut ranges, AckRange(smallest: smallest, largest: largest))
     }
     let ecn = if has_ecn {
-        let ect0 = varint(input, mut c)?
-        let ect1 = varint(input, mut c)?
-        let ce = varint(input, mut c)?
+        let ect0 = take_varint(mut c)?
+        let ect1 = take_varint(mut c)?
+        let ce = take_varint(mut c)?
         Some(EcnCounts(ect0: ect0, ect1: ect1, ce: ce))
     } else {
         None
