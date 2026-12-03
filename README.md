@@ -51,3 +51,24 @@ in 0-RTT. The application decides which requests it can process early.
 ```sh
 hirsel test . --locked
 ```
+
+Version 1.1.0 accepts Hello messages up to 8 KiB and Certificate messages up to
+60 KiB including framing. A chain has at most four certificates, each up to
+24 KiB. CertificateVerify signatures can occupy up to 4,627 bytes. Each CRYPTO
+level buffers at most 64 KiB ahead of its read position. Large flights span
+datagrams and remain subject to the 3× address-validation budget.
+
+Use `quic.connect_with_policy` on a dialer and `quic.set_tls_policy` on a
+listener ALPN. Existing entry points use `Compatibility`. `BridgeHybrid1` and
+`OwnedHybrid1` require X25519MLKEM768 and AES-256-GCM/SHA-384. Both disable
+early data. Bridge also disables tickets. `PublicWeb1` permits classical groups
+and SHA-256 suites only when `public_classical` is set. The current provider
+supports X25519 and P-256. A route requiring hybrid exchange refuses until
+the provider supports it. Tickets bind the group, route policy and epoch.
+Advance the epoch across listeners to invalidate a ticket namespace.
+
+After Finished, `quic.peer_evidence` reports the authenticated peer, negotiated
+TLS parameters, resumption and early-data status. The verified name is present when the requested DNS name
+matches a subjectAltName on the authenticated leaf. The issuer algorithm describes the leaf certificate;
+pin authentication does not validate a PKIX chain. An anonymous client has no
+peer evidence on the server.

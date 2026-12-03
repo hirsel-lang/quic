@@ -15,12 +15,13 @@ fn suites() -> List[schedule.Suite13] {
 
 fn start_client(mut c: Connection, random: Random, mtu: u16, take name: String, take pins: List[
     handshake.Pin], take identity: Option[handshake.Identity], take ticket: Option[
-    handshake.ClientSession], now: u64, early: bool) -> Result[(), QuicError] {
+    handshake.ClientSession], now: u64, early: bool, policy: handshake.TlsPolicy) -> Result[(),
+    QuicError] {
     let config = handshake.ClientConfig(name: string.into_bytes(take name),
         protocols: protocols(c.transport), pins: take pins, identity: take identity, group: X25519,
         parameters: parameters(c.transport, clone(c.local_id), mtu, c.local_ack_delay_ms,
         c.streams.cids.limit))
-    match handshake.start_client_with_session(random, take config, take ticket, now, early) {
+    match handshake.start_client_with_policy(random, take config, policy, take ticket, now, early) {
         Ok((take state, take flight)) => {
             let mut h = take state
             if let Some(p) = handshake.early_parameters(h) {
@@ -120,8 +121,8 @@ fn accept_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ran
         Some(_) => false,
         None => true,
     }
-    let (initial_state, flight) = handshake.accept_client_with_tickets(random, config, ids, wire,
-        offer, mut tickets, permit_early) ?=> Tls
+    let (initial_state, flight) = handshake.accept_client_with_policy(random, config,
+        profile.policy, ids, wire, offer, mut tickets, permit_early) ?=> Tls
     let mut h = take initial_state
     if !install_handshake(mut c.encrypted, mut h) {
         return Error(Tls(LocalFailure))

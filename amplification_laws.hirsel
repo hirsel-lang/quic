@@ -14,13 +14,13 @@ pub type AmpTrace: send {
 
 const SENT: u64 = 1u64 << 63
 
-/// A server identity whose chain needs 4 KiB: the P-256 leaf and a 4,096-byte filler
+/// A server identity whose chain needs over 20 KiB: the P-256 leaf and a 20 KiB filler
 /// certificate entry, so the server's first flight cannot fit in 3 × 1,200 bytes.
 fn large_identity() -> handshake.Identity {
     let Identity(chain: chain, key: key, alg: alg) = p256_identity(false)
     let mut big: List[Bytes] = clone(chain)
-    let mut filler: Bytes = list.with_capacity(4096)
-    list.fill(mut filler, 4096, 0x5a)
+    let mut filler: Bytes = list.with_capacity(20480)
+    list.fill(mut filler, 20480, 0x5a)
     list.push(mut big, take filler)
     Identity(chain: take big, key: take key, alg: alg)
 }
@@ -99,7 +99,7 @@ fn amp_end(take plan: AmpEnd) -> AmpTrace waits {
 /// not across a batch, or a PTO probe sent past it), so it amplifies a spoofed Initial.
 /// oracle: RFC 9000 §8.1, checked over every prefix of the server's own socket trace:
 /// bytes sent <= 3 × bytes received. The client's Initials are 1,200 bytes, so the
-/// first flight is held to 3,600 bytes, and the 4 KiB chain makes it larger than that.
+/// first flight is held to 3,600 bytes, and the 20 KiB chain makes it larger than that.
 @test
 fn amplification_never_exceeds_three(tasks: Tasks) -> Result[(), ()] waits {
     let mut words: List[u64] = list.with_capacity(1001)
@@ -232,6 +232,7 @@ fn padded_initial_datagram_credits_full_udp_length() -> Result[(), ()] {
     let mut events: List[quic.Event] = list.new()
     let len0 = list.len(initial)
     quic.receive_datagram(mut server, mut events, 10 * MS, CLIENT_ADDR, 0, mut initial, 0, len0)
+    assert(quic.unvalidated_credit(server, CLIENT_ADDR) == Some(3 * len0))
     let first_sizes = drain_sizes(mut server, 10 * MS)
     let mut first_total = 0u64
     for s in first_sizes {
@@ -240,6 +241,8 @@ fn padded_initial_datagram_credits_full_udp_length() -> Result[(), ()] {
     if first_total <= 2400 || first_total > 3600 {
         fail("first flight was not bounded by 3x the first 1,200-byte datagram")
     }
+    assert(quic.unvalidated_credit(server, CLIENT_ADDR) == Some(3 * len0 - first_total))
+    assert(list.len(drain_sizes(mut server, 10 * MS)) == 0)
     // Second datagram: a short ~50-byte Initial PING padded to 1,200 bytes with trailing
     // zeros outside the packet. Must credit all 1,200 bytes (unlocking > 1,200 bytes of
     // remaining flight), record no MalformedHeader drop, and emit an unpadded ACK-only
@@ -250,6 +253,7 @@ fn padded_initial_datagram_credits_full_udp_length() -> Result[(), ()] {
     if quic.drop_count(server, MalformedHeader) != 0 {
         fail("trailing zero bytes after an Initial packet were counted as MalformedHeader")
     }
+    assert(quic.unvalidated_credit(server, CLIENT_ADDR) == Some(3 * (len0 + len1) - first_total))
     let second_sizes = drain_sizes(mut server, 20 * MS)
     let mut second_total = 0u64
     let mut has_unpadded_ack = false
@@ -259,6 +263,8 @@ fn padded_initial_datagram_credits_full_udp_length() -> Result[(), ()] {
             has_unpadded_ack = true
         }
     }
+    assert(quic.unvalidated_credit(server, CLIENT_ADDR) == Some(3 * (len0 + len1) - first_total -
+        second_total))
     if second_total <= 1200 {
         fail("server did not credit the full 1,200-byte UDP datagram toward anti-amplification")
     }

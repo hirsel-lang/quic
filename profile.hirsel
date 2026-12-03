@@ -1,0 +1,106 @@
+pub type Group: key = X25519 | P256 | X25519MlKem768 | MlKem1024
+
+pub type TlsProfile: key = Compatibility | BridgeHybrid1 | OwnedHybrid1 | PublicWeb1
+
+/// Route configuration shared by the dialer and listener. The epoch scopes PSKs.
+pub type TlsPolicy {
+    profile: TlsProfile,
+    epoch: u64,
+    /// PublicWeb1 permits classical groups and SHA-256 suites only with this opt-in.
+    public_classical: bool
+}
+
+pub fn compatibility() -> TlsPolicy {
+    TlsPolicy(profile: Compatibility, epoch: 0, public_classical: false)
+}
+
+fn strict(profile: TlsProfile) -> bool noalloc {
+    profile == BridgeHybrid1 || profile == OwnedHybrid1
+}
+
+fn permits_group(p: TlsPolicy, group: Group) -> bool noalloc {
+    match group {
+        X25519MlKem768 => p.profile != Compatibility,
+        _ if group == X25519 || group == P256 => p.profile == Compatibility || (p.profile ==
+            PublicWeb1 && p.public_classical),
+        _ => false,
+    }
+}
+
+fn permits_suite(p: TlsPolicy, suite: schedule.Suite13) -> bool noalloc {
+    suite_code(suite) == 0x1302 || p.profile == Compatibility || (p.profile == PublicWeb1 &&
+        p.public_classical)
+}
+
+// OwnedHybrid1 requires private PQ PKIX. A future KEM provider alone cannot
+// authorize the pinned certificate path for that profile.
+fn permits_pinned_signature(p: TlsProfile, scheme: u16) -> bool noalloc {
+    match p {
+        OwnedHybrid1 => false,
+        BridgeHybrid1 => scheme == ED25519_CODE || scheme == ECDSA_P256_CODE,
+        _ => true,
+    }
+}
+
+fn profile_code(p: TlsProfile) -> u64 noalloc {
+    match p {
+        Compatibility => 0,
+        BridgeHybrid1 => 1,
+        OwnedHybrid1 => 2,
+        PublicWeb1 => 3,
+    }
+}
+
+pub type PeerAuth: key = Pinned | PrivatePkix | PublicPkix | Psk
+
+pub type SignatureEvidence: key = Scheme(u16) | NoPeerCertificate
+
+pub type IssuerSignature = AlgorithmIdentifier(Bytes) | UnavailableAlgorithm | NoIssuerCertificate
+
+pub type Validation: key = PinVerified | TicketVerified
+
+/// leaf_signature is the verified CertificateVerify scheme. issuer_signature is
+/// the signature algorithm declared on the pinned leaf. Pinning does not verify a CA path.
+pub type PeerEvidence {
+    profile: TlsProfile,
+    revision: u64,
+    tls_version: u16,
+    group: Group,
+    suite: schedule.Suite13,
+    authentication: PeerAuth,
+    leaf_signature: SignatureEvidence,
+    issuer_signature: IssuerSignature,
+    /// A dNSName on the authenticated leaf matched the requested name.
+    verified_name: Option[Bytes],
+    alpn: Bytes,
+    resumed: bool,
+    early_data: bool,
+    validation: Validation
+}
+
+pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
+    if !connected(h) {
+        return None
+    }
+    if let None = h.pin {
+        if !h.resumed {
+            return None
+        }
+    }
+    let name: Option[Bytes] = match h.side {
+        Client if h.name_verified => Some(clone(h.name)),
+        _ => None,
+    }
+    Some(PeerEvidence(profile: h.policy.profile, revision: 1, tls_version: 0x0304, group: h.group,
+        suite: h.suite, authentication: if h.resumed {
+        Psk
+    } else {
+        Pinned
+    }, leaf_signature: h.leaf_signature, issuer_signature: clone(h.issuer_signature),
+        verified_name: take name, alpn: clone(h.alpn), resumed: h.resumed, early_data: h.early_data,
+        validation: if h.resumed {
+        TicketVerified
+    } else {
+        PinVerified
+    }))
+}

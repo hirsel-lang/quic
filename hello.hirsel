@@ -14,10 +14,6 @@ const KEY_SHARE: u16 = 51
 
 const TRANSPORT_PARAMETERS: u16 = 57
 
-const X25519_CODE: u16 = 29
-
-const P256_CODE: u16 = 23
-
 const ECDSA_P256_CODE: u16 = 0x0403
 
 const ED25519_CODE: u16 = 0x0807
@@ -25,13 +21,6 @@ const ED25519_CODE: u16 = 0x0807
 const RSA_PSS_RSAE_SHA256_CODE: u16 = 0x0804
 
 const SIGNATURE_SCHEMES: FrozenBytes = b"\x00\x06\x04\x03\x08\x07\x08\x04"
-
-fn group_code(group: secret.Group) -> u16 {
-    match group {
-        X25519 => X25519_CODE,
-        P256 => P256_CODE,
-    }
-}
 
 fn signature_code(alg: SignAlg) -> Result[u16, Error] {
     match alg {
@@ -42,7 +31,7 @@ fn signature_code(alg: SignAlg) -> Result[u16, Error] {
     }
 }
 
-fn suite_code(suite: schedule.Suite13) -> u16 {
+fn suite_code(suite: schedule.Suite13) -> u16 noalloc {
     match suite {
         Aes128GcmSha256 => 0x1301,
         Aes256GcmSha384 => 0x1302,
@@ -190,6 +179,9 @@ fn read_shares(data: Bytes, r: Reader, groups: List[u16]) -> Result[Map[u16, Byt
 
 /// Parse a ClientHello body. Unrecognized ClientHello extensions do not affect negotiation.
 pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
+    if list.len(data) > HELLO_BYTES - 4 {
+        return Error(DecodeError)
+    }
     let mut r = reader(data)
     let legacy = read_uint(data, mut r, 2)?
     if legacy != 0x0303 {
@@ -252,22 +244,33 @@ fn hello_prefix(mut out: Bytes, random: Bytes) {
     list.push(mut out, 0)
 }
 
-fn share_entry(group: secret.Group, public: Bytes) -> Result[Bytes, Error] {
+fn share_entry(group: Group, public: Bytes) -> Result[Bytes, Error] {
     let mut share: Bytes = list.with_capacity(4 + list.len(public))
     list.put_word_be(mut share, group_code(group))
     push_vector(mut share, public, 2)?
     Ok(take share)
 }
 
-fn client_hello(random: Bytes, group: secret.Group, public: Bytes, name: Bytes, protocols: List[
-    Bytes], parameters: Bytes, cookie: Option[Bytes], psk: Option[ClientPsk], log: Transcript) ->
-    Result[Bytes, Error] {
+fn client_hello(policy: TlsPolicy, random: Bytes, group: Group, public: Bytes, name: Bytes,
+    protocols: List[Bytes], parameters: Bytes, cookie: Option[Bytes], psk: Option[ClientPsk],
+    log: Transcript) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
-    list.append(mut body, b"\x00\x06\x13\x01\x13\x02\x13\x03\x01\x00")
+    if policy.profile == PublicWeb1 && policy.public_classical {
+        list.append(mut body, b"\x00\x06\x13\x02\x13\x03\x13\x01")
+    } else if permits_suite(policy, Aes128GcmSha256) {
+        list.append(mut body, b"\x00\x06\x13\x01\x13\x02\x13\x03")
+    } else {
+        list.append(mut body, b"\x00\x02\x13\x02")
+    }
+    list.append(mut body, b"\x01\x00")
     let mut ext: Bytes = list.new()
     extension(mut ext, SUPPORTED_VERSIONS, b"\x02\x03\x04")?
-    extension(mut ext, SUPPORTED_GROUPS, b"\x00\x04\x00\x1d\x00\x17")?
+    if permits_group(policy, X25519) {
+        extension(mut ext, SUPPORTED_GROUPS, b"\x00\x04\x00\x1d\x00\x17")?
+    } else {
+        extension(mut ext, SUPPORTED_GROUPS, b"\x00\x02\x11\xec")?
+    }
     extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
     if list.len(name) > 0 {
         extension(mut ext, SERVER_NAME, name_bytes(name)?)?
@@ -318,8 +321,11 @@ pub type ServerHello {
     psk: Option[u64]
 }
 
-/// The client offers all three suites, and only X25519 and P-256 groups.
+/// Parse the selected TLS suite and role-specific key share, including HelloRetryRequest.
 pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
+    if list.len(data) > HELLO_BYTES - 4 {
+        return Error(DecodeError)
+    }
     let mut r = reader(data)
     let version = read_uint(data, mut r, 2)?
     let random = read_range(mut r, 32)?
@@ -369,28 +375,18 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
     let (group, public) = match map.get(ext, KEY_SHARE) {
         Some(value) => {
             let mut share = value
-            let group: secret.Group = match read_uint(data, mut share, 2)? {
-                29 => X25519,
-                23 => P256,
-                _ => return Error(IllegalParameter),
-            }
+            let group = wire_group(read_uint(data, mut share, 2)?)?
             let key = if retry {
                 b""
             } else {
                 let point = read_vector(data, mut share, 2)?
-                let size: u64 = if group_code(group) == X25519_CODE {
-                    32
-                } else {
-                    65
-                }
-                if remaining(point) != size || (group_code(group) == P256_CODE && data[point.at] !=
-                    4) {
+                if !valid_share(group, Server, list.slice(data, point.at, point.end)) {
                     return Error(IllegalParameter)
                 }
                 bytes_at(data, point)
             }
             exact(share)?
-            (Some(group), take key)
+            (Some(provider_group(group)?), take key)
         },
         None if retry && cookie != None => (None, b""),
         None => return Error(MissingExtension),
@@ -399,8 +395,8 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
         cookie: take cookie, psk: psk))
 }
 
-fn server_hello(random: Bytes, suite: schedule.Suite13, group: secret.Group, public: Bytes,
-    psk: Option[u64]) -> Result[Bytes, Error] {
+fn server_hello(random: Bytes, suite: schedule.Suite13, group: Group, public: Bytes, psk: Option[
+    u64]) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
     list.put_word_be(mut body, suite_code(suite))

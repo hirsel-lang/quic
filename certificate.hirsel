@@ -118,12 +118,33 @@ fn authenticate_leaf(leaf: Option[Bytes], pins: List[Pin], of: schedule.Side) ->
     Ok((take key, take pin))
 }
 
+fn chain_fits(chain: List[Bytes]) -> bool noalloc {
+    if list.len(chain) > CERTIFICATES {
+        return false
+    }
+    let mut total = 8u64
+    for der in chain {
+        let n = list.len(der)
+        if n == 0 || n > DER_BYTES {
+            return false
+        }
+        total += 5 + n
+    }
+    total <= CERTIFICATE_BYTES
+}
+
+pub fn identity_fits(id: Identity) -> bool noalloc {
+    match id {
+        Identity(chain: chain, ..) => list.len(chain) > 0 && chain_fits(chain)
+    }
+}
+
 fn certificate_message(chain: List[Bytes]) -> Result[Bytes, Error] {
+    if !chain_fits(chain) {
+        return Error(LocalFailure)
+    }
     let mut entries: Bytes = list.new()
     for certificate in chain {
-        if list.len(certificate) == 0 {
-            return Error(LocalFailure)
-        }
         push_vector(mut entries, certificate, 3)?
         list.append(mut entries, b"\x00\x00")
     }
@@ -142,9 +163,12 @@ fn read_certificate(data: Bytes) -> Result[Option[Bytes], Error] {
     let mut entries = read_vector(data, mut r, 3)?
     exact(r)?
     let mut leaf: Option[Bytes] = None
+    let mut count = 0u64
     while remaining(entries) > 0 {
+        count += 1
         let certificate = read_vector(data, mut entries, 3)?
-        if remaining(certificate) == 0 {
+        if count > CERTIFICATES || remaining(certificate) == 0 || remaining(certificate) >
+            DER_BYTES {
             return Error(DecodeError)
         }
         let ext = extensions(data, mut entries)?
@@ -198,7 +222,7 @@ fn certificate_verify(id: Identity, random: Random, of: schedule.Side, hash: Byt
         Identity(key: key, alg: alg, ..) => (key, alg),
     }
     let scheme = signature_code(alg)?
-    let mut raw: Bytes = list.with_capacity(64)
+    let mut raw: Bytes = list.with_capacity(SIGNATURE_BYTES)
     let signed = match of {
         Server => secret.sign_tls_server_verify(key, alg, random, hash, mut raw),
         Client => secret.sign(key, alg, random, verify_content(Client, hash), mut raw),
@@ -240,13 +264,59 @@ fn verify_signature(key: VerifyKey, scheme: u16, message: Bytes, signature: Byte
 }
 
 fn read_certificate_verify(key: VerifyKey, of: schedule.Side, hash: Bytes, data: Bytes) -> Result[
-    (), Error] {
+    u16, Error] {
     let mut r = reader(data)
     let scheme: u16 = int.narrow(read_uint(data, mut r, 2)?)
     let signature = read_vector(data, mut r, 2)?
     exact(r)?
+    if remaining(signature) > SIGNATURE_BYTES {
+        return Error(DecodeError)
+    }
     if scheme != ECDSA_P256_CODE && scheme != ED25519_CODE && scheme != RSA_PSS_RSAE_SHA256_CODE {
         return Error(IllegalParameter)
     }
-    verify_signature(key, scheme, verify_content(of, hash), bytes_at(data, signature))
+    verify_signature(key, scheme, verify_content(of, hash), bytes_at(data, signature))?
+    Ok(scheme)
+}
+
+fn issuer_algorithm(der: Bytes) -> IssuerSignature {
+    let mut r = reader(der)
+    let Ok(body) = der_field(der, mut r, 0x30) else {
+        return UnavailableAlgorithm
+    }
+    let mut cert = body
+    let Ok(_) = der_field(der, mut cert, 0x30) else {
+        return UnavailableAlgorithm
+    }
+    let start = cert.at
+    let Ok(_) = der_field(der, mut cert, 0x30) else {
+        return UnavailableAlgorithm
+    }
+    // Preserve the parameters, including the hash and salt length for RSA-PSS.
+    AlgorithmIdentifier(bytes_at(der, Reader(at: start, end: cert.at)))
+}
+
+fn pinned_dns_name(der: Bytes, requested: Bytes) -> bool {
+    let Ok(name) = string.from_utf8(clone(requested)) else {
+        return false
+    }
+    if let Error(_) = std.dns.name(name) {
+        return false
+    }
+    let Some(names) = std.x509_key.dns_names(der) else {
+        return false
+    }
+    for san in names {
+        if std.string.eq_ignore_case(name, san) {
+            return true
+        }
+        if let Some(suffix) = std.string.strip_prefix(san, "*.") {
+            if let Some((_, rest)) = std.string.split_once(name, ".") {
+                if std.string.eq_ignore_case(rest, suffix) {
+                    return true
+                }
+            }
+        }
+    }
+    false
 }

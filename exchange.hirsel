@@ -1,0 +1,90 @@
+pub fn group_code(group: Group) -> u16 noalloc {
+    match group {
+        X25519 => 29,
+        P256 => 23,
+        X25519MlKem768 => 0x11ec,
+        MlKem1024 => 0x0202,
+    }
+}
+
+fn wire_group(code: u64) -> Result[Group, Error] noalloc {
+    match code {
+        29 => Ok(X25519),
+        23 => Ok(P256),
+        0x11ec => Ok(X25519MlKem768),
+        0x0202 => Ok(MlKem1024),
+        _ => Error(UnsupportedGroup),
+    }
+}
+
+fn share_size(group: Group, sender: schedule.Side) -> u64 noalloc {
+    match group {
+        X25519 => 32,
+        P256 => 65,
+        X25519MlKem768 => match sender {
+            Client => 1216,
+            Server => 1120
+        },
+        MlKem1024 => 1568,
+    }
+}
+
+fn valid_share(group: Group, sender: schedule.Side, peer: Bytes) -> bool noalloc {
+    list.len(peer) == share_size(group, sender) && (group != P256 || peer[0] == 4)
+}
+
+fn classical_group(group: secret.Group) -> Group noalloc {
+    match group {
+        X25519 => X25519,
+        P256 => P256
+    }
+}
+
+fn provider_group(group: Group) -> Result[secret.Group, Error] noalloc {
+    match group {
+        X25519 => Ok(X25519),
+        P256 => Ok(P256),
+        X25519MlKem768 => Error(UnsupportedGroup),
+        MlKem1024 => Error(UnsupportedGroup),
+    }
+}
+
+fn generate_share(group: Group, random: Random, mut out: Bytes) -> Result[secret.KeyShare, Error] {
+    let provider = provider_group(group)?
+    let key = secret.key_share(random, provider, mut out) ?=> |_| LocalFailure
+    Ok(take key)
+}
+
+type ClientExchange {
+    group: Group,
+    key: secret.KeyShare
+}
+
+/// The classical schedule API combines ECDH and HKDF after ServerHello has
+/// entered the transcript. Both inputs stay together until that call.
+type HandshakeInput {
+    key: secret.KeyShare,
+    peer: Bytes
+}
+
+fn offer_client(group: Group, random: Random, mut out: Bytes) -> Result[ClientExchange, Error] {
+    let key = generate_share(group, random, mut out)?
+    Ok(ClientExchange(group: group, key: take key))
+}
+
+fn answer_server(group: Group, take peer: Bytes, random: Random, mut out: Bytes) -> Result[
+    HandshakeInput, Error] {
+    if !valid_share(group, Client, peer) {
+        return Error(IllegalParameter)
+    }
+    let key = generate_share(group, random, mut out)?
+    Ok(HandshakeInput(key: take key, peer: take peer))
+}
+
+fn finish_client(take state: ClientExchange, take peer: Bytes) -> Result[HandshakeInput, Error] {
+    if !valid_share(state.group, Server, peer) {
+        return Error(IllegalParameter)
+    }
+    let ClientExchange(key: take key, ..) = take state
+    Ok(HandshakeInput(key: take key, peer: take peer))
+}

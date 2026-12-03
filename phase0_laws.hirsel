@@ -1,0 +1,383 @@
+/// The wire budget includes the four-byte TLS header. Both directions must
+/// refuse a declaration one byte too large, even before its body arrives.
+@test
+fn handshake_framing_limits() -> Result[(), ()] {
+    let bounds: Inline[(u8, u64), 4] = [(1, 8192), (2, 8192), (11, 61440), (15, 4635)]
+    for (kind, limit) in bounds {
+        for extra in 0u64 .. 2 {
+            let body = limit + extra - 4
+            let mut wire: Bytes = list.with_capacity(limit + extra)
+            list.push(mut wire, kind)
+            list.push(mut wire, int.truncate(body >> 16))
+            list.push(mut wire, int.truncate(body >> 8))
+            list.push(mut wire, int.truncate(body))
+            let mut reassembly = quic.crypto_reader()
+            assert(quic.crypto_receive(mut reassembly, 0, wire))
+            if extra != 0 {
+                if let Error(0x0d) = quic.crypto_message(mut reassembly) {} else {
+                    fail("oversized TLS declaration accepted")
+                }
+            } else {
+                if let Ok(None) = quic.crypto_message(mut reassembly) {} else {
+                    fail("in-budget incomplete message refused")
+                }
+            }
+            list.fill(mut wire, body, 0)
+            let mut at = 0u64
+            match handshake.read_message(wire, mut at) {
+                Ok(msg) if extra == 0 => assert(msg.kind == kind && at == limit),
+                Error(DecodeError) if extra == 1 => assert(at == 0),
+                _ => fail("complete TLS message and CRYPTO declaration disagree"),
+            }
+        }
+    }
+    // RFC 7685 padding fills the independent ClientHello to the wire limit.
+    let original = reference_client_hello()
+    for size in 8192u64 .. 8194 {
+        let mut wire: Bytes = list.new()
+        list.push(mut wire, 1)
+        u24(mut wire, size - 4)
+        list.append(mut wire, list.slice(original, 4, 49))
+        write_size(mut wire, size - 51)
+        list.append(mut wire, list.slice(original, 51, list.len(original)))
+        list.put_word_be(mut wire, 21u16)
+        let padding = size - list.len(original) - 4
+        write_size(mut wire, padding)
+        list.fill(mut wire, padding, 0)
+        match handshake.read_offer(wire) {
+            Ok(offer) if size == 8192 => assert(offer.name == Some(b"q") && offer.alpn[0] == b"h3"),
+            Error(DecodeError) if size == 8193 => (),
+            _ => fail("padded ClientHello limit"),
+        }
+    }
+    let mut reader = quic.crypto_reader()
+    assert(quic.crypto_receive(mut reader, 65535, b"x"))
+    assert(!quic.crypto_receive(mut reader, 65536, b"y"))
+    Ok(())
+}
+
+fn pq_flight_identity() -> handshake.Identity {
+    let Identity(chain: chain, key: key, alg: alg) = p256_identity(false)
+    let mut certificates = take chain
+    for _ in 0u64 .. 2 {
+        let mut der: Bytes = list.with_capacity(20480)
+        list.fill(mut der, 20480, 0x5a)
+        list.push(mut certificates, take der)
+    }
+    Identity(chain: take certificates, key: take key, alg: alg)
+}
+
+/// Drop one Initial and one Handshake datagram, then deliver later packets
+/// first and duplicate each. Only verified Finished on both sides passes.
+@test
+fn large_fragmented_handshake(random: Random) -> Result[(), ()] {
+    let mut server = result.unwrap(
+        quic.endpoint(random, endpoint_config(), serving(pq_flight_identity(), long_idle())))
+    let mut client = result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
+    let mut config = long_idle()
+    let mut padding: Bytes = list.with_capacity(240)
+    list.fill(mut padding, 240, 97)
+    let name = result.unwrap(string.from_utf8(take padding))
+    for _ in 0u64 .. 32 {
+        list.push(mut config.alpn, clone(name))
+    }
+    let id = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
+        old_digest()), None, take config))
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let mut drop_client = true
+    let mut drop_server = true
+    for step in 0u64 .. 500 {
+        let now = step * 10 * MS
+        quic.timeout(mut client, mut ce, now)
+        quic.timeout(mut server, mut se, now)
+        permute_flight(ticket_flight(mut client, now), mut server, CLIENT_ADDR, now, mut se,
+            mut drop_client, false)
+        permute_flight(ticket_flight(mut server, now), mut client, SERVER_ADDR, now, mut ce,
+            mut drop_server, true)
+        if let Some(Cert(digest)) = quic.peer_pin(client, id) {
+            for event in se {
+                if let Connected(..) = event {
+                    assert(!drop_client && !drop_server && digest == old_digest())
+                    return Ok(())
+                }
+            }
+        }
+    }
+    fail("fragmented certificate flight never authenticated")
+}
+
+fn permute_flight(f: FlightPackets, mut receiver: quic.Endpoint, from: Addr, now: u64,
+    mut events: List[quic.Event], mut drop_next: bool, handshake_only: bool) {
+    for n in 0u64 .. list.len(f.packets) {
+        let p = f.packets[list.len(f.packets) - n - 1]
+        if let Transmit(at: at, len: len, ..) = p {
+            assert(len <= 1200)
+            let mut cursor = at
+            let header = result.unwrap(codec.read_header(f.wire, mut cursor, at + len, 8))
+            if drop_next && (!handshake_only || header.kind == Handshake) {
+                drop_next = false
+                continue
+            }
+            for _ in 0u64 .. 2 {
+                let mut wire: Bytes = clone(list.slice(f.wire, at, at + len))
+                quic.receive_datagram(mut receiver, mut events, now, from, 0, mut wire, 0, len)
+            }
+        }
+    }
+}
+
+fn sized_chain(sizes: List[u64]) -> handshake.Identity {
+    let Identity(chain: original, key: key, alg: alg) = p256_identity(false)
+    let mut chain: List[Bytes] = clone(original)
+    for n in sizes {
+        let mut der: Bytes = list.with_capacity(n)
+        list.fill(mut der, n, 0x5a)
+        list.push(mut chain, take der)
+    }
+    Identity(chain: take chain, key: take key, alg: alg)
+}
+
+fn configure_chain(a: u64, b: u64, c: u64, d: u64, accepted: bool) {
+    let mut sizes: List[u64] = list.new()
+    let lengths: Inline[u64, 4] = [a, b, c, d]
+    for n in lengths {
+        if n != 0 {
+            list.push(mut sizes, n)
+        }
+    }
+    let profiles = serving(sized_chain(sizes), long_idle())
+    match quic.endpoint(provide.random(17), endpoint_config(), take profiles) {
+        Ok(_) if accepted => (),
+        Error(Config) if !accepted => (),
+        _ => fail("identity admission ignored certificate framing"),
+    }
+}
+
+@test
+fn certificate_chain_admission() -> Result[(), ()] {
+    configure_chain(24576, 0, 0, 0, true)
+    configure_chain(24577, 0, 0, 0, false)
+    let last_der = 61440 - 8 - 4 * 5 - list.len(cert_old()) - 2 * 24576
+    configure_chain(24576, 24576, last_der, 0, true)
+    configure_chain(24576, 24576, last_der + 1, 0, false)
+    configure_chain(1, 1, 1, 1, false)
+    Ok(())
+}
+
+@test
+fn strict_routes_refuse_classical_handshakes() -> Result[(), ()] {
+    let profiles: Inline[handshake.TlsProfile, 3] = [BridgeHybrid1, OwnedHybrid1, PublicWeb1]
+    for profile in profiles {
+        let policy = handshake.TlsPolicy(profile: profile, epoch: 5, public_classical: false)
+        let mut client = qs3_client()
+        if profile != PublicWeb1 {
+            if let Error(Handshake(EarlyDataForbidden)) = quic.connect_with_policy(mut client, 0,
+                SERVER_ADDR, "server", cert_pin(old_digest()), None, long_idle(), None, None, true,
+                policy) {} else {
+                fail("owned dial permitted early data")
+            }
+        }
+        if let Error(Handshake(UnsupportedGroup)) = quic.connect_with_policy(mut client, 0,
+            SERVER_ADDR, "server", cert_pin(old_digest()), None, long_idle(), None, None, false,
+            policy) {} else {
+            fail("PQ route emitted an unavailable key share")
+        }
+        let mut server = qs3_server(None)
+        result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
+        let id = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
+            cert_pin(old_digest()), None, long_idle()))
+        let mut events: List[quic.Event] = list.new()
+        pipe(mut client, mut server, CLIENT_ADDR, 0, mut events)
+        let mut refused = false
+        for e in events {
+            if let Closed(_, Transport(code: 0x128, ..)) = e {
+                refused = true
+            }
+        }
+        assert(refused)
+        if let Some(_) = quic.peer_evidence(client, id) {
+            fail("unauthenticated peer evidence")
+        }
+    }
+    Ok(())
+}
+
+fn received_chain_case(extra: u64, count: u64, expected: bool) {
+    let (take pending, _) = result.unwrap(
+        handshake.start_client(client_random_tape(), config_client(cert_pin(old_digest()), None)))
+    let mut client = take pending
+    let ids = server_ids()
+    let _ = result.unwrap(handshake.receive(mut client, Initial, ids, reference_server_hello()))
+    let flight = reference_p256_flight()
+    let mut at = 0u64
+    let _ = result.unwrap(handshake.read_message(flight, mut at))
+    let _ = result.unwrap(handshake.receive(mut client, Handshake, ids, list.slice(flight, 0, at)))
+    let leaf = cert_old()
+    let entries = 5 + list.len(leaf) + count * (extra + 5)
+    let mut wire: Bytes = list.with_capacity(8 + entries)
+    list.push(mut wire, 11)
+    u24(mut wire, 4 + entries)
+    list.push(mut wire, 0)
+    u24(mut wire, entries)
+    u24(mut wire, list.len(leaf))
+    list.append(mut wire, leaf)
+    list.put_word_be(mut wire, 0u16)
+    for _ in 0u64 .. count {
+        u24(mut wire, extra)
+        list.fill(mut wire, extra, 0x5a)
+        list.put_word_be(mut wire, 0u16)
+    }
+    match handshake.receive(mut client, Handshake, ids, wire) {
+        Ok(_) if expected => (),
+        Error(DecodeError) if !expected => (),
+        _ => fail("peer Certificate violated the DER or chain limit"),
+    }
+    if let Some(_) = handshake.peer_evidence(client) {
+        fail("certificate without Finished")
+    }
+}
+
+fn u24(mut dst: Bytes, value: u64) {
+    list.push(mut dst, int.truncate(value >> 16))
+    list.push(mut dst, int.truncate(value >> 8))
+    list.push(mut dst, int.truncate(value))
+}
+
+@test
+fn received_chain_bounds() -> Result[(), ()] {
+    received_chain_case(24576, 1, true)
+    received_chain_case(24577, 1, false)
+    received_chain_case(1, 3, true)
+    received_chain_case(1, 4, false)
+    Ok(())
+}
+
+// P-256 fixture for the existing scalar 3, with one wildcard dNSName.
+fn named_leaf() -> Bytes {
+    hex_bytes(
+        b"3082012e3081d4a00302010202011b300a06082a8648ce3d0403023011310f300d06035504030c06756e75736564301e170d3235303130313030303030305a170d3335303130313030303030305a3011310f300d06035504030c06756e757365643059301306072a8648ce3d020106082a8648ce3d030107034200045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032a31d301b30190603551d1104123010820e2a2e746573742e6578616d706c65300a06082a8648ce3d0403020349003046022100fe456f503b4bf285bfddeec253b2dd81cc4ddc244e0d981122d22be20a198457022100d27c24bd4c1ab3a15f1068b57e52a5640e62eb079173e126d6fe656bc2d2f367")
+}
+
+@test
+fn named_peer_and_accepted_early_data(random: Random) -> Result[(), ()] {
+    let Identity(key: key, alg: alg, ..) = p256_identity(false)
+    let mut chain: List[Bytes] = list.new()
+    list.push(mut chain, named_leaf())
+    let id: handshake.Identity = Identity(chain: take chain, key: take key, alg: alg)
+    let tk = result.unwrap(secret.ticket_key(random))
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut server = ticket_listener(random, clock, take id, tk, KEY_EPOCH, "h3")
+    let mut ticket: Option[handshake.ClientSession] = None
+    for attempt in 0u64 .. 2 {
+        let mut client = ticket_client(random)
+        let now = attempt * 100 * MS
+        let handle = result.unwrap(quic.connect_with_policy(mut client, now, SERVER_ADDR,
+            "Api.Test.Example", cert_pin(std.sha256.hash(named_leaf())), None,
+            ticket_transport("h3"), None, replace(mut ticket, None), true,
+            handshake.compatibility()))
+        if let Some(_) = quic.peer_evidence(client, handle) {
+            fail("evidence before authentication")
+        }
+        if attempt == 1 {
+            write_ticket_request(mut client, handle, b"early request")
+        }
+        let mut se: List[quic.Event] = list.new()
+        let mut ce: List[quic.Event] = list.new()
+        for i in 0u64 .. 20 {
+            let at = now + i * MS
+            pipe(mut client, mut server, CLIENT_ADDR, at, mut se)
+            pipe(mut server, mut client, SERVER_ADDR, at, mut ce)
+        }
+        let e = option.unwrap(quic.peer_evidence(client, handle))
+        assert(e.verified_name == Some(b"Api.Test.Example") && e.alpn == b"h3")
+        assert(e.resumed == (attempt == 1) && e.early_data == (attempt == 1))
+        if attempt == 1 {
+            assert_ticket_stream(mut server, se, b"early request", true)
+        }
+        ticket = quic.take_session_ticket(mut client, handle)
+    }
+    Ok(())
+}
+
+/// Replace supported_groups and key_share in the independent ClientHello
+/// vector. The optional final extensions offer psk_ke and one identity.
+fn kem_hello(code: u16, length: u64, psk_only: bool) -> Bytes {
+    let source = reference_client_hello()
+    let mut ext: Bytes = clone(list.slice(source, 51, 58))
+    list.append(mut ext, b"\x00\x0a\x00\x04\x00\x02")
+    list.put_word_be(mut ext, code)
+    list.append(mut ext, list.slice(source, 68, 142))
+    list.append(mut ext, b"\x00\x33")
+    write_size(mut ext, length + 6)
+    write_size(mut ext, length + 4)
+    list.put_word_be(mut ext, code)
+    write_size(mut ext, length)
+    list.fill(mut ext, length, 73)
+    if psk_only {
+        list.append(mut ext, b"\x00\x2d\x00\x02\x01\x00\x00\x2a\x00\x00")
+        list.append(mut ext, b"\x00\x29\x00\x2c\x00\x07\x00\x01t\x00\x00\x00\x00\x00\x21\x20")
+        list.fill(mut ext, 32, 0)
+    }
+    let mut wire: Bytes = list.new()
+    list.push(mut wire, 1)
+    u24(mut wire, 47 + list.len(ext))
+    list.append(mut wire, list.slice(source, 4, 49))
+    write_size(mut wire, list.len(ext))
+    list.append(mut wire, ext)
+    take wire
+}
+
+@test
+fn role_specific_key_shares() -> Result[(), ()] {
+    let widths: Inline[(u16, u64), 3] = [(0x11ec, 1216), (0x0202, 1568), (0x11ed, 1665)]
+    for (code, size) in widths {
+        let wire = kem_hello(code, size, false)
+        let offer = result.unwrap(handshake.read_offer(wire))
+        let share = option.unwrap(map.get(offer.shares, code))
+        assert(list.len(share) == size && share[size - 1] == 73)
+    }
+    // RFC 8446 ServerHello body through compression, then supported_versions
+    // and a replacement key_share. Decode validates the server width before
+    // reporting the missing runtime provider.
+    let server = reference_server_hello()
+    let replies: Inline[(u16, u64), 3] = [(0x11ec, 1120), (0x0202, 1568), (0x11ec, 1216)]
+    for (code, size) in replies {
+        let mut body: Bytes = clone(list.slice(server, 4, 42))
+        write_size(mut body, 14 + size)
+        list.append(mut body, b"\x00\x2b\x00\x02\x03\x04\x00\x33")
+        write_size(mut body, 4 + size)
+        list.put_word_be(mut body, code)
+        write_size(mut body, size)
+        list.fill(mut body, size, 73)
+        match handshake.read_server_hello(body) {
+            Error(UnsupportedGroup) if size != 1216 => (),
+            Error(IllegalParameter) if size == 1216 => (),
+            _ => fail("server key share used the wrong role or provider"),
+        }
+    }
+    let policy = handshake.TlsPolicy(profile: OwnedHybrid1, epoch: 0, public_classical: false)
+    let mut config = config_server(false, None)
+    list.push(mut config.suites, Aes256GcmSha384)
+    let mut tickets: Option[handshake.TicketServer] = None
+    for i in 0u64 .. 3 {
+        let wire = kem_hello(0x11ec, if i == 2 {
+            1120
+        } else {
+            1216
+        }, i == 1)
+        let offer = result.unwrap(handshake.read_offer(wire))
+        match handshake.accept_client_with_policy(server_random_tape(), config, policy,
+            client_ids(), wire, offer, mut tickets, true) {
+            Error(UnsupportedGroup) if i == 0 => (),
+            Error(IllegalParameter) if i != 0 => (),
+            _ => fail("KEM role, PSK mode or provider refusal changed"),
+        }
+    }
+    Ok(())
+}
+
+fn write_size(mut out: Bytes, length: u64) {
+    let n: u16 = int.narrow(length)
+    list.put_word_be(mut out, n)
+}

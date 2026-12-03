@@ -81,6 +81,11 @@ pub opaque type ClientSession {
     suite: schedule.Suite13,
     name: Bytes,
     alpn: Bytes,
+    group: Group,
+    policy: TlsPolicy,
+    leaf_signature: SignatureEvidence,
+    issuer_signature: IssuerSignature,
+    name_verified: bool,
     pin: Pin,
     parameters: TransportParameters,
     early_data: bool
@@ -112,8 +117,13 @@ fn has_pin(pins: List[Pin], pin: Pin) -> bool noalloc {
     false
 }
 
-fn offered_psk(c: ClientConfig, saved: ClientSession, now: u64, early: bool) -> Result[Option[
-    ClientPsk], Error] {
+fn offered_psk(c: ClientConfig, saved: ClientSession, policy: TlsPolicy, group: Group, now: u64,
+    early: bool) -> Result[Option[ClientPsk], Error] {
+    if saved.group != group || saved.policy.profile != policy.profile || saved.policy.epoch !=
+        policy.epoch || saved.policy.public_classical != policy.public_classical || !permits_suite(
+        policy, saved.suite) {
+        return Ok(None)
+    }
     if now < saved.received || (now - saved.received) / 1000000000 >= saved.lifetime {
         return Ok(None)
     }
@@ -161,14 +171,21 @@ fn supports_early(p: TransportParameters, remembered: Inline[u64, 10]) -> bool n
     true
 }
 
-fn ticket_scope(name: Bytes, alpn: Bytes) -> Result[Bytes, Error] {
-    let mut out: Bytes = clone(b"hirsel quic v1 resumption\x00")
+fn ticket_scope(name: Bytes, alpn: Bytes, policy: TlsPolicy) -> Result[Bytes, Error] {
+    let mut out: Bytes = clone(b"hirsel quic v1 resumption v2\x00")
+    push_uint(mut out, profile_code(policy.profile), 1)
+    push_uint(mut out, policy.epoch, 8)
+    list.push(mut out, if policy.public_classical {
+        1u8
+    } else {
+        0u8
+    })
     push_vector(mut out, name, 2)?
     push_vector(mut out, alpn, 1)?
     Ok(take out)
 }
 
-const TICKET_METADATA_BYTES: u64 = 147
+const TICKET_METADATA_BYTES: u64 = 149
 
 // Room for the host ticket envelope and either TLS 1.3 PSK hash width.
 const TICKET_SEAL_OVERHEAD: u64 = 128
@@ -200,7 +217,8 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
     let ticket_nonce = bytes_at(random, Reader(at: 0, end: 16))
     let mut suffix = Reader(at: 16, end: 20)
     let age_add = read_uint(random, mut suffix, 4)?
-    let early_data = s.policy.replay_ns != 0 && s.policy.replay_entries != 0
+    let early_data = !strict(h.policy.profile) && s.policy.replay_ns != 0 &&
+        s.policy.replay_entries != 0
     let mut metadata: Bytes = list.with_capacity(TICKET_METADATA_BYTES)
     list.append(mut metadata, s.issuer)
     push_uint(mut metadata, host.mono_ns(s.clock), 8)
@@ -208,6 +226,7 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
     push_uint(mut metadata, selected_key.issued_at, 8)
     push_uint(mut metadata, lifetime, 4)
     push_uint(mut metadata, age_add, 4)
+    push_uint(mut metadata, int.widen(group_code(h.group)), 2)
     push_uint(mut metadata, int.widen(suite_code(h.suite)), 2)
     push_uint(mut metadata, if early_data {
         1u64
@@ -222,7 +241,7 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
         push_uint(mut metadata, value, 8)
     }
     let psk = tls.ticket_psk(master, ticket_nonce) ?=> |_| LocalFailure
-    let scope = ticket_scope(h.name, h.alpn)?
+    let scope = ticket_scope(h.name, h.alpn, h.policy)?
     let mut ticket: Bytes = list.with_capacity(TICKET_METADATA_BYTES + TICKET_SEAL_OVERHEAD)
     let _ = secret.ticket_seal(selected_key.protector.key, psk, scope, metadata,
         mut ticket) ?=> |_| LocalFailure
@@ -231,6 +250,7 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
 }
 
 type OpenTicket {
+    group: Group,
     psk: Secret,
     suite: schedule.Suite13,
     issuer: Bytes,
@@ -270,6 +290,7 @@ fn read_open_ticket(key_issued_at: u64, take psk: Secret, metadata: Bytes, wall:
     let key_issued = read_uint(metadata, mut r, 8)?
     let lifetime = read_uint(metadata, mut r, 4)?
     let age_add = read_uint(metadata, mut r, 4)?
+    let group = wire_group(read_uint(metadata, mut r, 2)?)?
     let suite = suite_from(int.narrow(read_uint(metadata, mut r, 2)?))?
     let early = read_uint(metadata, mut r, 1)?
     if key_issued != key_issued_at || issued_wall < key_issued || issued_wall > wall || (wall -
@@ -280,8 +301,8 @@ fn read_open_ticket(key_issued_at: u64, take psk: Secret, metadata: Bytes, wall:
     for i in 0u64 .. 10u64 {
         limits[i] = read_uint(metadata, mut r, 8)?
     }
-    Ok(OpenTicket(psk: take psk, suite: suite, issuer: take issuer, issued: issued, wall_age: wall -
-        issued_wall, age_add: age_add, early_data: early != 0, limits: limits))
+    Ok(OpenTicket(group: group, psk: take psk, suite: suite, issuer: take issuer, issued: issued,
+        wall_age: wall - issued_wall, age_add: age_add, early_data: early != 0, limits: limits))
 }
 
 fn admit_early(mut s: TicketServer, ticket: Bytes, now: u64, issued: u64) -> bool {
@@ -321,7 +342,7 @@ fn admit_early(mut s: TicketServer, ticket: Bytes, now: u64, issued: u64) -> boo
 }
 
 fn accept_psk(mut s: TicketServer, c: ServerConfig, wire: Bytes, offer: ClientOffer,
-    permit_early: bool) -> Result[Option[AcceptedPsk], Error] {
+    policy: TlsPolicy, group: Group, permit_early: bool) -> Result[Option[AcceptedPsk], Error] {
     let psk = match offer.psk {
         Some(value) => value,
         None => return Ok(None),
@@ -333,7 +354,7 @@ fn accept_psk(mut s: TicketServer, c: ServerConfig, wire: Bytes, offer: ClientOf
         Some(n) => clone(n),
         None => b"",
     }
-    let scope = ticket_scope(name, c.protocol)?
+    let scope = ticket_scope(name, c.protocol, policy)?
     let wall = host.wall_ms(s.clock)
     for i in 0u64 .. list.len(psk.identities) {
         let id = psk.identities[i]
@@ -341,7 +362,8 @@ fn accept_psk(mut s: TicketServer, c: ServerConfig, wire: Bytes, offer: ClientOf
             continue
         }
         let suite = suite_code(ticket.suite)
-        if !has_code(offer.suites, suite) || !offers_suite(c.suites, suite) {
+        if ticket.group != group || !permits_suite(policy, ticket.suite) || !has_code(offer.suites,
+            suite) || !offers_suite(c.suites, suite) {
             continue
         }
         let early = tls.early_secret(ticket.suite, ticket.psk) ?=> |_| LocalFailure

@@ -3,6 +3,8 @@ pub type Error: key =
     | UnexpectedMessage
     | IllegalParameter
     | MissingExtension
+    | EarlyDataForbidden
+    | UnsupportedGroup
     | UnsupportedExtension
     | ProtocolVersion
     | HandshakeFailure
@@ -23,6 +25,8 @@ pub fn error_code(error: Error) -> u64 noalloc {
         ProtocolViolation => 0x0a,
         LocalFailure => 0x01,
         UnexpectedMessage => 0x10a,
+        EarlyDataForbidden => 0x12f,
+        UnsupportedGroup => 0x128,
         HandshakeFailure => 0x128,
         PinMismatch => 0x12a,
         BadCertificate => 0x12a,
@@ -126,6 +130,27 @@ pub type Message {
     body: Bytes
 }
 
+const HELLO_BYTES: u64 = 8192
+
+const CERTIFICATE_BYTES: u64 = 61440
+
+const DER_BYTES: u64 = 24576
+
+const CERTIFICATES: u64 = 4
+
+const SIGNATURE_BYTES: u64 = 4627
+
+/// Total framed size, including the TLS handshake header.
+pub fn message_fits(kind: u8, size: u64) -> bool noalloc {
+    match kind {
+        1 => size <= HELLO_BYTES,
+        2 => size <= HELLO_BYTES,
+        11 => size <= CERTIFICATE_BYTES,
+        15 => size <= 8 + SIGNATURE_BYTES,
+        _ => size <= 16384,
+    }
+}
+
 /// Read one complete TLS handshake message from reassembled CRYPTO bytes.
 /// The caller retains incomplete data until the four-byte header and body arrive.
 pub fn read_message(data: Bytes, mut at: u64) -> Result[Message, Error] {
@@ -135,11 +160,17 @@ pub fn read_message(data: Bytes, mut at: u64) -> Result[Message, Error] {
     }
     let kind: u8 = int.narrow(read_uint(data, mut r, 1)?)
     let body = read_vector(data, mut r, 3)?
+    if !message_fits(kind, remaining(body) + 4) {
+        return Error(DecodeError)
+    }
     at = r.at
     Ok(Message(kind: kind, body: bytes_at(data, body)))
 }
 
 fn encode_message(kind: u8, body: Bytes) -> Result[Bytes, Error] {
+    if !message_fits(kind, list.len(body) + 4) {
+        return Error(LocalFailure)
+    }
     let mut out: Bytes = list.with_capacity(4 + list.len(body))
     list.push(mut out, kind)
     push_vector(mut out, body, 3)?

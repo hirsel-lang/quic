@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/quic",
-    version: "1.0.0",
+    version: "1.1.0",
     min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [
@@ -10,6 +10,8 @@ pkg_v1.Package(
         ("frame_write.hirsel", "codec"),
         ("tls_wire.hirsel", "handshake"),
         ("hello.hirsel", "handshake"),
+        ("profile.hirsel", "handshake"),
+        ("exchange.hirsel", "handshake"),
         ("ticket_wire.hirsel", "handshake"),
         ("tickets.hirsel", "handshake"),
         ("certificate.hirsel", "handshake"),
@@ -63,6 +65,7 @@ pkg_v1.Package(
             ("ticket_test_seams.hirsel", "handshake"),
             ("laws.hirsel", "laws"),
             ("initial_laws.hirsel", "laws"),
+            ("phase0_laws.hirsel", "laws"),
             ("authentication_laws.hirsel", "laws"),
             ("authentication_vectors.hirsel", "laws"),
             ("connection_laws.hirsel", "laws"),

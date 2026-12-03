@@ -121,6 +121,9 @@ fn reconnect_with_ticket(mut s: quic.Endpoint, random: Random, take ticket: hand
         cert_pin(old_digest()), None, ticket_transport(protocol), None, take ticket, false))
     let mut server_events: List[quic.Event] = list.new()
     let mut client_events: List[quic.Event] = list.new()
+    if let Some(_) = quic.peer_evidence(client, id) {
+        fail("evidence before Finished")
+    }
     let offered = ticket_flight(mut client, now)
     ticket_deliver(offered, mut s, CLIENT_ADDR, now, mut server_events)
     for event in server_events {
@@ -145,6 +148,26 @@ fn reconnect_with_ticket(mut s: quic.Endpoint, random: Random, take ticket: hand
     }
     if let None = quic.peer_pin(client, id) {
         fail("client never authenticated the resumed server")
+    }
+    let evidence = option.unwrap(quic.peer_evidence(client, id))
+    assert(evidence.resumed == resumed && !evidence.early_data && evidence.group == X25519)
+    assert(evidence.profile == Compatibility && evidence.revision == 1 && evidence.tls_version ==
+        0x0304)
+    if let Aes128GcmSha256 = evidence.suite {} else {
+        fail("wrong negotiated cipher")
+    }
+    assert(evidence.leaf_signature == Scheme(0x0403))
+    assert(evidence.alpn == string.as_bytes(protocol))
+    match evidence.issuer_signature {
+        AlgorithmIdentifier(alg) => assert(alg ==
+            b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"),
+        _ => fail("missing issuer algorithm"),
+    }
+    assert(evidence.verified_name == None)
+    if resumed {
+        assert(evidence.authentication == Psk && evidence.validation == TicketVerified)
+    } else {
+        assert(evidence.authentication == Pinned && evidence.validation == PinVerified)
     }
     let mut server_connected = false
     for event in server_events {
@@ -203,6 +226,11 @@ fn ticket_refusals_fall_back_to_an_authenticated_handshake(random: Random) -> Re
     let mut other = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "hq")
     let wrong_alpn = handshake.ticket_in_scope_for_law(saved, b"server", b"hq")
     reconnect_with_ticket(mut other, random, take wrong_alpn, 100 * MS, "server", "hq", false)
+    let mut rotated = handshake.compatibility()
+    rotated.epoch = 1
+    let mut next = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+    result.unwrap(quic.set_tls_policy(mut next, "h3", rotated))
+    reconnect_with_ticket(mut next, random, take saved, 120 * MS, "server", "h3", false)
     Ok(())
 }
 

@@ -2,7 +2,9 @@
 pub fn share_session_for_law(s: ClientSession) -> ClientSession {
     ClientSession(psk: secret.share(s.psk), ticket: clone(s.ticket), age_add: s.age_add,
         received: s.received, lifetime: s.lifetime, suite: s.suite, name: clone(s.name),
-        alpn: clone(s.alpn), pin: clone(s.pin), parameters: clone(s.parameters),
+        alpn: clone(s.alpn), group: s.group, policy: clone(s.policy),
+        leaf_signature: s.leaf_signature, issuer_signature: clone(s.issuer_signature),
+        name_verified: s.name_verified, pin: clone(s.pin), parameters: clone(s.parameters),
         early_data: s.early_data)
 }
 

@@ -2,7 +2,7 @@
 /// capacity setting. It caps what an unauthenticated peer can make the endpoint hold
 /// before the handshake completes: bytes ahead of the read position and one reassembled
 /// message. Past it the handshake is CRYPTO_BUFFER_EXCEEDED.
-const CRYPTO_LIMIT: u64 = 16384
+const CRYPTO_LIMIT: u64 = 65536
 
 pub fn ack_defaults() -> AckPolicy {
     AckPolicy(ack_every: 2, max_ack_delay: 2, ack_ranges: 64)
@@ -49,9 +49,9 @@ fn new_space(ranges: u64) -> Result[Space, Capacity] {
     Ok(Space(receive: None, send: None, next: 0, sent: list.with_capacity(8),
         received: take history, received_limit: ranges, discard_before: 0, largest: None,
         ack_pending: false, ack_due: None, ack_staged: false,
-        crypto_in: Reassembly(at: 0, data: b"", present: list.new()), crypto_out: b"",
-        crypto_committed: 0, flights: list.with_capacity(4), resend: list.with_capacity(4),
-        acked: list.with_capacity(4), probes: 0, largest_at: 0,
+        crypto_in: Reassembly(at: 0, contiguous: 0, data: b"", present: list.new()),
+        crypto_out: b"", crypto_committed: 0, flights: list.with_capacity(4),
+        resend: list.with_capacity(4), acked: list.with_capacity(4), probes: 0, largest_at: 0,
         ecn_in: codec.EcnCounts(ect0: 0, ect1: 0, ce: 0), token: b"", key_phase: false,
         challenge_out: b"", hold_data: false))
 }
@@ -103,7 +103,7 @@ fn discard(mut s: Space) {
     s.ack_pending = false
     s.ack_due = None
     s.ack_staged = false
-    s.crypto_in = Reassembly(at: 0, data: b"", present: list.new())
+    s.crypto_in = Reassembly(at: 0, contiguous: 0, data: b"", present: list.new())
     s.crypto_out = b""
     s.crypto_committed = 0
     list.clear(mut s.flights)
@@ -197,46 +197,54 @@ fn receive_crypto(mut r: Reassembly, offset: u64, data: Bytes) -> bool {
     if end - r.at > CRYPTO_LIMIT {
         return false
     }
-    if list.capacity(r.data) == 0 {
-        r.data = list.with_capacity(CRYPTO_LIMIT)
-        r.present = list.with_capacity(CRYPTO_LIMIT)
-        list.fill(mut r.data, CRYPTO_LIMIT, 0)
-        list.fill(mut r.present, CRYPTO_LIMIT, false)
+    let old = list.len(r.data)
+    if end - r.at > old {
+        let size = order.max(end - r.at, order.min(CRYPTO_LIMIT, order.max(1200, old * 2)))
+        let mut grown: Bytes = list.with_capacity(size)
+        let mut present: List[bool] = list.with_capacity(size)
+        list.fill(mut grown, size, 0)
+        list.fill(mut present, size, false)
+        for i in 0u64 .. old {
+            let p = r.at + i
+            grown[p % size] = r.data[p % old]
+            present[p % size] = r.present[p % old]
+        }
+        r.data = take grown
+        r.present = take present
     }
+    let size = list.len(r.data)
     for p in order.max(r.at, offset) .. end {
-        let i = p % CRYPTO_LIMIT
+        let i = p % size
         if !r.present[i] {
             r.data[i] = data[p - offset]
             r.present[i] = true
         }
     }
+    while r.contiguous - r.at < size && r.present[r.contiguous % size] {
+        r.contiguous += 1
+    }
     true
 }
 
 fn tls_message(mut r: Reassembly) -> Result[Option[Bytes], u64] {
-    if list.len(r.present) == 0 {
+    if r.contiguous - r.at < 4 {
         return Ok(None)
     }
+    let size = list.len(r.data)
     let mut len = 0u64
     for i in 1u64 .. 4 {
-        let p = (r.at + i) % CRYPTO_LIMIT
-        if !r.present[p] {
-            return Ok(None)
-        }
-        len = len * 256 + int.widen(r.data[p])
+        len = len * 256 + int.widen(r.data[(r.at + i) % size])
     }
     len += 4
-    if len > CRYPTO_LIMIT {
+    if len > CRYPTO_LIMIT || !handshake.message_fits(r.data[r.at % size], len) {
         return Error(0x0d)
     }
-    for i in 0u64 .. len {
-        if !r.present[(r.at + i) % CRYPTO_LIMIT] {
-            return Ok(None)
-        }
+    if r.contiguous - r.at < len {
+        return Ok(None)
     }
     let mut wire: Bytes = list.with_capacity(len)
     for _ in 0u64 .. len {
-        let p = r.at % CRYPTO_LIMIT
+        let p = r.at % size
         list.push(mut wire, r.data[p])
         r.present[p] = false
         r.at += 1

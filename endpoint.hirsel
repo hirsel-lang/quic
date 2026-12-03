@@ -142,6 +142,7 @@ fn heap_pop_due(mut h: DeadlineHeap, now: u64, mut out: List[u64]) {
 
 /// One listener profile, keyed by its ALPN protocol ID.
 type Listener {
+    policy: handshake.TlsPolicy,
     alpn: Bytes,
     default_identity: Option[handshake.Identity],
     identities: Map[String, handshake.Identity],
@@ -210,12 +211,14 @@ fn listeners(profiles: List[ListenerProfile]) -> Result[List[Listener], QuicErro
             }
         }
         let pages = receive_pages(p.transport)?
+        check_identity(p.identity)?
         let identity = match p.identity {
             Some(id) => Some(share_identity(id)),
             None => None,
         }
-        list.push(mut out, Listener(alpn: take alpn, default_identity: take identity,
-            identities: map.new(), transport: clone(p.transport), receive_pages: pages))
+        list.push(mut out, Listener(policy: handshake.compatibility(), alpn: take alpn,
+            default_identity: take identity, identities: map.new(), transport: clone(p.transport),
+            receive_pages: pages))
     }
     Ok(take out)
 }
@@ -519,7 +522,8 @@ pub fn connect_with_address_token(mut e: Endpoint, now: u64, to: Addr, take name
     take pins: List[handshake.Pin], take identity: Option[handshake.Identity],
     take t: TransportConfig, take token: Option[AddressToken]) -> Result[ConnectionHandle,
     QuicError] {
-    dial(mut e, now, to, take name, take pins, take identity, take t, take token, None, false)
+    dial(mut e, now, to, take name, take pins, take identity, take t, take token, None, false,
+        handshake.compatibility())
 }
 
 /// Consume a scoped ticket. The caller opts in before sending any early stream data.
@@ -528,13 +532,22 @@ pub fn connect_resuming(mut e: Endpoint, now: u64, to: Addr, take name: String, 
     take token: Option[AddressToken], take ticket: handshake.ClientSession, early_data: bool) ->
     Result[ConnectionHandle, QuicError] {
     dial(mut e, now, to, take name, take pins, take identity, take t, take token, Some(take ticket),
-        early_data)
+        early_data, handshake.compatibility())
+}
+
+/// Select the TLS policy for this dial, including optional address and session tokens.
+pub fn connect_with_policy(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
+    handshake.Pin], take identity: Option[handshake.Identity], take t: TransportConfig,
+    take token: Option[AddressToken], take ticket: Option[handshake.ClientSession],
+    early_data: bool, policy: handshake.TlsPolicy) -> Result[ConnectionHandle, QuicError] {
+    dial(mut e, now, to, take name, take pins, take identity, take t, take token, take ticket,
+        early_data, policy)
 }
 
 fn dial(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[handshake.Pin],
     take identity: Option[handshake.Identity], take t: TransportConfig, take token: Option[
-    AddressToken], take ticket: Option[handshake.ClientSession], early_data: bool) -> Result[
-    ConnectionHandle, QuicError] {
+    AddressToken], take ticket: Option[handshake.ClientSession], early_data: bool,
+    policy: handshake.TlsPolicy) -> Result[ConnectionHandle, QuicError] {
     let incoming_token = match take token {
         Some(AddressToken(peer, name: origin, wire: take wire)) if peer == to && origin == name =>
             take wire,
@@ -556,7 +569,7 @@ fn dial(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
     reserve_cids(mut c.streams, e.config.cid.active_cids) ?=> Capacity
     reserve_pool(mut c.streams, pages) ?=> Capacity
     start_client(mut c, e.random, e.config.max_mtu, take name, take pins, take identity,
-        take ticket, now, early_data)?
+        take ticket, now, early_data, policy)?
     add_connection(mut e, take c)
     Ok(handle)
 }
@@ -632,10 +645,29 @@ fn slot_at(e: Endpoint, id: ConnectionHandle) -> Option[u64] noalloc {
     None
 }
 
+/// Select the policy for new handshakes on this ALPN. Changing its epoch
+/// prevents previously issued tickets from resuming under the new policy.
+pub fn set_tls_policy(mut e: Endpoint, alpn: String, policy: handshake.TlsPolicy) -> Result[(),
+    QuicError] {
+    let i = profile_at(e, alpn)?
+    e.profiles[i].policy = clone(policy)
+    Ok(())
+}
+
+fn check_identity(id: Option[handshake.Identity]) -> Result[(), QuicError] {
+    if let Some(identity) = id {
+        if !handshake.identity_fits(identity) {
+            return Error(Config)
+        }
+    }
+    Ok(())
+}
+
 /// Set or clear the default identity for new handshakes under this ALPN.
 pub fn set_identity(mut e: Endpoint, alpn: String, take id: Option[handshake.Identity]) -> Result[
     (), QuicError] {
     let i = profile_at(e, alpn)?
+    check_identity(id)?
     e.profiles[i].default_identity = take id
     Ok(())
 }
@@ -646,6 +678,7 @@ pub fn set_identity(mut e: Endpoint, alpn: String, take id: Option[handshake.Ide
 pub fn set_sni_identity(mut e: Endpoint, alpn: String, name: String, take id: Option[
     handshake.Identity]) -> Result[(), QuicError] {
     let i = profile_at(e, alpn)?
+    check_identity(id)?
     let host = match std.string.strip_prefix(name, "*.") {
         Some(suffix) => suffix,
         None => view name,
@@ -687,6 +720,19 @@ pub fn server_name(e: Endpoint, id: ConnectionHandle) -> Option[String] {
         Server => clone(c.server_name),
         Client => None,
     }
+}
+
+pub fn peer_evidence(e: Endpoint, id: ConnectionHandle) -> Option[handshake.PeerEvidence] {
+    let Some(i) = slot_at(e, id) else {
+        return None
+    }
+    let Some(c) = e.connections[i] else {
+        return None
+    }
+    let Some(h) = c.tls else {
+        return None
+    }
+    handshake.peer_evidence(h)
 }
 
 pub fn peer_pin(e: Endpoint, id: ConnectionHandle) -> Option[handshake.Pin] {

@@ -166,6 +166,7 @@ type SendKeys {
 
 type Reassembly {
     at: u64,
+    contiguous: u64,
     data: Bytes,
     present: List[bool]
 }

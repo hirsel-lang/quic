@@ -181,7 +181,7 @@ pub opaque type CryptoReader {
 }
 
 pub fn crypto_reader() -> CryptoReader {
-    CryptoReader(stream: Reassembly(at: 0, data: b"", present: list.new()))
+    CryptoReader(stream: Reassembly(at: 0, contiguous: 0, data: b"", present: list.new()))
 }
 
 /// Deliver CRYPTO `data` at `offset`; false when it passes the stream's buffer
@@ -220,4 +220,15 @@ pub fn received_frames(e: Endpoint) -> (bool, bool, bool) {
         }
     }
     (stream, ack, max_data)
+}
+
+pub fn unvalidated_credit(e: Endpoint, peer: Addr) -> Option[u64] {
+    for slot in e.connections {
+        if let Some(c) = slot {
+            if c.peer == peer && !c.validated {
+                return Some(amplification_room(c))
+            }
+        }
+    }
+    None
 }
