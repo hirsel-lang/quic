@@ -124,6 +124,7 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
     let mut released: List[CidKey] = list.new()
     if let Some(mut c) = e.connections[i] {
         let before = established(c)
+        let mtu_before = c.mtu.size
         let awaiting = match c.side {
             Server => !before,
             Client => false,
@@ -131,6 +132,7 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
         c.streams.datagram_room = e.datagram_room
         let outcome = receive_known(mut c, now, from, datagram_len, mut credit, h, mut wire,
             mut e.plain, e.profiles, e.random, e.config.max_mtu, ecn, mut e.tickets, mut events)
+        report_mtu_change(c, mtu_before, int.widen(e.config.max_mtu), mut events)
         e.datagram_room = c.streams.datagram_room
         dropped_many(mut e.drops, DatagramBuffer, replace(mut c.streams.datagrams_refused, 0))
         released = replace(mut c.streams.cids.released, list.new())

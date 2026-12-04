@@ -5,7 +5,7 @@ type Stateless {
 
 type Staged =
     StatelessReply
-    | Packet(slot: u64, handle: ConnectionHandle, kind: codec.PacketKind, to: Addr,
+    | Packet(slot: u64, handle: ConnectionHandle, kind: codec.PacketKind, to: Addr, mtu_epoch: u64,
         packet: StagedPacket)
 
 const NO_SLOT: u64 = 0xffffffffffffffff
@@ -837,7 +837,9 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
             if open_life(c) && c.streams.writers_due {
                 wake_writers(mut c.streams, c.handle, mut events)
             }
+            let mtu_before = c.mtu.size
             wake = recovery_due(mut c, now, mut events)
+            report_mtu_change(c, mtu_before, int.widen(e.config.max_mtu), mut events)
             report_limit(mut c, mut events)
         }
         if expired(e.connections[slot], now) {

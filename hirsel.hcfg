@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/quic",
-    version: "1.1.0",
+    version: "1.2.0",
     min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [
@@ -19,6 +19,7 @@ pkg_v1.Package(
         ("handshake.hirsel", "handshake"),
         ("transport_parameters.hirsel", "handshake"),
         ("recovery.hirsel", "recovery"),
+        ("mtu_recovery.hirsel", "recovery"),
         ("bbr2.hirsel", "recovery"),
         ("connection.hirsel", "quic"),
         ("space.hirsel", "quic"),

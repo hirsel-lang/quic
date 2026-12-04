@@ -484,3 +484,86 @@ fn rebind_validates_new_path(tasks: Tasks) -> Result[(), ()] waits {
     port_rebind(tasks)
     Ok(())
 }
+
+fn rebind_with_old_mtu_probe(new_client: Addr, new_room: u64) {
+    let (client0, server0, c) = mtu_pair(NewReno)
+    let mut client = take client0
+    let mut server = take server0
+    let mut path: List[Datagram] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let low = raise_run(mut client, mut server, mut now, 10000 * MS, RAISE_MTU_LOW, 0, mut path,
+        mut at_client, mut at_server)
+    let s = option.unwrap(low.server_connection)
+    assert(quic.max_datagram_payload(server, s) == RAISE_PAYLOAD_LOW)
+    let at = option.unwrap(low.server_wake)
+    let mut delayed: Bytes = b""
+    for (to, wire) in capture_to(mut server, at) {
+        if list.len(wire) == RAISE_MTU_CEILING {
+            assert(to == CLIENT_ADDR && delayed == b"")
+            delayed = clone(wire)
+        }
+    }
+    assert(delayed != b"")
+    let migrated = at + MS
+    result.unwrap(offer_mtu_datagram(mut client, c, 512))
+    let mut arrived = 0u64
+    for (_, wire) in capture_to(mut client, migrated) {
+        if list.len(wire) <= 1200 {
+            arrived += list.len(wire)
+            hand(mut server, migrated, new_client, wire, mut at_server)
+        }
+    }
+    let (peer, validated, _, _, _) = server_path(server, s)
+    assert(peer == new_client && !validated && arrived >= 400)
+    let mut rooms: List[u64] = list.new()
+    for event in at_server {
+        if let DatagramRoomChanged(c: h, room: room) = event {
+            assert(h == s)
+            list.push(mut rooms, room)
+        }
+    }
+    if new_room == RAISE_PAYLOAD_LOW {
+        assert(list.len(rooms) == 0)
+    } else {
+        assert(rooms == [new_room])
+    }
+    list.clear(mut at_server)
+    assert(quic.max_datagram_payload(server, s) == new_room)
+    let mut sent = 0u64
+    for (to, wire) in capture_to(mut server, migrated + MS) {
+        assert(to == new_client && list.len(wire) <= 1200)
+        sent += list.len(wire)
+        hand(mut client, migrated + 2 * MS, SERVER_ADDR, wire, mut at_client)
+    }
+    assert(sent >= 1200 && sent <= 3 * arrived)
+    for (_, wire) in capture_to(mut client, migrated + 3 * MS) {
+        hand(mut server, migrated + 4 * MS, new_client, wire, mut at_server)
+    }
+    let (active, confirmed_path, _, _, _) = server_path(server, s)
+    assert(active == new_client && confirmed_path)
+    // The old relay releases the previously committed probe. Its genuine ACK arrives
+    // after the new address is validated and must have no effect on the new path's MTU.
+    hand(mut client, migrated + 5 * MS, SERVER_ADDR, delayed, mut at_client)
+    let mut returned = false
+    for (_, wire) in capture_to(mut client, migrated + 10 * MS) {
+        returned = true
+        hand(mut server, migrated + 11 * MS, new_client, wire, mut at_server)
+    }
+    assert(returned && quic.max_datagram_payload(server, s) == new_room)
+    for event in at_server {
+        if let DatagramRoomChanged(..) = event {
+            fail("an old-path ACK changed the new path's room")
+        }
+    }
+}
+
+/// IP migration resets application room. Port-only rebinding retains it. Neither can
+/// validate a higher MTU from a probe sent to the old address.
+@test
+fn path_mtu_migration_invalidates_old_probes() -> Result[(), ()] {
+    rebind_with_old_mtu_probe(Addr(ip: CLIENT_ADDR.ip, port: 24103), RAISE_PAYLOAD_LOW)
+    rebind_with_old_mtu_probe(MOVED_CLIENT, BASE_PAYLOAD)
+    Ok(())
+}

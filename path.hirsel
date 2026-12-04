@@ -49,13 +49,16 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
     }
     list.clear(mut c.application.challenge_out)
     if from == prior {
+        reset_mtu(mut c, c.mtu.size)
         c.peer = from
         settle_path(mut c)
         return
     }
     if from.ip != c.peer.ip {
-        reset_mtu(mut c)
+        reset_mtu(mut c, BASE_MTU)
         recovery.new_path(mut c.recovery)
+    } else {
+        reset_mtu(mut c, c.mtu.size)
     }
     c.peer = from
     c.validated = false
@@ -195,8 +198,8 @@ fn stage_path_replies(mut staged: List[Staged], mut c: Connection, slot: u64, no
         let p = StagedPacket(number: number, size: size, crypto_at: at, crypto_end: at,
             resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
             path_reply: Some(i), mtu_probe: false, stream: false, frame_start: 0, frame_len: 0)
-        list.push(mut staged,
-            Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to, packet: p))
+        list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to,
+            mtu_epoch: recovery.mtu_epoch(c.recovery), packet: p))
         list.push(mut tx, Transmit(to: reply.to, at: start, len: size, ecn: ecn, send_at: now))
         if reply.to == c.peer {
             current_room -= order.min(current_room, size)
@@ -220,6 +223,7 @@ fn path_maintenance(mut c: Connection, now: u64) {
         }
     }
     if let Some(prior) = give_up {
+        reset_mtu(mut c, c.mtu.size)
         c.peer = prior
         settle_path(mut c)
     }

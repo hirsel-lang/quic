@@ -76,6 +76,7 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
     }
     let handle = c.handle
     let peer = c.peer
+    let mtu_epoch = recovery.mtu_epoch(c.recovery)
     let server = match c.side {
         Server => true,
         Client => false,
@@ -122,7 +123,14 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
             let before = list.len(out)
             let before_staged = list.len(staged)
             let avail = list.capacity(out) - before
-            let level_limit = order.min(limit, room)
+            // The first 1-RTT PTO packet must fit the base path even when every queued
+            // DATAGRAM exceeds it. Its ACK can settle larger losses on a shrunken path.
+            let probe_limit = if level == 2 && probe && probed == 0 && is_confirmed && c.validated {
+                order.min(limit, BASE_MTU)
+            } else {
+                limit
+            }
+            let level_limit = order.min(probe_limit, room)
             let mut send = recovery.window_allows(c.recovery, pending, limit)
             if send {
                 if let Some(at) = recovery.pacing_delay(c.recovery, now, pending, limit) {
@@ -143,14 +151,16 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
             let (size, more, eliciting) = match level {
                 0 => stage_level(mut staged, mut staged_frames, mut c.initial, mut c.streams,
                     is_confirmed, server, Initial, c.peer_id, c.local_id, false, None, now, send,
-                    probe, ecn, slot, handle, peer, level_limit, mut c.tx_payload, mut out, mut tx),
+                    probe, ecn, slot, handle, peer, mtu_epoch, level_limit, mut c.tx_payload,
+                    mut out, mut tx),
                 1 => stage_level(mut staged, mut staged_frames, mut c.encrypted, mut c.streams,
                     is_confirmed, server, Handshake, c.peer_id, c.local_id, false, None, now, send,
-                    probe, ecn, slot, handle, peer, level_limit, mut c.tx_payload, mut out, mut tx),
+                    probe, ecn, slot, handle, peer, mtu_epoch, level_limit, mut c.tx_payload,
+                    mut out, mut tx),
                 _ => stage_level(mut staged, mut staged_frames, mut c.application, mut c.streams,
                     is_confirmed, server, application_kind, c.peer_id, c.local_id, done, None, now,
-                    send, probe, ecn, slot, handle, peer, level_limit, mut c.tx_payload, mut out,
-                    mut tx),
+                    send, probe, ecn, slot, handle, peer, mtu_epoch, level_limit, mut c.tx_payload,
+                    mut out, mut tx),
             }
             if list.len(staged) == before_staged && avail < level_limit && level_wants_send(c,
                 level, send, probe, done, server, level_limit) {
@@ -194,15 +204,15 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
     if application_ready {
         let _ = stage_level(mut staged, mut staged_frames, mut c.application, mut c.streams,
             is_confirmed, server, OneRtt, c.peer_id, c.local_id, false, closing, now, false, false,
-            0, slot, handle, peer, limit, mut c.tx_payload, mut out, mut tx)
+            0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
     } else if let Some(_) = c.encrypted.send {
         let _ = stage_level(mut staged, mut staged_frames, mut c.encrypted, mut c.streams,
             is_confirmed, server, Handshake, c.peer_id, c.local_id, false, closing, now, false,
-            false, 0, slot, handle, peer, limit, mut c.tx_payload, mut out, mut tx)
+            false, 0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
     } else {
         let _ = stage_level(mut staged, mut staged_frames, mut c.initial, mut c.streams,
             is_confirmed, server, Initial, c.peer_id, c.local_id, false, closing, now, false, false,
-            0, slot, handle, peer, limit, mut c.tx_payload, mut out, mut tx)
+            0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
     }
     list.len(staged) == before_staged && avail < limit
 }
@@ -212,8 +222,8 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
 fn stage_level(mut staged: List[Staged], mut staged_frames: List[SentFrame], mut s: Space,
     mut st: Streams, is_confirmed: bool, server: bool, kind: codec.PacketKind, dest: Bytes,
     source: Bytes, done: bool, closing: Option[CloseFrame], now: u64, send: bool, probe: bool,
-    ecn: u8, slot: u64, handle: ConnectionHandle, peer: Addr, mtu: u64, mut payload: Bytes,
-    mut out: Bytes, mut tx: List[Output]) -> (u64, bool, bool) {
+    ecn: u8, slot: u64, handle: ConnectionHandle, peer: Addr, mtu_epoch: u64, mtu: u64,
+    mut payload: Bytes, mut out: Bytes, mut tx: List[Output]) -> (u64, bool, bool) {
     let start = list.len(out)
     let limit = order.min(mtu, list.capacity(out) - start)
     if list.len(tx) == list.capacity(tx) {
@@ -235,7 +245,8 @@ fn stage_level(mut staged: List[Staged], mut staged_frames: List[SentFrame], mut
     stage_stream_offsets(mut st, staged_frames, p.frame_start, p.frame_len)
     let more = p.frame_len > 0
     let eliciting = p.eliciting
-    list.push(mut staged, Packet(slot: slot, handle: handle, kind: kind, to: peer, packet: p))
+    list.push(mut staged,
+        Packet(slot: slot, handle: handle, kind: kind, to: peer, mtu_epoch: mtu_epoch, packet: p))
     list.push(mut tx,
         Transmit(to: peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now))
     (size, more, eliciting)
@@ -422,8 +433,8 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
     false
 }
 
-fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, to: Addr, p: StagedPacket,
-    staged_frames: List[SentFrame]) -> bool {
+fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, to: Addr, mtu_epoch: u64,
+    p: StagedPacket, staged_frames: List[SentFrame]) -> bool {
     if to == c.peer {
         c.path_sent = int.saturating_add(c.path_sent, p.size)
         if p.challenge {
@@ -464,15 +475,22 @@ fn commit_packet(mut c: Connection, now: u64, kind: codec.PacketKind, to: Addr, 
         Server => true,
         Client => false,
     }
+    let on_path = to == c.peer && c.validated && mtu_epoch == recovery.mtu_epoch(c.recovery)
     if open_life(c) && (p.eliciting || (kind == Initial && !server)) {
         // B.4: a padded Initial counts in flight even when it only acknowledges. A
         // packet that is neither is never retransmitted nor counted, so it is not
         // tracked: a receive-only peer never acknowledges it.
         let ect = recovery.ecn_mark(c.recovery) != 0
+        let evidence = if on_path && kind == OneRtt && !c.application.hold_data &&
+            recovery.confirmed(c.recovery) && p.path_reply == None {
+            Some(mtu_epoch)
+        } else {
+            None
+        }
         recovery.on_sent(mut c.recovery, now, space_index(packet_level(kind)), p.number, p.size,
-            p.eliciting, true, ect, p.mtu_probe)
+            p.eliciting, true, ect, p.mtu_probe, evidence)
     }
-    if p.mtu_probe {
+    if p.mtu_probe && on_path {
         c.mtu.probe = Some(p.number)
         c.mtu.trying = p.size
     }
@@ -523,14 +541,15 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
             StatelessReply => {
                 replies += 1
             },
-            Packet(slot: slot, handle: handle, kind: kind, to: to, packet: p) => {
+            Packet(slot: slot, handle: handle, kind: kind, to: to, mtu_epoch: mtu_epoch,
+                packet: p) => {
                 let mut more_work = false
                 let mut matched = false
                 let is_last_for_slot = next_staged_slot(e.staged, i, limit) != slot
                 if let Some(mut c) = e.connections[slot] {
                     if c.handle == handle {
                         matched = true
-                        if commit_packet(mut c, now, kind, to, p, e.staged_frames) {
+                        if commit_packet(mut c, now, kind, to, mtu_epoch, p, e.staged_frames) {
                             slot_dropped_initial = true
                         }
                         if is_last_for_slot {

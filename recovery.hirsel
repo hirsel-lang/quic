@@ -49,6 +49,7 @@ type Sent {
     in_flight: bool,
     ect: bool,
     probe: bool,
+    mtu_epoch: Option[u64],
     delivery: Option[BbrSample]
 }
 
@@ -111,6 +112,7 @@ pub opaque type Recovery {
     tokens: u64,
     refilled: Option[u64],
     collapsed: bool,
+    mtu: MtuRecovery,
     newly_buf: List[Sent],
     lost_buf: List[Sent],
     ack_range_checks: u64
@@ -136,8 +138,8 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         cubic: Cubic(w_max: 0, k_ms: 0, epoch: None, cwnd_epoch: 0, w_est: 0, prior: 0),
         hystart: Hystart(phase: SlowStart, window_end: None, last_min: None, current_min: None,
         samples: 0), bbr: bbr_new(0, initial), ecn: Testing, next_seq: 0, tokens: BURST_PACKETS *
-        mss, refilled: None, collapsed: false, newly_buf: list.new(), lost_buf: list.new(),
-        ack_range_checks: 0)
+        mss, refilled: None, collapsed: false, mtu: new_mtu_recovery(), newly_buf: list.new(),
+        lost_buf: list.new(), ack_range_checks: 0)
 }
 
 /// Total ACK-range comparisons performed by `on_ack`.
@@ -181,12 +183,15 @@ pub fn new_path(mut r: Recovery) {
 
 /// RFC 9002 §7.2: max_datagram_size follows the path MTU that DPLPMTUD validates (QUIC-1),
 /// so the minimum window, the pacer's burst and every increase scale with it.
-pub fn set_mss(mut r: Recovery, mss: u64) {
+/// A size change or a path change starts a fresh observation epoch.
+pub fn set_mss(mut r: Recovery, mss: u64) noalloc {
     r.mss = mss
+    r.mtu.epoch += 1
+    clear_mtu_evidence(mut r.mtu)
+    r.collapsed = false
 }
 
-/// Whether persistent congestion was declared since the last call: the signal that resets
-/// a raised path MTU (RFC 8899 §4.3).
+/// Whether persistent congestion was declared on the current MTU epoch since the last call.
 pub fn take_collapse(mut r: Recovery) -> bool {
     let collapsed = r.collapsed
     r.collapsed = false
@@ -305,9 +310,10 @@ fn shift(value: u64, n: u64) -> u64 noalloc {
 }
 
 /// A.5 and B.4. Packets are recorded in the order they are sent. A `probe` is a path MTU
-/// probe, whose loss is no congestion signal (RFC 9000 §14.4).
+/// probe, whose loss is no congestion signal (RFC 9000 §14.4). A packet committed to
+/// the confirmed, validated path carries its MTU observation epoch.
 pub fn on_sent(mut r: Recovery, now: u64, space: u64, number: u64, size: u64, eliciting: bool,
-    in_flight: bool, ect: bool, probe: bool) {
+    in_flight: bool, ect: bool, probe: bool, path_epoch: Option[u64]) {
     let seq = r.next_seq
     r.next_seq += 1
     let prev = r.tracks[space].last_number
@@ -320,7 +326,7 @@ pub fn on_sent(mut r: Recovery, now: u64, space: u64, number: u64, size: u64, el
     }
     list.push(mut r.tracks[space].sent, Sent(number: number, prev: prev, seq: seq, time: now,
         size: size, eliciting: eliciting, in_flight: in_flight, ect: ect, probe: probe,
-        delivery: delivery))
+        mtu_epoch: path_epoch, delivery: delivery))
     if let CubicHystart = r.algorithm {
         if let None = r.hystart.window_end {
             if hystart_active(r) {
@@ -357,6 +363,10 @@ pub fn on_ack(mut r: Recovery, mut acked: List[u64], mut lost: List[u64], now: u
     ranges: List[codec.AckRange], delay: u64, ecn: Option[codec.EcnCounts]) {
     if list.len(ranges) == 0 {
         return
+    }
+    if space == APPLICATION {
+        expire_mtu_evidence(mut r, now)
+        mtu_late_ack(mut r.mtu, ranges)
     }
     let largest = ranges[0].largest
     r.tracks[space].largest = Some(match r.tracks[space].largest {
@@ -416,6 +426,9 @@ pub fn on_ack(mut r: Recovery, mut acked: List[u64], mut lost: List[u64], now: u
     }
     for p in r.lost_buf {
         list.push(mut lost, p.number)
+    }
+    if space == APPLICATION {
+        note_mtu_delivery(mut r)
     }
     on_acked(mut r, now, sampled, marks)
     if peer_validated(r) {
@@ -511,6 +524,7 @@ fn on_lost(mut r: Recovery, now: u64) {
     let mut last_bbr_loss: Option[u64] = None
     for i in 0u64 .. list.len(r.lost_buf) {
         let p = r.lost_buf[i]
+        note_mtu_loss(mut r, p)
         if p.in_flight {
             r.in_flight -= p.size
         }
@@ -537,7 +551,7 @@ fn on_lost(mut r: Recovery, now: u64) {
     let duration = (r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY) + r.max_ack_delay) *
         PERSISTENT_THRESHOLD
     let mut previous: Option[u64] = None
-    let mut start: Option[u64] = None
+    let mut start: Option[(u64, bool)] = None
     for i in 0u64 .. list.len(r.lost_buf) {
         let p = r.lost_buf[i]
         if p.time <= first {
@@ -556,15 +570,15 @@ fn on_lost(mut r: Recovery, now: u64) {
         if p.eliciting && !p.probe {
             match start {
                 None => {
-                    start = Some(p.time)
+                    start = Some((p.time, mtu_path_packet(r, p)))
                 },
-                Some(s) => {
+                Some((s, active_path)) => {
                     if p.time - s > duration {
                         r.window = 2 * r.mss
                         r.recovery_start = None
                         r.cubic.epoch = None
                         r.bbr = bbr_new(r.next_seq, r.window)
-                        r.collapsed = true
+                        r.collapsed = active_path && mtu_path_packet(r, p)
                         return
                     }
                 },
@@ -979,6 +993,9 @@ fn set_timer(mut r: Recovery, now: u64) noalloc {
 /// the probe a TimeoutProbe asks for.
 pub fn on_timeout(mut r: Recovery, mut lost: List[u64], now: u64) -> TimeoutOutcome {
     if let Some((_, space)) = loss_time_space(r) {
+        if space == APPLICATION {
+            expire_mtu_evidence(mut r, now)
+        }
         detect_lost(mut r, now, space)
         on_lost(mut r, now)
         set_timer(mut r, now)

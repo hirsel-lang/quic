@@ -1,0 +1,135 @@
+/// The QUIC minimum UDP payload size and DPLPMTUD base (RFC 9000 §14).
+pub const BASE_MTU: u64 = 1200
+
+// RFC 8899 §4.3 permits using excessive loss at a specific size as a black-hole
+// signal. Require three loss bursts spaced by at least one RTT of send time and
+// an ACK of a smaller packet sent during that episode.
+const MTU_LOSS_BURSTS: u64 = 3
+
+const MTU_EVIDENCE_PTOS: u64 = 3
+
+type MtuLoss {
+    number: u64,
+    seq: u64,
+    time: u64,
+    size: u64
+}
+
+type MtuDelivery {
+    seq: u64,
+    size: u64
+}
+
+type MtuRecovery {
+    epoch: u64,
+    losses: List[MtuLoss],
+    delivery: Option[MtuDelivery]
+}
+
+fn new_mtu_recovery() -> MtuRecovery {
+    MtuRecovery(epoch: 0, losses: list.with_capacity(MTU_LOSS_BURSTS), delivery: None)
+}
+
+fn clear_mtu_evidence(mut r: MtuRecovery) noalloc {
+    list.clear(mut r.losses)
+    r.delivery = None
+}
+
+pub fn mtu_epoch(r: Recovery) -> u64 noalloc {
+    r.mtu.epoch
+}
+
+fn mtu_path_packet(r: Recovery, p: Sent) -> bool noalloc {
+    p.mtu_epoch == Some(r.mtu.epoch) && p.eliciting && !p.probe
+}
+
+fn expire_mtu_evidence(mut r: Recovery, now: u64) noalloc {
+    let n = list.len(r.mtu.losses)
+    if n > 0 && now - r.mtu.losses[n - 1].time > MTU_EVIDENCE_PTOS * pto(r) {
+        clear_mtu_evidence(mut r.mtu)
+    }
+}
+
+fn note_mtu_loss(mut r: Recovery, p: Sent) {
+    if p.size <= BASE_MTU || p.size > r.mss || !mtu_path_packet(r, p) {
+        return
+    }
+    let n = list.len(r.mtu.losses)
+    if n > 0 && p.time < r.mtu.losses[n - 1].time + order.max(r.smoothed_rtt, GRANULARITY) {
+        return
+    }
+    if n == MTU_LOSS_BURSTS {
+        let _ = list.remove(mut r.mtu.losses, 0)
+    }
+    list.push(mut r.mtu.losses, MtuLoss(number: p.number, seq: p.seq, time: p.time, size: p.size))
+}
+
+fn smallest_mtu_loss(r: MtuRecovery) -> u64 noalloc {
+    let mut smallest = 0xffffffffffffffffu64
+    for p in r.losses {
+        smallest = order.min(smallest, p.size)
+    }
+    smallest
+}
+
+// ACK ranges descend by packet number. These samples outlive the recovery records,
+// so a delayed ACK can still disprove a recorded loss without retaining the flight.
+fn acknowledges(ranges: List[codec.AckRange], number: u64) -> bool noalloc {
+    let mut lo = 0u64
+    let mut hi = list.len(ranges)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let range = ranges[mid]
+        if number > range.largest {
+            hi = mid
+        } else if number < range.smallest {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+fn mtu_late_ack(mut r: MtuRecovery, ranges: List[codec.AckRange]) noalloc {
+    for i in 0u64 .. list.len(r.losses) {
+        if acknowledges(ranges, r.losses[i].number) {
+            clear_mtu_evidence(mut r)
+            return
+        }
+    }
+}
+
+fn note_mtu_delivery(mut r: Recovery) noalloc {
+    if list.len(r.mtu.losses) == 0 {
+        return
+    }
+    let first = r.mtu.losses[0].seq
+    let smallest = smallest_mtu_loss(r.mtu)
+    for p in r.newly_buf {
+        if p.seq <= first || !mtu_path_packet(r, p) {
+            continue
+        }
+        if p.size >= smallest {
+            clear_mtu_evidence(mut r.mtu)
+            return
+        }
+        if let Some(delivered) = r.mtu.delivery {
+            if delivered.seq > first && delivered.size < p.size {
+                continue
+            }
+        }
+        r.mtu.delivery = Some(MtuDelivery(seq: p.seq, size: p.size))
+    }
+}
+
+pub fn mtu_black_hole(r: Recovery, now: u64) -> bool noalloc {
+    if list.len(r.mtu.losses) < MTU_LOSS_BURSTS || now - r.mtu.losses[MTU_LOSS_BURSTS - 1].time >
+        MTU_EVIDENCE_PTOS * pto(r) {
+        return false
+    }
+    match r.mtu.delivery {
+        Some(p) => p.seq > r.mtu.losses[0].seq && p.size < smallest_mtu_loss(r.mtu),
+        None => false,
+    }
+}

@@ -3,7 +3,7 @@
 // carried, starting from the base every QUIC path carries.
 /// RFC 9000 §14 and RFC 8899 §5.1.2's BASE_PLPMTU: the 1,200-byte datagram every QUIC path
 /// carries, and RFC 9002 §7.2's max_datagram_size until a probe raises it.
-const BASE_MTU: u64 = 1200
+const BASE_MTU: u64 = recovery.BASE_MTU
 
 pub type DatagramExpiry: cross = SmoothedRtt | DurationNs(u64)
 
@@ -122,23 +122,17 @@ fn next_probe(c: Connection, mtu: u64) -> Option[u64] noalloc {
     Some(high)
 }
 
-/// Start over at the base size: a new path (RFC 9000 §14.2.1), or a black hole that
-/// persistent congestion reveals above it (RFC 8899 §4.3).
-fn reset_mtu(mut c: Connection) {
+/// Start a fresh search on the current path. A new IP or a black hole returns to the
+/// base size. Port rebinding can retain the size but invalidates outstanding probes.
+fn reset_mtu(mut c: Connection, size: u64) {
     c.mtu = base_mtu()
-    recovery.set_mss(mut c.recovery, BASE_MTU)
+    c.mtu.size = size
+    recovery.set_mss(mut c.recovery, size)
 }
 
-/// Settle the probe in flight against an ACK's verdict. A probe's loss says nothing about
-/// congestion (RFC 9000 §14.4), so recovery does not react to it.
-fn settle_mtu(mut c: Connection, now: u64, index: u64, acked: List[u64], lost: List[u64]) {
-    if recovery.take_collapse(mut c.recovery) && c.mtu.size > BASE_MTU {
-        reset_mtu(mut c)
-        return
-    }
-    if index != recovery.APPLICATION {
-        return
-    }
+/// Settle the probe in flight against recovery's verdict. Probe loss refutes the
+/// candidate size without contributing to congestion or to the black-hole detector.
+fn settle_mtu_probe(mut c: Connection, now: u64, acked: List[u64], lost: List[u64]) {
     let Some(n) = c.mtu.probe else {
         return
     }
@@ -169,6 +163,21 @@ fn settle_mtu(mut c: Connection, now: u64, index: u64, acked: List[u64], lost: L
             }
             return
         }
+    }
+}
+
+fn settle_mtu(mut c: Connection, now: u64, index: u64, acked: List[u64], lost: List[u64]) {
+    let collapsed = recovery.take_collapse(mut c.recovery)
+    if index != recovery.APPLICATION || !c.validated {
+        return
+    }
+    if collapsed && c.mtu.size > BASE_MTU {
+        reset_mtu(mut c, BASE_MTU)
+        return
+    }
+    settle_mtu_probe(mut c, now, acked, lost)
+    if c.mtu.size > BASE_MTU && recovery.mtu_black_hole(c.recovery, now) {
+        reset_mtu(mut c, BASE_MTU)
     }
 }
 
@@ -232,7 +241,8 @@ fn stage_mtu_probe(mut staged: List[Staged], mut c: Connection, now: u64, slot: 
     let p = StagedPacket(number: number, size: list.len(out) - start, crypto_at: at, crypto_end: at,
         resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
         path_reply: None, mtu_probe: true, stream: false, frame_start: 0, frame_len: 0)
-    list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: c.peer, packet: p))
+    list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: c.peer,
+        mtu_epoch: recovery.mtu_epoch(c.recovery), packet: p))
     list.push(mut tx,
         Transmit(to: c.peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now))
     false

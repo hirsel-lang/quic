@@ -259,16 +259,9 @@ pub fn connection_datagrams_late(e: Endpoint, c: ConnectionHandle) -> u64 noallo
     0
 }
 
-/// Largest application datagram payload that fits the peer limit and current path MTU.
-pub fn max_datagram_payload(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
-    let Some(i) = slot_at(e, c) else {
-        return 0
-    }
-    let Some(conn) = e.connections[i] else {
-        return 0
-    }
-    let room = order.min(conn.streams.peer_datagram,
-        empty_packet_room(conn, int.widen(e.config.max_mtu)))
+fn max_payload_at(c: Connection, mtu: u64) -> u64 noalloc {
+    let available = payload_room(OneRtt, c.peer_id, c.local_id, b"", mtu)
+    let room = order.min(c.streams.peer_datagram, available)
     if room < 2 {
         return 0
     }
@@ -277,4 +270,27 @@ pub fn max_datagram_payload(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
         n -= 1
     }
     n
+}
+
+fn report_mtu_change(c: Connection, before: u64, ceiling: u64, mut events: List[Event]) {
+    if c.mtu.size == before || c.streams.peer_datagram == 0 || !open_life(c) {
+        return
+    }
+    let old_room = max_payload_at(c, order.min(before, mtu_ceiling(c, ceiling)))
+    let room = max_payload_at(c, packet_limit(c, ceiling))
+    if room != old_room {
+        list.push(mut events, DatagramRoomChanged(c: c.handle, room: room))
+    }
+}
+
+/// Largest application datagram payload that fits the peer limit and current path MTU.
+/// After Connected, DatagramRoomChanged reports changes to this value.
+pub fn max_datagram_payload(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
+    let Some(i) = slot_at(e, c) else {
+        return 0
+    }
+    let Some(conn) = e.connections[i] else {
+        return 0
+    }
+    max_payload_at(conn, packet_limit(conn, int.widen(e.config.max_mtu)))
 }

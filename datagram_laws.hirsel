@@ -433,9 +433,10 @@ fn raise_transport() -> quic.TransportConfig {
 
 /// Poll and commit everything one endpoint has at `now`, dropping datagrams larger than
 /// `path_mtu` on a 10 ms one-way link. Returns the post-commit next deadline.
-fn raise_send(mut e: quic.Endpoint, now: u64, to_server: bool, path_mtu: u64, mut path: List[
-    Datagram]) -> Option[u64] {
+fn raise_send(mut e: quic.Endpoint, now: u64, to_server: bool, path_mtu: u64, delay: u64,
+    mut path: List[Datagram]) -> (Option[u64], u64) {
     let mut wake: Option[u64] = None
+    let mut capped = 0u64
     for _ in 0u64 .. 64 {
         let mut out: Bytes = list.with_capacity(16 * RAISE_MTU_CEILING)
         let mut outputs: List[quic.Output] = list.with_capacity(16)
@@ -445,8 +446,10 @@ fn raise_send(mut e: quic.Endpoint, now: u64, to_server: bool, path_mtu: u64, mu
             if let Transmit(at: at, len: len, ..) = o {
                 count += 1
                 if len <= path_mtu {
-                    list.push(mut path, Datagram(at: now + 10 * MS, to_server: to_server,
+                    list.push(mut path, Datagram(at: now + delay, to_server: to_server,
                         data: clone(list.slice(out, at, at + len))))
+                } else {
+                    capped += 1
                 }
             }
         }
@@ -455,7 +458,7 @@ fn raise_send(mut e: quic.Endpoint, now: u64, to_server: bool, path_mtu: u64, mu
             break
         }
     }
-    wake
+    (wake, capped)
 }
 
 fn opt_min(a: u64, b: Option[u64]) -> u64 {
@@ -465,17 +468,31 @@ fn opt_min(a: u64, b: Option[u64]) -> u64 {
     }
 }
 
-/// Advance the simulated two-endpoint link until `until`, returning `(client_wake, server_wake)`
-/// and the count of datagrams received by the server of exact length `expect_len`.
+type MtuObservation {
+    client_wake: Option[u64],
+    server_wake: Option[u64],
+    delivered: u64,
+    capped: u64,
+    rooms: List[(quic.ConnectionHandle, u64)],
+    server_connection: Option[quic.ConnectionHandle]
+}
+
+/// Advance the simulated link and record client room changes and server delivery.
 fn raise_run(mut client: quic.Endpoint, mut server: quic.Endpoint, mut now: u64, until: u64,
     path_mtu: u64, expect_len: u64, mut path: List[Datagram], mut at_client: List[quic.Event],
-    mut at_server: List[quic.Event]) -> (Option[u64], Option[u64], u64) {
+    mut at_server: List[quic.Event]) -> MtuObservation {
     let mut matched = 0u64
+    let mut capped = 0u64
+    let mut rooms: List[(quic.ConnectionHandle, u64)] = list.new()
+    let mut server_connection: Option[quic.ConnectionHandle] = None
     let mut client_wake: Option[u64] = None
     let mut server_wake: Option[u64] = None
     loop {
-        client_wake = raise_send(mut client, now, true, path_mtu, mut path)
-        server_wake = raise_send(mut server, now, false, path_mtu, mut path)
+        let (cw, client_capped) = raise_send(mut client, now, true, path_mtu, 10 * MS, mut path)
+        let (sw, server_capped) = raise_send(mut server, now, false, path_mtu, 10 * MS, mut path)
+        client_wake = cw
+        server_wake = sw
+        capped += client_capped + server_capped
         let mut next = opt_min(opt_min(until, client_wake), server_wake)
         for d in path {
             next = order.min(next, d.at)
@@ -508,22 +525,31 @@ fn raise_run(mut client: quic.Endpoint, mut server: quic.Endpoint, mut now: u64,
             match event {
                 Datagram(data: data, ..) => {
                     if expect_len > 0 && quic.payload_len(data) == expect_len {
+                        for octet in quic.payload_bytes(data) {
+                            assert(octet == 0x5a)
+                        }
                         matched += 1
                     }
                 },
-                Closed(..) => fail("server closed during PMTU raise test"),
+                Connected(c: c, ..) => {
+                    server_connection = Some(c)
+                },
+                Closed(..) => fail("server closed during PMTU test"),
                 _ => (),
             }
         }
         for event in at_client {
-            if let Closed(..) = event {
-                fail("client closed during PMTU raise test")
+            match event {
+                Closed(..) => fail("client closed during PMTU test"),
+                DatagramRoomChanged(c: c, room: room) => list.push(mut rooms, (c, room)),
+                _ => (),
             }
         }
         list.clear(mut at_client)
         list.clear(mut at_server)
     }
-    (client_wake, server_wake, matched)
+    MtuObservation(client_wake: client_wake, server_wake: server_wake, delivered: matched,
+        capped: capped, rooms: take rooms, server_connection: server_connection)
 }
 
 fn check_too_large(mut e: quic.Endpoint, c: quic.ConnectionHandle, len: u64, take msg: String) {
@@ -554,9 +580,9 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64
     // Stage 1: path carries 1,350 bytes under a 1,600 ceiling; search converges to 1,350.
-    let (wake1, _, _) = raise_run(mut client, mut server, mut now, 10000 * MS, RAISE_MTU_LOW, 0,
-        mut path, mut at_client, mut at_server)
-    let Some(t_raise_1) = wake1 else {
+    let low = raise_run(mut client, mut server, mut now, 10000 * MS, RAISE_MTU_LOW, 0, mut path,
+        mut at_client, mut at_server)
+    let Some(t_raise_1) = low.client_wake else {
         fail("PMTU_RAISE_TIMER was not armed after converging below ceiling")
     }
     if t_raise_1 <= RAISE_TIMER_NS || t_raise_1 > RAISE_TIMER_NS + 10000 * MS {
@@ -567,20 +593,20 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
     result.unwrap(quic.send_datagram(mut client, handle, filled(RAISE_PAYLOAD_LOW),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
         quic.DatagramTag(owner: 0, tag: 0)))
-    let (_, _, got_low) = raise_run(mut client, mut server, mut now, 11000 * MS, RAISE_MTU_LOW,
+    let got_low = raise_run(mut client, mut server, mut now, 11000 * MS, RAISE_MTU_LOW,
         RAISE_PAYLOAD_LOW, mut path, mut at_client, mut at_server)
-    if got_low != 1 {
+    if got_low.delivered != 1 {
         fail("1,350-byte datagram did not arrive whole before path MTU rose")
     }
     // Stage 2: path MTU rises to 1,496. Before 600 s elapses, no re-probe has fired.
-    let (_, _, _) = raise_run(mut client, mut server, mut now, RAISE_TIMER_NS, RAISE_MTU_HIGH, 0,
-        mut path, mut at_client, mut at_server)
+    let _ = raise_run(mut client, mut server, mut now, RAISE_TIMER_NS, RAISE_MTU_HIGH, 0, mut path,
+        mut at_client, mut at_server)
     check_too_large(mut client, handle, RAISE_PAYLOAD_HIGH,
         "path MTU rose before PMTU_RAISE_TIMER fired")
     // After PMTU_RAISE_TIMER fires, B74 search re-probes above 1,350 and reaches 1,496.
-    let (wake2, _, _) = raise_run(mut client, mut server, mut now, t_raise_1 + 15000 * MS,
-        RAISE_MTU_HIGH, 0, mut path, mut at_client, mut at_server)
-    let Some(t_raise_2) = wake2 else {
+    let high = raise_run(mut client, mut server, mut now, t_raise_1 + 15000 * MS, RAISE_MTU_HIGH, 0,
+        mut path, mut at_client, mut at_server)
+    let Some(t_raise_2) = high.client_wake else {
         fail("PMTU_RAISE_TIMER was not re-armed after converging at 1,496 below 1,600")
     }
     if t_raise_2 < t_raise_1 + RAISE_TIMER_NS || t_raise_2 > t_raise_1 + RAISE_TIMER_NS + 15000 *
@@ -592,16 +618,16 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
     result.unwrap(quic.send_datagram(mut client, handle, filled(RAISE_PAYLOAD_HIGH),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
         quic.DatagramTag(owner: 0, tag: 0)))
-    let (_, _, got_high) = raise_run(mut client, mut server, mut now, now + 1000 * MS,
-        RAISE_MTU_HIGH, RAISE_PAYLOAD_HIGH, mut path, mut at_client, mut at_server)
-    if got_high != 1 {
+    let got_high = raise_run(mut client, mut server, mut now, now + 1000 * MS, RAISE_MTU_HIGH,
+        RAISE_PAYLOAD_HIGH, mut path, mut at_client, mut at_server)
+    if got_high.delivered != 1 {
         fail("1,496-byte datagram did not arrive whole after PMTU_RAISE_TIMER fired")
     }
     // Stage 3: path MTU rises to the 1,600 ceiling; second raise timer reaches 1,600 and
     // stops arming PMTU_RAISE_TIMER once at the ceiling.
-    let (wake3, server_wake3, _) = raise_run(mut client, mut server, mut now, t_raise_2 + 15000 *
-        MS, RAISE_MTU_CEILING, 0, mut path, mut at_client, mut at_server)
-    if wake3 != None || server_wake3 != None {
+    let ceiling = raise_run(mut client, mut server, mut now, t_raise_2 + 15000 * MS,
+        RAISE_MTU_CEILING, 0, mut path, mut at_client, mut at_server)
+    if ceiling.client_wake != None || ceiling.server_wake != None {
         fail("PMTU_RAISE_TIMER stayed armed after reaching the configured ceiling")
     }
     check_too_large(mut client, handle, RAISE_PAYLOAD_CEILING + 1,
@@ -609,11 +635,156 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
     result.unwrap(quic.send_datagram(mut client, handle, filled(RAISE_PAYLOAD_CEILING),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
         quic.DatagramTag(owner: 0, tag: 0)))
-    let (_, _, got_ceil) = raise_run(mut client, mut server, mut now, now + 1000 * MS,
-        RAISE_MTU_CEILING, RAISE_PAYLOAD_CEILING, mut path, mut at_client, mut at_server)
-    if got_ceil != 1 {
+    let got_ceil = raise_run(mut client, mut server, mut now, now + 1000 * MS, RAISE_MTU_CEILING,
+        RAISE_PAYLOAD_CEILING, mut path, mut at_client, mut at_server)
+    if got_ceil.delivered != 1 {
         fail("1,600-byte datagram did not arrive whole after the second PMTU_RAISE_TIMER")
     }
+    Ok(())
+}
+
+const SHRUNK_PATH: u64 = 1210
+
+const BASE_PAYLOAD: u64 = 1200 - (1 + 8 + 4) - 16 - (1 + 2)
+
+fn mtu_pair(controller: quic.Controller) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle) {
+    let mut transport = raise_transport()
+    transport.flow.congestion_controller = controller
+    let take server = result.unwrap(quic.endpoint(provide.random(47), mtu_limits(),
+        serving(p256_identity(false), clone(transport))))
+    let mut client = result.unwrap(quic.endpoint(provide.random(45), mtu_limits(), list.new()))
+    let handle = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, take transport))
+    (take client, take server, handle)
+}
+
+fn offer_mtu_datagram(mut e: quic.Endpoint, c: quic.ConnectionHandle, len: u64) -> Result[(),
+    quic.QuicError] {
+    quic.send_datagram(mut e, c, filled(len), dg_priority(), dg_tag(0, 0))
+}
+
+fn size_loss_case(controller: quic.Controller, large: u64, offer_small: bool) {
+    let (client0, server0, c) = mtu_pair(controller)
+    let mut client = take client0
+    let mut server = take server0
+    let mut path: List[Datagram] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let initial = raise_run(mut client, mut server, mut now, 1000 * MS, RAISE_MTU_CEILING, 0,
+        mut path, mut at_client, mut at_server)
+    assert(initial.rooms == [(c, RAISE_PAYLOAD_CEILING)])
+    let mut capped = 0u64
+    let mut small_arrived = 0u64
+    let mut changes: List[(quic.ConnectionHandle, u64)] = list.new()
+    for _ in 0u64 .. 32 {
+        match offer_mtu_datagram(mut client, c, large) {
+            Ok(()) => (),
+            Error(TooLarge(n)) if n == large => (),
+            _ => fail("unexpected send refusal during path shrink"),
+        }
+        let (_, lost) = raise_send(mut client, now, true, SHRUNK_PATH, 10 * MS, mut path)
+        capped += lost
+        if offer_small {
+            result.unwrap(offer_mtu_datagram(mut client, c, 400))
+        }
+        let observed = raise_run(mut client, mut server, mut now, now + 50 * MS, SHRUNK_PATH, 400,
+            mut path, mut at_client, mut at_server)
+        capped += observed.capped
+        small_arrived += observed.delivered
+        list.append(mut changes, observed.rooms)
+    }
+    assert(capped >= 3)
+    if offer_small {
+        assert(small_arrived == 32)
+    }
+    assert(list.len(changes) > 0 && changes[0] == (c, BASE_PAYLOAD))
+    for (connection, room) in changes {
+        assert(connection == c && room <= SHRUNK_PATH - 32)
+    }
+    check_too_large(mut client, c, large, "size-dependent loss left large datagrams admissible")
+    let lower = raise_run(mut client, mut server, mut now, now + 5000 * MS, SHRUNK_PATH, 0,
+        mut path, mut at_client, mut at_server)
+    let Some(raise_at) = lower.client_wake else {
+        fail("the lower path did not arm a future MTU re-probe")
+    }
+    assert(quic.max_datagram_payload(client, c) == SHRUNK_PATH - 32)
+    let raised = raise_run(mut client, mut server, mut now, raise_at + 5000 * MS, RAISE_MTU_CEILING,
+        0, mut path, mut at_client, mut at_server)
+    assert(raised.rooms == [(c, RAISE_PAYLOAD_CEILING)])
+    result.unwrap(offer_mtu_datagram(mut client, c, large))
+    let delivered = raise_run(mut client, mut server, mut now, now + 50 * MS, RAISE_MTU_CEILING,
+        large, mut path, mut at_client, mut at_server)
+    assert(delivered.delivered == 1)
+}
+
+/// Sustained size-dependent loss needs delivery evidence on the same path. Test different
+/// oversized packets and congestion controllers. An application sending only large
+/// datagrams must also recover, using its small PTO packets for delivery evidence.
+@test
+fn path_mtu_detects_size_dependent_loss() -> Result[(), ()] {
+    size_loss_case(NewReno, 1201, true)
+    size_loss_case(Cubic, 1420, false)
+    size_loss_case(Bbr2, 1567, true)
+    Ok(())
+}
+
+/// Interleave sparse drops and a delayed oversized packet with successful large and
+/// small delivery. The earlier losses must not build up across healthy intervals.
+@test
+fn path_mtu_tolerates_sparse_loss_and_reordering() -> Result[(), ()] {
+    let (client0, server0, c) = mtu_pair(NewReno)
+    let mut client = take client0
+    let mut server = take server0
+    let mut path: List[Datagram] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let _ = raise_run(mut client, mut server, mut now, 1000 * MS, RAISE_MTU_CEILING, 0, mut path,
+        mut at_client, mut at_server)
+    let mut lost = 0u64
+    let mut large_arrived = 0u64
+    for step in 0u64 .. 24 {
+        result.unwrap(offer_mtu_datagram(mut client, c, RAISE_PAYLOAD_CEILING))
+        let (cap, delay) = match step % 4 {
+            0 => (SHRUNK_PATH, 10 * MS),
+            1 => (RAISE_MTU_CEILING, 70 * MS),
+            _ => (RAISE_MTU_CEILING, 10 * MS),
+        }
+        let (_, dropped) = raise_send(mut client, now, true, cap, delay, mut path)
+        lost += dropped
+        result.unwrap(offer_mtu_datagram(mut client, c, 400))
+        let observe = raise_run(mut client, mut server, mut now, now + 50 * MS, RAISE_MTU_CEILING,
+            RAISE_PAYLOAD_CEILING, mut path, mut at_client, mut at_server)
+        large_arrived += observe.delivered
+        assert(list.len(observe.rooms) == 0)
+    }
+    assert(lost == 6 && large_arrived == 18)
+    assert(quic.max_datagram_payload(client, c) == RAISE_PAYLOAD_CEILING)
+    Ok(())
+}
+
+/// A failed search above a working MTU leaves that MTU available and rearms the timer.
+@test
+fn path_mtu_probe_only_loss_keeps_room() -> Result[(), ()] {
+    let (client0, server0, c) = mtu_pair(NewReno)
+    let mut client = take client0
+    let mut server = take server0
+    let mut path: List[Datagram] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let lower = raise_run(mut client, mut server, mut now, 10000 * MS, RAISE_MTU_LOW, 0, mut path,
+        mut at_client, mut at_server)
+    let at = option.unwrap(lower.client_wake)
+    let attempt = raise_run(mut client, mut server, mut now, at + 10000 * MS, RAISE_MTU_LOW, 0,
+        mut path, mut at_client, mut at_server)
+    assert(attempt.capped >= 3 && list.len(attempt.rooms) == 0)
+    assert(option.unwrap(attempt.client_wake) >= at + RAISE_TIMER_NS)
+    result.unwrap(offer_mtu_datagram(mut client, c, RAISE_PAYLOAD_LOW))
+    let delivery = raise_run(mut client, mut server, mut now, now + 50 * MS, RAISE_MTU_LOW,
+        RAISE_PAYLOAD_LOW, mut path, mut at_client, mut at_server)
+    assert(delivery.delivered == 1)
     Ok(())
 }
 

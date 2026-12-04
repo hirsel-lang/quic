@@ -102,6 +102,7 @@ pub type Event =
     | Reset(c: ConnectionHandle, s: StreamId, code: u64, final_size: u64, early_data: bool)
     | Stopped(c: ConnectionHandle, s: StreamId, code: u64, early_data: bool)
     | Datagram(c: ConnectionHandle, data: PayloadSlice, early_data: bool)
+    | DatagramRoomChanged(c: ConnectionHandle, room: u64)
     | Closed(ConnectionHandle, CloseReason)
 
 pub type CloseReason =

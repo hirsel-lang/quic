@@ -11,6 +11,13 @@ Connection and endpoint settings control stream credit, flow control, and
 datagram buffering. Set `FlowPolicy.congestion_controller` to
 `Controller.Bbr2` to select BBRv2.
 
+On `Connected`, use `quic.max_datagram_payload` to read the application datagram
+limit. `DatagramRoomChanged` reports changes to that limit as the path MTU changes.
+Subtract any carrier framing from the reported room. If larger packets repeatedly
+fail while smaller packets are acknowledged on the same path, QUIC drops to the
+1,200-byte UDP base and probes again. The first 1-RTT PTO packet fits the base even
+when the send queue holds larger datagrams.
+
 CertificateVerify supports Ed25519, ECDSA P-256, and RSA-PSS with SHA-256
 and an RSA encryption key. Local identities sign with Ed25519 or P-256.
 
