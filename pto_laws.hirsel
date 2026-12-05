@@ -186,6 +186,80 @@ fn application_pto_retransmits_stream_and_confirms_on_1rtt_ack() -> Result[(), (
     Ok(())
 }
 
+/// bug: after HANDSHAKE_DONE, the server's Handshake ACK and the client's first 1-RTT
+/// request are all lost, the client's PTO probes only the Handshake space. A server that
+/// confirmed the handshake has discarded its Handshake keys and drops those probes, so the
+/// request waits for the server's own PTO to resend HANDSHAKE_DONE (seconds once handshake
+/// loss inflated its RTT), past the QNS handshakeloss deadline against quinn.
+/// oracle: RFC 9002 §6.2.4 (a PTO sends ack-eliciting data, which may come from any space)
+/// and RFC 9001 §4.1.2 (an ACK of a 1-RTT packet confirms the client): the Handshake PTO of
+/// a client holding 1-RTT keys also carries the unacknowledged 1-RTT STREAM data.
+@test
+fn unconfirmed_client_handshake_pto_resends_lost_1rtt_data() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), q9_transport())))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let ch = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
+        old_digest()), None, q9_transport()))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    // Complete the handshake, then drop every server datagram once the client is
+    // Connected: HANDSHAKE_DONE and the ACK of the client's Finished never arrive.
+    let mut now = 0u64
+    for _ in 0u64 .. 4 {
+        for d in drain_datagrams(mut client, now) {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut server, mut at_server, now + 10 * MS, CLIENT_ADDR, 0,
+                mut wire, 0, len)
+        }
+        now += 10 * MS
+        for d in drain_datagrams(mut server, now) {
+            if connected(at_client) {
+                continue
+            }
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut client, mut at_client, now + 10 * MS, SERVER_ADDR, 0,
+                mut wire, 0, len)
+        }
+        now += 10 * MS
+    }
+    if !connected(at_client) || !connected(at_server) {
+        fail("handshake did not reach Connected")
+    }
+    // The client's request is lost as well.
+    let s = result.unwrap(quic.open(mut client, ch, true))
+    let _ = result.unwrap(quic.write(mut client, ch, s, b"GET /hs", true))
+    if list.len(drain_datagrams(mut client, now)) == 0 {
+        fail("client did not send its request")
+    }
+    list.clear(mut at_server)
+    now += 2000 * MS
+    quic.timeout(mut client, mut at_client, now)
+    for d in drain_datagrams(mut client, now) {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut server, mut at_server, now + 10 * MS, CLIENT_ADDR, 0, mut wire, 0,
+            len)
+    }
+    let mut got: Option[(quic.ConnectionHandle, quic.StreamId)] = None
+    for event in at_server {
+        if let Readable(c: c, s: sid, ..) = event {
+            got = Some((c, sid))
+        }
+    }
+    let Some((sh, sid)) = got else {
+        fail("the client's PTO before confirmation did not resend its lost 1-RTT request")
+    }
+    let mut body: Bytes = list.with_capacity(16)
+    let _ = result.unwrap(quic.read(mut server, sh, sid, mut body))
+    if body != b"GET /hs" {
+        fail("the PTO probe carried the wrong stream payload")
+    }
+    Ok(())
+}
+
 /// bug: when the server's ServerHello Initial is corrupted in transit and the client
 /// resends its Initial before the server's PTO fires, the server answers with an
 /// ACK-only Initial (43-45 B) instead of resending ServerHello, forcing the client to

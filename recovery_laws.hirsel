@@ -569,15 +569,17 @@ fn handshake_done_is_retransmitted() -> Result[(), ()] {
         }
         last = s.at
     }
-    // The server sends HANDSHAKE_DONE again at its PTO; the client confirms, drops its
-    // Handshake keys and acknowledges, and then neither end has anything in flight. A
+    // The client's PTO probes its Finished and, as its 1-RTT keys are installed, a 1-RTT
+    // packet too (RFC 9002 §6.2.4); the server, past its Handshake keys, acknowledges only
+    // the latter, which confirms the client (RFC 9001 §4.1.2). The server still sends
+    // HANDSHAKE_DONE again at its own PTO, and then neither end has anything in flight. A
     // client still probing its Finished at doubling PTOs would send past 5 s.
     // Both ends issue their NEW_CONNECTION_IDs once confirmed, so the server's 1-RTT
-    // datagrams are the lost HANDSHAKE_DONE (carrying the server's), its one copy at the
-    // PTO, and one that acknowledges the client's and carries the server's again, which
-    // the original's loss verdict owes (RFC 9000 §13.3); HANDSHAKE_DONE, acknowledged by
-    // then, is not among them.
-    if short != 3 {
+    // datagrams are the lost HANDSHAKE_DONE (carrying the server's), the ACK of the client's
+    // probe, the one copy of HANDSHAKE_DONE at the PTO, and the two that acknowledge the
+    // client's later packets and carry the server's again, which the original's loss verdict
+    // owes (RFC 9000 §13.3).
+    if short != 5 {
         fail("the server sent HANDSHAKE_DONE other than once again")
     }
     if last >= 5000 * MS {

@@ -539,6 +539,17 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
                     if recovery.has_eliciting_in_flight(c.recovery, recovery.INITIAL) {
                         d = d || probe_space(mut c.initial, count)
                     }
+                    // RFC 9001 §4.1.2, RFC 9002 §6.2.4: a server that confirmed the handshake
+                    // has discarded its Handshake keys and drops this probe. A 1-RTT probe in
+                    // the same flight resends lost 1-RTT data, and its ACK confirms the client.
+                    // Frames held until confirmation stay pending, so the requeue is not gated
+                    // on pending stream-layer work.
+                    if let Client = c.side {
+                        if let Some(_) = c.application.send {
+                            probe_streams(mut c.streams)
+                            d = d || probe_space(mut c.application, count)
+                        }
+                    }
                     d
                 },
                 _ => {
