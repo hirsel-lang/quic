@@ -155,6 +155,18 @@ pub type DropReason: key =
 
 const MAX_NUMBER: u64 = (1u64 << 62) - 1
 
+/// A 1-RTT packet a server holds until its handshake completes, with what its datagram
+/// told about it.
+type HeldPacket {
+    from: Addr,
+    ecn: u8,
+    datagram_len: u64,
+    wire: Bytes
+}
+
+/// The 1-RTT packets one connection holds before its handshake completes, as in quiche.
+const HELD_PACKETS: u64 = 10
+
 type ReceiveKeys {
     opener: packet.Opener,
     mask: packet.HeaderMask
@@ -246,6 +258,8 @@ pub opaque type Connection {
     early_receive: Option[ReceiveKeys],
     /// RFC 9002 §6.2.3 early Initial or Handshake CRYPTO resends a client has spent.
     early_resends: u64,
+    /// RFC 9001 §5.7: 1-RTT packets a server received before its handshake completed.
+    held: List[HeldPacket],
     one_rtt_floor: u64,
     ack_wait_ns: u64,
     local_ack_delay_ms: u64,
@@ -362,11 +376,11 @@ fn new_connection(handle: ConnectionHandle, side: schedule.Side, peer: Addr, tak
         initial_id: take initial_id, original_id: take original_id, retry_source: None,
         peer_id: take peer_id, authenticated: false, initial: take initial,
         encrypted: take encrypted, application: take application, early_send: false,
-        early_receive: None, early_resends: 0, one_rtt_floor: 0, ack_wait_ns: wait_ns,
-        local_ack_delay_ms: ms, tls: None, transport: take transport, params: None, peer_pin: None,
-        server_name: None, address_token: None, handshake_done: false, done_acked: false,
-        life: Open, deadline: None, idle_rearmed: false, recovery: take rec, wake: None,
-        streams: no_streams(path.stream_tie_order), reset: b"", peer_reset: None,
+        early_receive: None, early_resends: 0, held: list.new(), one_rtt_floor: 0,
+        ack_wait_ns: wait_ns, local_ack_delay_ms: ms, tls: None, transport: take transport,
+        params: None, peer_pin: None, server_name: None, address_token: None, handshake_done: false,
+        done_acked: false, life: Open, deadline: None, idle_rearmed: false, recovery: take rec,
+        wake: None, streams: no_streams(path.stream_tie_order), reset: b"", peer_reset: None,
         validated: !server, path_received: 0, path_sent: 0, keys: no_key_update(), probe: None,
         path_replies: list.new(), probing_only: false, stream_packets: 0, mtu: base_mtu(),
         path: path, datagram_due: None, release_due: None,

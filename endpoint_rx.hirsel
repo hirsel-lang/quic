@@ -121,6 +121,7 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
     let mut newly_established = false
     let mut wake_slot = false
     let mut is_draining = false
+    let mut finished = false
     let mut released: List[CidKey] = list.new()
     if let Some(mut c) = e.connections[i] {
         let before = established(c)
@@ -136,7 +137,7 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
         e.datagram_room = c.streams.datagram_room
         dropped_many(mut e.drops, DatagramBuffer, replace(mut c.streams.datagrams_refused, 0))
         released = replace(mut c.streams.cids.released, list.new())
-        let finished = awaiting && established(c)
+        finished = awaiting && established(c)
         if finished {
             e.unconfirmed -= 1
             if let Some(_) = e.address_token_life {
@@ -162,7 +163,10 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
             if reason == KeysUnavailable && h.kind != Initial && early_initial_resend(mut c) {
                 wake_slot = true
             }
-            failed = Some(reason)
+            if !(reason == KeysUnavailable && h.kind == OneRtt && hold_early(mut c, from, ecn,
+                datagram_len, h, wire)) {
+                failed = Some(reason)
+            }
         } else {
             wake_slot = true
         }
@@ -204,6 +208,66 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
         enqueue_ready(mut e, i)
     }
     sync_deadlines(mut e, i)
+    if finished {
+        replay_held(mut e, i, now, mut events)
+    }
+}
+
+/// RFC 9001 §5.7: a server may keep a 1-RTT packet that arrives before it can process
+/// one, while its handshake runs, and process it once the handshake completes; otherwise a
+/// request that overtook the client's Finished is lost until the client notices. At most
+/// HELD_PACKETS per connection, each copy reserved fallibly. False when it is not kept.
+fn hold_early(mut c: Connection, from: Addr, ecn: u8, datagram_len: u64, h: codec.Header,
+    wire: Bytes) -> bool {
+    if let Client = c.side {
+        return false
+    }
+    if let None = c.encrypted.receive {
+        return false
+    }
+    if !open_life(c) || list.len(c.held) >= HELD_PACKETS {
+        return false
+    }
+    let mut kept: Bytes = list.new()
+    if let Error(_) = list.try_reserve(mut kept, h.packet.len) {
+        return false
+    }
+    if let Error(_) = list.try_reserve(mut c.held, 1) {
+        return false
+    }
+    list.append(mut kept, list.slice(wire, h.packet.at, h.packet.at + h.packet.len))
+    list.push(mut c.held,
+        HeldPacket(from: from, ecn: ecn, datagram_len: datagram_len, wire: take kept))
+    true
+}
+
+/// Process the 1-RTT packets connection `i` held until its handshake completed, in arrival
+/// order. Their bytes already counted toward the anti-amplification limit when they
+/// arrived, so they bring no credit now.
+fn replay_held(mut e: Endpoint, i: u64, now: u64, mut events: List[Event]) {
+    let mut held: List[HeldPacket] = list.new()
+    if let Some(mut c) = e.connections[i] {
+        held = replace(mut c.held, list.new())
+    }
+    for p in held {
+        let mut wire: Bytes = clone(p.wire)
+        let len = list.len(wire)
+        let mut at = 0u64
+        let h = match codec.read_header(wire, mut at, len, e.config.cid.cid_len) {
+            Ok(take h) => take h,
+            Error(err) => {
+                dropped(mut e.drops, header_drop(err))
+                continue
+            },
+        }
+        list.truncate(mut e.tail, 0)
+        if len >= 16 {
+            list.append(mut e.tail, list.slice(wire, len - 16, len))
+        }
+        let mut credit = 0u64
+        receive_existing(mut e, i, now, p.from, p.ecn, p.datagram_len, mut credit, h, mut wire,
+            mut events)
+    }
 }
 
 /// RFC 9002 §6.2.3: a client that receives Handshake or 1-RTT packets before it has

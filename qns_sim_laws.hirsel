@@ -373,3 +373,94 @@ fn blocked_server_completes_its_flight_on_its_third_copy() -> Result[(), ()] {
     }
     fail("the client was not Connected by the server's third flight copy (\(copies) copies sent)")
 }
+
+/// Where the short-header (1-RTT) packet coalesced at the end of datagram `d` starts; the
+/// datagram's length when it holds none (RFC 9000 §12.2).
+fn short_start(d: Bytes) -> u64 {
+    let mut at = 0u64
+    while at < list.len(d) && d[at] & 0x80 != 0 {
+        let start = at
+        let Ok(_) = codec.read_header(d, mut at, list.len(d), 8) else {
+            return list.len(d)
+        }
+        if at <= start {
+            return list.len(d)
+        }
+    }
+    at
+}
+
+/// bug: a server drops a 1-RTT packet that reaches it before the client's Finished, so the
+/// client's first request waits for the client to notice the loss; quinn, which gets no ACK
+/// that would reveal it, sat on it past the idle timeout (QNS handshakecorruption, Hirsel
+/// server against the quinn client).
+/// oracle: RFC 9001 §5.7 and §4.1.4: a server may buffer 1-RTT packets that arrive before
+/// the handshake completes and processes them once it does, so the request reaches the
+/// server when the Finished that preceded it on the client arrives, with no datagram the
+/// client sends after it.
+@test
+fn server_serves_a_request_that_overtook_the_clients_finished() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), qns_config(),
+        serving(p256_identity(false), qns_transport(true))))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), qns_config(), list.new()))
+    let ch = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
+        old_digest()), None, qns_transport(false)))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    // Lossless until the client is Connected.
+    while !connected(at_client) {
+        if now > 100 * MS {
+            fail("the client did not connect over a lossless path")
+        }
+        let mut sent: List[Bytes] = list.new()
+        let _ = script_poll(mut client, now, mut sent)
+        for d in sent {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire, 0, len)
+        }
+        list.clear(mut sent)
+        let _ = script_poll(mut server, now, mut sent)
+        for d in sent {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0, mut wire, 0, len)
+        }
+        now += MS
+    }
+    let s = result.unwrap(quic.open(mut client, ch, true))
+    let _ = result.unwrap(quic.write(mut client, ch, s, b"GET /f\r\n", true))
+    let mut sent: List[Bytes] = list.new()
+    let _ = script_poll(mut client, now, mut sent)
+    // Every 1-RTT packet of the client's flight arrives before any of its Handshake packets.
+    list.clear(mut at_server)
+    let mut handshake_parts: List[Bytes] = list.new()
+    let mut overtook = false
+    for d in sent {
+        let cut = short_start(d)
+        if cut < list.len(d) {
+            overtook = true
+            let mut wire: Bytes = clone(list.slice(d, cut, list.len(d)))
+            let len = list.len(wire)
+            quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire, 0, len)
+        }
+        if cut > 0 {
+            list.push(mut handshake_parts, clone(list.slice(d, 0, cut)))
+        }
+    }
+    if !overtook || list.len(handshake_parts) == 0 {
+        fail("the client's flight did not carry both its Finished and its request")
+    }
+    for d in handshake_parts {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire, 0, len)
+    }
+    for event in at_server {
+        if let Readable(..) = event {
+            return Ok(())
+        }
+    }
+    fail("the server did not read the request that arrived before the client's Finished")
+}
