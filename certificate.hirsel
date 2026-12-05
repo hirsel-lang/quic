@@ -119,9 +119,6 @@ fn authenticate_leaf(leaf: Option[Bytes], pins: List[Pin], of: schedule.Side) ->
 }
 
 fn chain_fits(chain: List[Bytes]) -> bool noalloc {
-    if list.len(chain) > CERTIFICATES {
-        return false
-    }
     let mut total = 8u64
     for der in chain {
         let n = list.len(der)
@@ -163,12 +160,9 @@ fn read_certificate(data: Bytes) -> Result[Option[Bytes], Error] {
     let mut entries = read_vector(data, mut r, 3)?
     exact(r)?
     let mut leaf: Option[Bytes] = None
-    let mut count = 0u64
     while remaining(entries) > 0 {
-        count += 1
         let certificate = read_vector(data, mut entries, 3)?
-        if count > CERTIFICATES || remaining(certificate) == 0 || remaining(certificate) >
-            DER_BYTES {
+        if remaining(certificate) == 0 || remaining(certificate) > DER_BYTES {
             return Error(DecodeError)
         }
         let ext = extensions(data, mut entries)?

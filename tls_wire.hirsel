@@ -132,11 +132,11 @@ pub type Message {
 
 const HELLO_BYTES: u64 = 8192
 
-const CERTIFICATE_BYTES: u64 = 61440
+/// A Certificate message is bounded by bytes alone: the 64 KiB CRYPTO reassembly
+/// bound (`space.CRYPTO_LIMIT`), however many certificates the chain carries.
+const CERTIFICATE_BYTES: u64 = 65536
 
 const DER_BYTES: u64 = 24576
-
-const CERTIFICATES: u64 = 4
 
 const SIGNATURE_BYTES: u64 = 4627
 

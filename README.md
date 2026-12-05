@@ -60,9 +60,10 @@ hirsel test . --locked
 ```
 
 Version 1.1.0 accepts Hello messages up to 8 KiB and Certificate messages up to
-60 KiB including framing. A chain has at most four certificates, each up to
-24 KiB. CertificateVerify signatures can occupy up to 4,627 bytes. Each CRYPTO
-level buffers at most 64 KiB ahead of its read position. Large flights span
+64 KiB including framing, the CRYPTO reassembly bound. A chain is limited by
+those bytes and not by count; each certificate is up to 24 KiB.
+CertificateVerify signatures can occupy up to 4,627 bytes. Each CRYPTO level
+buffers at most 64 KiB ahead of its read position. Large flights span
 datagrams and remain subject to the 3× address-validation budget.
 
 Use `quic.connect_with_policy` on a dialer and `quic.set_tls_policy` on a
