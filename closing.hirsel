@@ -41,9 +41,10 @@ fn closing_route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Optio
 /// level `c` can still seal: Initial while the peer may lack Handshake keys (a server
 /// cannot know; a client knows once it holds them), Handshake, and 1-RTT. After
 /// confirmation only 1-RTT keys remain. An application close at Initial or Handshake
-/// becomes APPLICATION_ERROR without its reason (§10.2.3).
+/// becomes APPLICATION_ERROR without its reason (§10.2.3). It is sealed to the packet
+/// limit alone: the anti-amplification limit (§8.1) holds its send in `stage_closes`.
 fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes {
-    let total = order.min(packet_limit(c, mtu), amplification_room(c))
+    let total = packet_limit(c, mtu)
     let mut out: Bytes = list.with_capacity(total)
     let mut frames: List[SentFrame] = list.new()
     let server = match c.side {
@@ -112,7 +113,8 @@ fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
             initial = Some(cid_key(gone.initial_id))
         }
     }
-    let owed = list.len(wire) > 0
+    // A record without a deadline stays owed until `stage_closes` dates it.
+    let owed = list.len(wire) > 0 || gone.deadline == None
     e.closing_serial += 1
     let record = CloseRecord(serial: e.closing_serial, peer: gone.peer, cids: take cids,
         initial: initial, wire: take wire, period: three_pto(gone), deadline: gone.deadline,
@@ -226,7 +228,7 @@ fn closing_received(mut e: Endpoint, r: u64, now: u64, from: Addr, mut credit: u
 
 /// Stage the close datagrams records owe, from the poll's cursor on, within `out` and
 /// `tx`. A record past its deadline sends nothing, nor one the anti-amplification limit
-/// holds back; either gives up what it owed.
+/// holds back, nor one with no close to send; each gives up what it owed.
 fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output]) {
     while e.closing_cursor < list.len(e.closing_owed) {
         let (r, serial) = e.closing_owed[e.closing_cursor]
@@ -240,8 +242,8 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
                     Some(d) => now >= d,
                     None => false,
                 }
-                let allowed = record.validated || int.saturating_add(record.sent, len) <=
-                    int.saturating_mul(3, record.received)
+                let allowed = len > 0 && (record.validated || int.saturating_add(record.sent,
+                    len) <= int.saturating_mul(3, record.received))
                 let room = len <= list.capacity(out) - list.len(out) && list.len(tx) <
                     list.capacity(tx)
                 if (!allowed || room) && record.deadline == None {

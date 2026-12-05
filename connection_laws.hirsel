@@ -974,3 +974,71 @@ fn closing_frees_its_slot_and_answers_until_its_deadline() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// bug: a close the anti-amplification limit holds back leaves a closing record with no
+/// deadline and nothing owed, so it never expires and holds its CIDs for good.
+/// oracle: RFC 9000 §9.3 and §8.1: a peer that moves to a new address is unvalidated there,
+/// and the server sends it at most three times what arrived from it, so the close waits
+/// for the client's next datagram. §10.2 ends the closing period three PTOs after it starts;
+/// the CID is then unknown, and a short-header packet to it draws a stateless reset (§10.3),
+/// not the closing state's silence.
+@test
+fn held_back_close_expires() -> Result[(), ()] {
+    let (client0, server0, c, s) = key_pair()
+    let mut client = client0
+    let mut server = server0
+    let mut at_server: List[quic.Event] = list.new()
+    let t0 = 100 * MS
+    // A PING padded so the server's budget at the new address is just over the 1,200 bytes
+    // of its PATH_CHALLENGE datagram (§8.2.1), which never reaches the client.
+    let mut moved: Bytes = list.with_capacity(375)
+    list.push(mut moved, 0x01)
+    list.fill(mut moved, 374, 0)
+    result.unwrap(quic.send_frames(mut client, c, moved))
+    for (_, d) in capture_to(mut client, t0) {
+        hand(mut server, t0, MOVED_CLIENT, d, mut at_server)
+    }
+    let (peer, validated, _, _, _) = server_path(server, s)
+    if peer != MOVED_CLIENT || validated {
+        fail("the server did not move to the client's new, unvalidated address")
+    }
+    let challenged = sent_to(capture_to(mut server, t0), MOVED_CLIENT)
+    // Fewer than 21 bytes are left: no packet, which needs a header, a frame and a 16-byte
+    // tag, fits in them.
+    let room = option.unwrap(quic.unvalidated_credit(server, MOVED_CLIENT))
+    if list.len(challenged) != 1 || room >= 21 {
+        fail("the PATH_CHALLENGE did not leave the server less room than any close")
+    }
+    let old_cid = quic.peer_cid(client, c)
+    let pto = quic.pto_ns(server, s)
+    quic.close(mut server, s, 7, b"")
+    let t1 = t0 + MS
+    if list.len(sent_to(capture_to(mut server, t1), MOVED_CLIENT)) != 0 {
+        fail("the close went out past the anti-amplification limit")
+    }
+    // The client's next datagram, padded to 1,200 bytes, restores the budget.
+    let mut padded: Bytes = list.with_capacity(1171)
+    list.push(mut padded, 0x01)
+    list.fill(mut padded, 1170, 0)
+    result.unwrap(quic.send_frames(mut client, c, padded))
+    let t2 = t1 + MS
+    for (_, d) in capture_to(mut client, t2) {
+        hand(mut server, t2, MOVED_CLIENT, d, mut at_server)
+    }
+    let answered = sent_to(capture_to(mut server, t2), MOVED_CLIENT)
+    if list.len(answered) != 1 {
+        fail("the held-back close was not sent once the client's datagram restored budget")
+    }
+    let deadline = t2 + 3 * pto
+    quic.timeout(mut server, mut at_server, deadline)
+    let mut trigger: Bytes = list.with_capacity(64)
+    list.push(mut trigger, 0x41)
+    list.append(mut trigger, old_cid)
+    list.fill(mut trigger, 64, 0x5a)
+    hand(mut server, deadline, MOVED_CLIENT, trigger, mut at_server)
+    let replies = sent_to(capture_to(mut server, deadline), MOVED_CLIENT)
+    if list.len(replies) != 1 || tail(replies[0]) != expected_token(old_cid) {
+        fail("a packet to an expired closing record's CID drew no stateless reset")
+    }
+    Ok(())
+}
