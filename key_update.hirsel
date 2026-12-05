@@ -19,7 +19,6 @@ type KeyUpdate {
     limit: u64,
     integrity: u64,
     blocked: bool,
-    limit_hit: bool,
     initiated: u64,
     answered: u64
 }
@@ -29,8 +28,7 @@ const NO_LIMIT: u64 = 0xffffffffffffffff
 fn no_key_update() -> KeyUpdate noalloc {
     KeyUpdate(schedule: None, next: None, previous: None, previous_until: 0, rx_phase: false,
         rx_start: 0, tx_start: 0, tx_acked: false, sealed: 0, failed: 0, update_at: NO_LIMIT,
-        limit: NO_LIMIT, integrity: NO_LIMIT, blocked: false, limit_hit: false, initiated: 0,
-        answered: 0)
+        limit: NO_LIMIT, integrity: NO_LIMIT, blocked: false, initiated: 0, answered: 0)
 }
 
 /// Install the application keys and keep the schedule for key updates. RFC 9001 §6.6:
@@ -162,15 +160,6 @@ fn key_maintenance(mut c: Connection, now: u64) {
     }
     if c.keys.sealed >= c.keys.limit {
         start_closing(mut c, now, transport_close(0x0f, 0))
-        c.keys.limit_hit = true
-    }
-}
-
-/// The application hears of an AEAD-limit close at its next `timeout`.
-fn report_limit(mut c: Connection, mut events: List[Event]) {
-    if c.keys.limit_hit {
-        c.keys.limit_hit = false
-        list.push(mut events, Closed(c.handle, Transport(code: 0x0f, frame: 0)))
     }
 }
 

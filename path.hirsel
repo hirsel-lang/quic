@@ -196,7 +196,7 @@ fn stage_path_replies(mut staged: List[Staged], mut c: Connection, slot: u64, no
             return (sent, current_room, false)
         }
         let p = StagedPacket(number: number, size: size, crypto_at: at, crypto_end: at,
-            resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
+            resent: false, ack: false, done: false, eliciting: true, challenge: false,
             path_reply: Some(i), mtu_probe: false, stream: false, frame_start: 0, frame_len: 0)
         list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to,
             mtu_epoch: recovery.mtu_epoch(c.recovery), joined: false, packet: p))

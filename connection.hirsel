@@ -152,6 +152,7 @@ pub type DropReason: key =
     | DatagramBuffer
     | DatagramLate
     | Truncated
+    | ClosingEvicted
 
 const MAX_NUMBER: u64 = (1u64 << 62) - 1
 
@@ -233,13 +234,9 @@ type CloseFrame {
     reason: Bytes
 }
 
-type Closing {
-    wire: CloseFrame,
-    pending: bool,
-    max_bytes: u64
-}
-
-type Life = Open | Closing(Closing) | Draining
+/// A connection that has left Open lives only until its endpoint moves it to a closing
+/// record (closing.hirsel); Closing carries the frame that record's datagram seals.
+type Life = Open | Closing(CloseFrame) | Draining
 
 pub opaque type Connection {
     handle: ConnectionHandle,
@@ -442,7 +439,7 @@ fn refresh_idle(mut c: Connection, now: u64) {
 }
 
 fn start_closing(mut c: Connection, now: u64, take wire: CloseFrame) {
-    c.life = Closing(Closing(wire: take wire, pending: true, max_bytes: 65527))
+    c.life = Closing(take wire)
     c.deadline = Some(deadline_after(now, three_pto(c)))
 }
 

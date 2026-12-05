@@ -302,11 +302,6 @@ fn accept_packet(mut c: Connection, now: u64, h: codec.Header, opened: OpenedPac
     plain: Bytes, from: Addr, datagram_len: u64, profiles: List[Listener], random: Random, mtu: u16,
     ecn: u8, mut tickets: Option[handshake.TicketServer], mut events: List[Event]) -> Result[(),
     DropReason] {
-    if let Closing(mut reply) = c.life {
-        reply.pending = true
-        reply.max_bytes = h.packet.len
-        return Ok(())
-    }
     let level = packet_level(h.kind)
     if received_number(c, level, opened.number) {
         return Error(Duplicate)

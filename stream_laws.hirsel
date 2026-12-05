@@ -562,15 +562,14 @@ fn replay_flood(steps: List[Step], window: u64, mut scratch: Bytes, mut wire: By
                 quic.committed(mut server, now, sent)
             },
         }
-        for event in events {
-            if let Closed(..) = event {
-                // Count before the closing period ends and the connection goes.
-                if let Some(h) = handle {
-                    for id in streams {
-                        taken += quic.received(server, h, id)
-                    }
-                }
+        // Count after every step while the connection lives: a close frees it at once, and
+        // the frame that closes it takes nothing.
+        if let Some(h) = handle {
+            let mut now_taken = 0u64
+            for id in streams {
+                now_taken += quic.received(server, h, id)
             }
+            taken = order.max(taken, now_taken)
         }
         for event in events {
             match event {

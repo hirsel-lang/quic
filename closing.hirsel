@@ -1,0 +1,297 @@
+/// RFC 9000 §10.2: what a closing or draining connection keeps once its slot is free:
+/// the CIDs that route its peer's packets, the datagram carrying its CONNECTION_CLOSE
+/// (empty while draining) and when the period ends. Nothing else of the connection stays.
+type CloseRecord {
+    serial: u64,
+    peer: Addr,
+    cids: List[CidKey],
+    initial: Option[CidKey],
+    wire: Bytes,
+    /// Three PTOs of the connection; the period ends that long after `deadline` is set.
+    period: u64,
+    deadline: Option[u64],
+    validated: bool,
+    received: u64,
+    sent: u64,
+    heard: u64,
+    answer_at: u64,
+    owed: bool
+}
+
+/// The record that `h` from `from` belongs to, by its CID or, for an Initial or 0-RTT
+/// packet to a server that never finished its handshake, by the peer's Initial DCID.
+fn closing_route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] {
+    if h.destination.len > 20 {
+        return None
+    }
+    let dcid = cid_key(list.slice(wire, h.destination.at, h.destination.at + h.destination.len))
+    if let Some(r) = map.get(e.closing_cids, dcid) {
+        return Some(r)
+    }
+    if h.kind == Initial || h.kind == ZeroRtt {
+        if let Some(r) = map.get(e.closing_initial, (from, dcid)) {
+            return Some(r)
+        }
+    }
+    None
+}
+
+/// RFC 9000 §10.2.3 and RFC 9001 §4.9: the datagram that closes `c`. Before the handshake
+/// is confirmed the peer may not yet hold the newest keys, so the close goes at every
+/// level `c` can still seal: Initial while the peer may lack Handshake keys (a server
+/// cannot know; a client knows once it holds them), Handshake, and 1-RTT. After
+/// confirmation only 1-RTT keys remain. An application close at Initial or Handshake
+/// becomes APPLICATION_ERROR without its reason (§10.2.3).
+fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes {
+    let total = order.min(packet_limit(c, mtu), amplification_room(c))
+    let mut out: Bytes = list.with_capacity(total)
+    let mut frames: List[SentFrame] = list.new()
+    let server = match c.side {
+        Server => true,
+        Client => false,
+    }
+    let is_confirmed = recovery.confirmed(c.recovery)
+    let handshake_keys = match c.encrypted.send {
+        Some(_) => true,
+        None => false,
+    }
+    if server || !handshake_keys {
+        let _ = tx_space(mut c.initial, mut c.streams, false, is_confirmed, server, Initial,
+            c.peer_id, c.local_id, false, Some(clone(frame)), total - list.len(out), now, false,
+            false, false, 0, mut c.tx_payload, mut frames, mut out)
+    }
+    let _ = tx_space(mut c.encrypted, mut c.streams, false, is_confirmed, server, Handshake,
+        c.peer_id, c.local_id, false, Some(clone(frame)), total - list.len(out), now, false, false,
+        false, 0, mut c.tx_payload, mut frames, mut out)
+    if !c.early_send {
+        let _ = tx_space(mut c.application, mut c.streams, false, is_confirmed, server, OneRtt,
+            c.peer_id, c.local_id, false, Some(clone(frame)), total - list.len(out), now, false,
+            false, false, 0, mut c.tx_payload, mut frames, mut out)
+    }
+    take out
+}
+
+/// Frees slot `slot` if its connection has left Open: its CIDs, close datagram and
+/// deadline move to a closing record and the slot takes a new connection at once
+/// (RFC 9000 §10.2). True when the slot was freed.
+fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
+    if slot >= list.len(e.connections) {
+        return false
+    }
+    let mut closed = false
+    if let Some(c) = e.connections[slot] {
+        closed = !open_life(c)
+    }
+    if !closed {
+        return false
+    }
+    let Some(take c) = replace(mut e.connections[slot], None) else {
+        return false
+    }
+    let mtu: u64 = int.widen(e.config.max_mtu)
+    let mut gone = take c
+    let frame: Option[CloseFrame] = match gone.life {
+        Closing(f) => Some(clone(f)),
+        _ => None,
+    }
+    let wire = match frame {
+        Some(f) => seal_close(mut gone, f, now, mtu),
+        None => b"",
+    }
+    let mut cids: List[CidKey] = list.with_capacity(
+        list.len(gone.streams.cids.issued) + list.len(gone.streams.cids.released))
+    for x in gone.streams.cids.issued {
+        list.push(mut cids, x.id)
+    }
+    for id in gone.streams.cids.released {
+        list.push(mut cids, id)
+    }
+    let mut initial: Option[CidKey] = None
+    if let Server = gone.side {
+        if !established(gone) {
+            initial = Some(cid_key(gone.initial_id))
+        }
+    }
+    let owed = list.len(wire) > 0
+    e.closing_serial += 1
+    let record = CloseRecord(serial: e.closing_serial, peer: gone.peer, cids: take cids,
+        initial: initial, wire: take wire, period: three_pto(gone), deadline: gone.deadline,
+        validated: gone.validated, received: gone.path_received, sent: gone.path_sent, heard: 0,
+        answer_at: 1, owed: owed)
+    release_connection(mut e, slot, take gone)
+    keep_record(mut e, take record)
+    true
+}
+
+/// The record table holds what the slot table held: every record was a connection with
+/// a slot, so it takes the slot table's bound, `limits.connections` records, and its CID
+/// maps the live maps' reservations (`cid_routes` CIDs, `limits.unvalidated` Initial
+/// routes). A close past that bound evicts the record nearest its deadline.
+fn keep_record(mut e: Endpoint, take record: CloseRecord) {
+    let bound = order.max(1u64, int.widen(e.config.limits.connections))
+    if list.len(e.closing) - list.len(e.closing_free) >= bound {
+        let victim = match list.len(e.closing_heap.entries) {
+            0 => first_record(e),
+            _ => e.closing_heap.entries[0].slot,
+        }
+        drop_record(mut e, victim)
+        dropped(mut e.drops, ClosingEvicted)
+    }
+    let r = match list.pop(mut e.closing_free) {
+        Some(i) => i,
+        None => {
+            list.push(mut e.closing, None)
+            list.push(mut e.closing_heap.pos, NO_POS)
+            list.len(e.closing) - 1
+        },
+    }
+    for id in record.cids {
+        map.insert(mut e.closing_cids, id, r)
+    }
+    if let Some(id) = record.initial {
+        map.insert(mut e.closing_initial, (record.peer, id), r)
+    }
+    heap_set(mut e.closing_heap, r, record.deadline)
+    if record.owed {
+        list.push(mut e.closing_owed, (r, record.serial))
+    }
+    e.closing[r] = Some(take record)
+}
+
+fn first_record(e: Endpoint) -> u64 {
+    for r in 0u64 .. list.len(e.closing) {
+        if let Some(_) = e.closing[r] {
+            return r
+        }
+    }
+    NO_SLOT
+}
+
+fn drop_record(mut e: Endpoint, r: u64) {
+    if r >= list.len(e.closing) {
+        return
+    }
+    let Some(take record) = replace(mut e.closing[r], None) else {
+        return
+    }
+    for id in record.cids {
+        let _ = map.remove(mut e.closing_cids, id)
+    }
+    if let Some(id) = record.initial {
+        let _ = map.remove(mut e.closing_initial, (record.peer, id))
+    }
+    heap_remove(mut e.closing_heap, r)
+    list.push(mut e.closing_free, r)
+}
+
+/// A packet for record `r`. RFC 9000 §10.2.1: a closing endpoint answers with its close
+/// at a falling rate, here at the 1st, 2nd, 4th, 8th, … packet after its first close,
+/// and only to the peer's address; a draining one sends nothing. Its bytes count toward
+/// the anti-amplification limit of an unvalidated path (§8.1).
+fn closing_received(mut e: Endpoint, r: u64, now: u64, from: Addr, mut credit: u64) {
+    let mut queue = false
+    let mut serial = 0u64
+    let mut draining = false
+    if let Some(mut record) = e.closing[r] {
+        if from != record.peer {
+            dropped(mut e.drops, WrongPath)
+            return
+        }
+        record.received = int.saturating_add(record.received, credit)
+        credit = 0
+        let over = match record.deadline {
+            Some(d) => now >= d,
+            None => false,
+        }
+        draining = list.len(record.wire) == 0 || over
+        if !draining {
+            record.heard += 1
+            if record.heard >= record.answer_at {
+                record.answer_at = int.saturating_mul(record.answer_at, 2)
+                if !record.owed {
+                    record.owed = true
+                    queue = true
+                    serial = record.serial
+                }
+            }
+        }
+    }
+    if draining {
+        dropped(mut e.drops, Draining)
+    }
+    if queue {
+        list.push(mut e.closing_owed, (r, serial))
+    }
+}
+
+/// Stage the close datagrams records owe, from the poll's cursor on, within `out` and
+/// `tx`. A record past its deadline sends nothing, nor one the anti-amplification limit
+/// holds back; either gives up what it owed.
+fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output]) {
+    while e.closing_cursor < list.len(e.closing_owed) {
+        let (r, serial) = e.closing_owed[e.closing_cursor]
+        let mut keep = false
+        let mut full = false
+        let mut set: Option[u64] = None
+        if let Some(mut record) = e.closing[r] {
+            if record.serial == serial && record.owed {
+                let len = list.len(record.wire)
+                let over = match record.deadline {
+                    Some(d) => now >= d,
+                    None => false,
+                }
+                let allowed = record.validated || int.saturating_add(record.sent, len) <=
+                    int.saturating_mul(3, record.received)
+                if over || !allowed {
+                    record.owed = false
+                } else if len > list.capacity(out) - list.len(out) || list.len(tx) == list.capacity(
+                    tx) {
+                    full = true
+                } else {
+                    if let None = record.deadline {
+                        record.deadline = Some(deadline_after(now, record.period))
+                        set = record.deadline
+                    }
+                    let at = list.len(out)
+                    list.append(mut out, record.wire)
+                    list.push(mut tx,
+                        Transmit(to: record.peer, at: at, len: len, ecn: 0, send_at: now))
+                    list.push(mut e.staged, CloseReply(record: r, serial: serial))
+                    keep = true
+                }
+            }
+        }
+        if full {
+            return
+        }
+        if let Some(_) = set {
+            heap_set(mut e.closing_heap, r, set)
+        }
+        if keep {
+            e.closing_cursor += 1
+        } else {
+            let _ = list.remove(mut e.closing_owed, e.closing_cursor)
+        }
+    }
+}
+
+/// The record a committed CloseReply left: its bytes count as sent and it owes nothing.
+fn close_committed(mut e: Endpoint, r: u64, serial: u64) {
+    if let Some(mut record) = e.closing[r] {
+        if record.serial == serial {
+            record.sent = int.saturating_add(record.sent, list.len(record.wire))
+            record.owed = false
+        }
+    }
+}
+
+/// Records whose period ended by `now` are gone; their CIDs route nothing.
+fn expire_records(mut e: Endpoint, now: u64) {
+    let mut due = replace(mut e.due_slots, list.new())
+    heap_pop_due(mut e.closing_heap, now, mut due)
+    for r in due {
+        drop_record(mut e, r)
+    }
+    list.clear(mut due)
+    e.due_slots = take due
+}

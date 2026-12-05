@@ -6,7 +6,6 @@ type StagedPacket {
     resent: bool,
     ack: bool,
     done: bool,
-    close: bool,
     eliciting: bool,
     challenge: bool,
     path_reply: Option[u64],
@@ -26,7 +25,6 @@ type Filled {
     resent: bool,
     ack: bool,
     done: bool,
-    close: bool,
     eliciting: bool,
     challenge: bool,
     padding: u64
@@ -166,9 +164,9 @@ fn tx_space(mut s: Space, mut st: Streams, fill: bool, is_confirmed: bool, serve
         gate_stage(mut st, size)
     }
     Some((StagedPacket(number: n, size: size, crypto_at: f.crypto_at, crypto_end: f.crypto_end,
-        resent: f.resent, ack: f.ack, done: f.done, close: f.close, eliciting: f.eliciting,
-        challenge: f.challenge, path_reply: None, mtu_probe: false, stream: stream,
-        frame_start: frame_start, frame_len: frame_len), owed))
+        resent: f.resent, ack: f.ack, done: f.done, eliciting: f.eliciting, challenge: f.challenge,
+        path_reply: None, mtu_probe: false, stream: stream, frame_start: frame_start,
+        frame_len: frame_len), owed))
 }
 
 /// Write one packet's frames into `buf` after `base`, within `cap` bytes; None when the
@@ -197,7 +195,6 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
     let mut resent = false
     let mut ack = false
     let mut done_sent = false
-    let mut closed = false
     let mut eliciting = false
     let mut challenge = false
     let frame_start = list.len(staged_frames)
@@ -214,7 +211,6 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
         if let Error(_) = codec.write_frame(mut buf, frame, f.reason) {
             return None
         }
-        closed = true
     } else {
         let ack_owed = s.ack_pending && !s.ack_staged
         let want_piggyback = if kind == OneRtt {
@@ -308,8 +304,7 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
         return None
     }
     Some(Filled(crypto_at: crypto_at, crypto_end: crypto_end, resent: resent, ack: ack,
-        done: done_sent, close: closed, eliciting: eliciting, challenge: challenge,
-        padding: padding))
+        done: done_sent, eliciting: eliciting, challenge: challenge, padding: padding))
 }
 
 fn commit_space(mut s: Space, p: StagedPacket) {

@@ -35,6 +35,7 @@ pkg_v1.Package(
         ("stream_tx.hirsel", "quic"),
         ("endpoint_streams.hirsel", "quic"),
         ("reset.hirsel", "quic"),
+        ("closing.hirsel", "quic"),
         ("token.hirsel", "quic"),
         ("key_update.hirsel", "quic"),
         ("path.hirsel", "quic"),

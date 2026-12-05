@@ -50,8 +50,8 @@ fn negotiation(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byt
             dropped(mut e.drops, VersionNegotiation)
             return
         }
-        if c.peer != from || c.authenticated || !open_life(c) || list.slice(wire, h.source.at,
-            h.source.at + h.source.len) != c.original_id {
+        if c.peer != from || c.authenticated || list.slice(wire, h.source.at, h.source.at +
+            h.source.len) != c.original_id {
             dropped(mut e.drops, VersionNegotiation)
             return
         }
@@ -68,8 +68,7 @@ fn negotiation(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byt
         drained = true
     }
     if drained {
-        ready_remove(mut e, i)
-        sync_deadlines(mut e, i)
+        let _ = retire_closed(mut e, i, now)
     }
 }
 
@@ -84,9 +83,6 @@ fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut
     if !c.validated && !moved && credit > 0 {
         c.path_received = int.saturating_add(c.path_received, credit)
         credit = 0
-    }
-    if let Draining = c.life {
-        return Error(Draining)
     }
     if h.kind != OneRtt && c.authenticated && list.slice(wire, h.source.at, h.source.at +
         h.source.len) != c.peer_id {
@@ -120,7 +116,6 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
     let mut reset_peer: Option[Addr] = None
     let mut newly_established = false
     let mut wake_slot = false
-    let mut is_draining = false
     let mut finished = false
     let mut released: List[CidKey] = list.new()
     if let Some(mut c) = e.connections[i] {
@@ -170,18 +165,6 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
         } else {
             wake_slot = true
         }
-        match c.life {
-            Draining => {
-                is_draining = true
-                wake_slot = false
-            },
-            Closing(f) => {
-                if f.pending {
-                    wake_slot = true
-                }
-            },
-            Open => (),
-        }
     }
     unmap_released(mut e, i, released)
     list.clear(mut released)
@@ -202,9 +185,10 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
         }
         dropped(mut e.drops, reason)
     }
-    if is_draining {
-        ready_remove(mut e, i)
-    } else if wake_slot {
+    if retire_closed(mut e, i, now) {
+        return
+    }
+    if wake_slot {
         enqueue_ready(mut e, i)
     }
     sync_deadlines(mut e, i)
@@ -250,6 +234,9 @@ fn replay_held(mut e: Endpoint, i: u64, now: u64, mut events: List[Event]) {
         held = replace(mut c.held, list.new())
     }
     for p in held {
+        if let None = e.connections[i] {
+            break
+        }
         let mut wire: Bytes = clone(p.wire)
         let len = list.len(wire)
         let mut at = 0u64
@@ -389,7 +376,8 @@ fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: cod
                 dropped(mut e.drops, ReceiveBuffer)
                 return
             }
-            add_connection(mut e, take c)
+            let slot = add_connection(mut e, take c)
+            let _ = retire_closed(mut e, slot, now)
         },
     }
 }
@@ -420,6 +408,8 @@ fn dispatch(mut e: Endpoint, now: u64, from: Addr, ecn: u8, datagram_len: u64, m
         if let Some(i) = route(e, h, from, wire) {
             receive_existing(mut e, i, now, from, ecn, datagram_len, mut credit, h, mut wire,
                 mut events)
+        } else if let Some(r) = closing_route(e, h, from, wire) {
+            closing_received(mut e, r, now, from, mut credit)
         } else if h.kind == Initial {
             admit(mut e, now, from, ecn, mut credit, h, mut wire, mut events)
         } else if h.kind == OneRtt {

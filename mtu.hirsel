@@ -239,8 +239,8 @@ fn stage_mtu_probe(mut staged: List[Staged], mut c: Connection, now: u64, slot: 
         return false
     }
     let p = StagedPacket(number: number, size: list.len(out) - start, crypto_at: at, crypto_end: at,
-        resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
-        path_reply: None, mtu_probe: true, stream: false, frame_start: 0, frame_len: 0)
+        resent: false, ack: false, done: false, eliciting: true, challenge: false, path_reply: None,
+        mtu_probe: true, stream: false, frame_start: 0, frame_len: 0)
     list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: c.peer,
         mtu_epoch: recovery.mtu_epoch(c.recovery), joined: false, packet: p))
     list.push(mut tx,

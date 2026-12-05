@@ -5,7 +5,7 @@ fn stream_slot(mut e: Endpoint, c: ConnectionHandle) -> Result[u64, QuicError] n
         return Error(UnknownConnection)
     }
     if let Some(conn) = e.connections[i] {
-        if open_life(conn) && conn.streams.ready {
+        if conn.streams.ready {
             return Ok(i)
         }
     }

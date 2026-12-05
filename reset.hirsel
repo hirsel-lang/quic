@@ -73,22 +73,11 @@ fn matching_reset(e: Endpoint, from: Addr) -> Option[u64] {
 
 /// RFC 9000 §10.3.1: a recognized reset ends the connection; it drains and sends nothing.
 fn reset_received(mut e: Endpoint, slot: u64, now: u64, mut events: List[Event]) {
-    let mut drained = false
     if let Some(mut c) = e.connections[slot] {
-        if let Draining = c.life {
-            return
-        }
-        let was_open = open_life(c)
         start_draining(mut c, now)
-        if was_open {
-            list.push(mut events, Closed(c.handle, Reset))
-        }
-        drained = true
+        list.push(mut events, Closed(c.handle, Reset))
     }
-    if drained {
-        ready_remove(mut e, slot)
-        sync_deadlines(mut e, slot)
-    }
+    let _ = retire_closed(mut e, slot, now)
 }
 
 /// The length of the reset answering an `n`-byte trigger (RFC 9000 §10.3 and §10.3.3):

@@ -767,3 +767,210 @@ fn connection_selects_live_sni_identity_and_reports_name() -> Result[(), ()] {
     sni_dial(mut server, mut clock, "", old_digest(), None, true)
     Ok(())
 }
+
+/// The datagrams one poll of `e` sends at `now`, all committed.
+fn poll_datagrams(mut e: quic.Endpoint, now: u64) -> List[(Addr, Bytes)] {
+    let mut wire: Bytes = list.with_capacity(8 * 1200)
+    let mut tx: List[quic.Output] = list.with_capacity(8)
+    let _ = quic.poll(mut e, mut wire, mut tx, now)
+    let mut out: List[(Addr, Bytes)] = list.new()
+    for o in tx {
+        if let Transmit(to: to, at: at, len: len, ..) = o {
+            list.push(mut out, (to, clone(list.slice(wire, at, at + len))))
+        }
+    }
+    quic.committed(mut e, now, list.len(out))
+    take out
+}
+
+fn deliver_all(mut to: quic.Endpoint, from: Addr, now: u64, datagrams: List[(Addr, Bytes)],
+    mut events: List[quic.Event]) {
+    for (_, d) in datagrams {
+        let mut wire: Bytes = clone(d)
+        let n = list.len(wire)
+        quic.receive_datagram(mut to, mut events, now, from, 0, mut wire, 0, n)
+    }
+}
+
+fn closed_with(events: List[quic.Event], code: u64, frame: u64) -> bool {
+    for ev in events {
+        if let Closed(_, Transport(code: c, frame: f)) = ev {
+            if c == code && f == frame {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// A server refuses the client's second Initial after it has read the ClientHello: it holds
+/// Handshake and 1-RTT keys, the client only Initial keys.
+fn server_close_reaches_initial_only_client() {
+    let mut server = qs3_server(None)
+    let mut client = qs3_client()
+    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, transport_config(None)))
+    let hello = poll_datagrams(mut client, 0)
+    let mut at_server: List[quic.Event] = list.new()
+    deliver_all(mut server, CLIENT_ADDR, 1, hello, mut at_server)
+    let (_, first) = view hello[0]
+    let mut at = 0u64
+    let header = result.unwrap(codec.read_header(first, mut at, list.len(first), 0))
+    let dcid = list.slice(first, header.destination.at, header.destination.at +
+        header.destination.len)
+    let scid = list.slice(first, header.source.at, header.source.at + header.source.len)
+    // A STREAM frame in an Initial packet: PROTOCOL_VIOLATION (RFC 9000 §12.4).
+    let mut bad = fixture_initial(dcid, scid, 1, b"\x08\x00", 1200, Client)
+    quic.receive_datagram(mut server, mut at_server, 2, CLIENT_ADDR, 0, mut bad, 0, 1200)
+    if !closed_with(at_server, 0x0a, 8) {
+        fail("the server did not refuse a STREAM frame in an Initial packet")
+    }
+    let mut at_client: List[quic.Event] = list.new()
+    deliver_all(mut client, SERVER_ADDR, 3, poll_datagrams(mut server, 3), mut at_client)
+    if !closed_with(at_client, 0x0a, 8) {
+        fail("a client holding only Initial keys could not read the server's close")
+    }
+}
+
+/// A client closes as it connects, before its Finished goes out: the server cannot yet read
+/// 1-RTT packets (RFC 9001 §5.7), only Handshake ones.
+fn client_close_reaches_handshake_server() {
+    let mut server = qs3_server(None)
+    let mut client = qs3_client()
+    let handle = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, transport_config(None)))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut up = false
+    let mut now = 1u64
+    while !up && now < 16 {
+        pipe(mut client, mut server, CLIENT_ADDR, now, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, now, mut at_client)
+        for ev in at_client {
+            if let Connected(..) = ev {
+                up = true
+            }
+        }
+        now += 1
+    }
+    if !up || list.len(at_server) != 0 {
+        fail("the client must connect before the server hears its Finished")
+    }
+    quic.close(mut client, handle, 7, b"bye")
+    pipe(mut client, mut server, CLIENT_ADDR, now, mut at_server)
+    // RFC 9000 §10.2.3: at Handshake level the application close is APPLICATION_ERROR.
+    if !closed_with(at_server, 0x0c, 0) {
+        fail("a server that cannot read 1-RTT yet did not read the client's close")
+    }
+}
+
+/// bug: a close before the handshake is confirmed goes out at one level only, so a peer
+/// without that level's keys never reads it and keeps the connection until its idle timeout.
+/// oracle: RFC 9000 §10.2.3 and RFC 9001 §4.9: the close goes at every level whose keys the
+/// peer may hold, an application close below 1-RTT as APPLICATION_ERROR (0x0c).
+@test
+fn close_before_confirmation_reaches_every_level() -> Result[(), ()] {
+    server_close_reaches_initial_only_client()
+    client_close_reaches_handshake_server()
+    Ok(())
+}
+
+const SECOND_ADDR: Addr = std.net.localhost(24103)
+
+/// A short-header packet to `dcid` too short to draw a stateless reset (RFC 9000 §10.3).
+fn to_cid(dcid: Bytes) -> Bytes {
+    let mut wire: Bytes = list.with_capacity(21 + list.len(dcid))
+    list.push(mut wire, 0x41)
+    list.append(mut wire, dcid)
+    list.fill(mut wire, 20, 0x5a)
+    take wire
+}
+
+fn sent_to(datagrams: List[(Addr, Bytes)], peer: Addr) -> List[Bytes] {
+    let mut out: List[Bytes] = list.new()
+    for (to, d) in datagrams {
+        if to == peer {
+            list.push(mut out, clone(d))
+        }
+    }
+    take out
+}
+
+/// bug: a closed connection holds its full slot for its closing period, so a server at its
+/// connection limit refuses new clients for three PTOs after every close; or the closing state
+/// answers every packet, or answers after its period.
+/// oracle: RFC 9000 §10.2 keeps only the CIDs, the close and the deadline; §10.2.1 answers a
+/// packet with the same close at a falling rate (here the 1st, 2nd, 4th and 8th packet) and
+/// the period lasts three PTOs, after which nothing answers.
+@test
+fn closing_frees_its_slot_and_answers_until_its_deadline() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), sched_endpoint_config(1),
+        serving(p256_identity(false), transport_config(None))))
+    let mut client = qs3_client()
+    let handle = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, transport_config(None)))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    for step in 1u64 .. 12 {
+        pipe(mut client, mut server, CLIENT_ADDR, step * MS, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, step * MS, mut at_client)
+    }
+    let Some(Connected(c: peer, ..)) = list.first(at_server) else {
+        fail("the first client did not connect")
+    }
+    let old_cid = quic.peer_cid(client, handle)
+    let pto = quic.pto_ns(server, peer)
+    quic.close(mut server, peer, 7, b"")
+    if quic.live_connections(server) != 0 {
+        fail("a closed connection kept its slot")
+    }
+    let t0 = 20 * MS
+    let first = sent_to(poll_datagrams(mut server, t0), CLIENT_ADDR)
+    if list.len(first) != 1 {
+        fail("the close was not sent once")
+    }
+    let close_wire: Bytes = clone(first[0])
+    // The freed slot takes a new connection while the old CIDs are still closing.
+    let mut second = result.unwrap(quic.endpoint(provide.random(41), endpoint_config(), list.new()))
+    let _ = result.unwrap(quic.connect(mut second, t0, SERVER_ADDR, "server", cert_pin(
+        old_digest()), None, transport_config(None)))
+    let mut at_admitted: List[quic.Event] = list.new()
+    let mut at_second: List[quic.Event] = list.new()
+    for step in 1u64 .. 12 {
+        pipe(mut second, mut server, SECOND_ADDR, t0 + step * MS, mut at_admitted)
+        pipe(mut server, mut second, SERVER_ADDR, t0 + step * MS, mut at_second)
+    }
+    let Some(Connected(..)) = list.first(at_admitted) else {
+        fail("the freed slot did not take a new connection")
+    }
+    let mut answers = 0u64
+    let mut events: List[quic.Event] = list.new()
+    for k in 1u64 .. 9 {
+        let now = t0 + 20 * MS + k * MS
+        let mut trigger = to_cid(old_cid)
+        let n = list.len(trigger)
+        quic.receive_datagram(mut server, mut events, now, CLIENT_ADDR, 0, mut trigger, 0, n)
+        for d in sent_to(poll_datagrams(mut server, now), CLIENT_ADDR) {
+            if d != close_wire {
+                fail("the closing state answered with something but its close")
+            }
+            answers += 1
+        }
+    }
+    if answers != 4 {
+        fail("the closing state did not answer the 1st, 2nd, 4th and 8th packet")
+    }
+    let deadline = t0 + 3 * pto
+    for k in 0u64 .. 16 {
+        let mut trigger = to_cid(old_cid)
+        let n = list.len(trigger)
+        quic.receive_datagram(mut server, mut events, deadline, CLIENT_ADDR, 0, mut trigger, 0, n)
+        if list.len(sent_to(poll_datagrams(mut server, deadline), CLIENT_ADDR)) != 0 {
+            fail("the closing state answered at or after its deadline")
+        }
+        if k == 7 {
+            quic.timeout(mut server, mut events, deadline)
+        }
+    }
+    Ok(())
+}

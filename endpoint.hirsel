@@ -7,6 +7,7 @@ type Stateless {
 /// datagram of the entry before it (RFC 9000 §12.2).
 type Staged =
     StatelessReply
+    | CloseReply(record: u64, serial: u64)
     | Packet(slot: u64, handle: ConnectionHandle, kind: codec.PacketKind, to: Addr, mtu_epoch: u64,
         joined: bool, packet: StagedPacket)
 
@@ -172,10 +173,18 @@ pub opaque type Endpoint {
     timeout_heap: DeadlineHeap,
     wake_heap: DeadlineHeap,
     due_slots: List[u64],
-    limit_hit_slots: List[u64],
-    in_limit_hit: List[bool],
+    /// Connections the AEAD limit closed in `poll`, told to the application at `timeout`.
+    limit_closed: List[ConnectionHandle],
     cids: Map[CidKey, u64],
     initial_cids: Map[(Addr, CidKey), u64],
+    closing: List[Option[CloseRecord]],
+    closing_free: List[u64],
+    closing_cids: Map[CidKey, u64],
+    closing_initial: Map[(Addr, CidKey), u64],
+    closing_heap: DeadlineHeap,
+    closing_owed: List[(u64, u64)],
+    closing_cursor: u64,
+    closing_serial: u64,
     next_handle: u64,
     unconfirmed: u64,
     live: u64,
@@ -266,8 +275,12 @@ pub fn endpoint(r: Random, take c: EndpointConfig, take profiles: List[ListenerP
     let mut cids: Map[CidKey, u64] = map.new()
     map.try_reserve(mut cids, routes) ?=> Capacity
     let mut initial_cids: Map[(Addr, CidKey), u64] = map.new()
+    let mut closing_cids: Map[CidKey, u64] = map.new()
+    map.try_reserve(mut closing_cids, routes) ?=> Capacity
+    let mut closing_initial: Map[(Addr, CidKey), u64] = map.new()
     if list.len(served) > 0 {
         map.try_reserve(mut initial_cids, int.widen(c.limits.unvalidated)) ?=> Capacity
+        map.try_reserve(mut closing_initial, int.widen(c.limits.unvalidated)) ?=> Capacity
     }
     let issuer = cid_issuer(r, c.cid.cid_len)?
     Ok(Endpoint(random: r, issuer: take issuer, config: take c, address_token_life: None,
@@ -275,8 +288,10 @@ pub fn endpoint(r: Random, take c: EndpointConfig, take profiles: List[ListenerP
         handle_slots: map.new(), free_slots: list.new(), ready_head: NO_SLOT, ready_tail: NO_SLOT,
         ready_len: 0, ready_prev: list.new(), ready_next: list.new(), in_ready: list.new(),
         timeout_heap: new_heap(), wake_heap: new_heap(), due_slots: list.with_capacity(DRIVE_BATCH),
-        limit_hit_slots: list.new(), in_limit_hit: list.new(), cids: take cids,
-        initial_cids: take initial_cids, next_handle: 0, unconfirmed: 0, live: 0,
+        limit_closed: list.new(), cids: take cids, initial_cids: take initial_cids,
+        closing: list.new(), closing_free: list.new(), closing_cids: take closing_cids,
+        closing_initial: take closing_initial, closing_heap: new_heap(), closing_owed: list.new(),
+        closing_cursor: 0, closing_serial: 0, next_handle: 0, unconfirmed: 0, live: 0,
         stateless: list.new(), staged: list.with_capacity(DRIVE_BATCH),
         staged_frames: list.with_capacity(DRIVE_BATCH * 4), drops: map.new(),
         plain: list.with_capacity(65527), tail: list.with_capacity(16), reset_peers: map.new(),
@@ -304,11 +319,7 @@ fn enqueue_ready(mut e: Endpoint, slot: u64) {
     if slot >= list.len(e.connections) || e.in_ready[slot] {
         return
     }
-    if let Some(c) = e.connections[slot] {
-        if let Draining = c.life {
-            return
-        }
-    } else {
+    if let None = e.connections[slot] {
         return
     }
     e.in_ready[slot] = true
@@ -327,11 +338,7 @@ fn enqueue_ready_front(mut e: Endpoint, slot: u64) {
     if slot >= list.len(e.connections) || e.in_ready[slot] {
         return
     }
-    if let Some(c) = e.connections[slot] {
-        if let Draining = c.life {
-            return
-        }
-    } else {
+    if let None = e.connections[slot] {
         return
     }
     e.in_ready[slot] = true
@@ -391,26 +398,19 @@ fn has_ready_work(e: Endpoint) -> bool noalloc {
     e.ready_len > 0 || list.len(e.stateless) > 0
 }
 
-fn note_limit_hit(mut e: Endpoint, slot: u64) {
-    if slot < list.len(e.in_limit_hit) && !e.in_limit_hit[slot] {
-        e.in_limit_hit[slot] = true
-        list.push(mut e.limit_hit_slots, slot)
-    }
-}
-
 fn timeout_deadline(c: Connection) -> Option[u64] {
     let mut first = c.deadline
-    if open_life(c) && c.streams.writers_due {
+    if c.streams.writers_due {
         return Some(0)
     }
-    if open_life(c) && !amplification_blocked(c) {
+    if !amplification_blocked(c) {
         first = earliest(first, recovery.timer(c.recovery))
     }
     first
 }
 
 fn wake_deadline(c: Connection) -> Option[u64] {
-    if !open_life(c) || amplification_blocked(c) {
+    if amplification_blocked(c) {
         return None
     }
     let mut first = c.wake
@@ -474,7 +474,7 @@ fn reserve_handle(e: Endpoint) -> Result[ConnectionHandle, QuicError] {
     Ok(ConnectionHandle(candidate))
 }
 
-fn add_connection(mut e: Endpoint, take c: Connection) {
+fn add_connection(mut e: Endpoint, take c: Connection) -> u64 {
     let slot = match list.pop(mut e.free_slots) {
         Some(i) => i,
         None => list.len(e.connections),
@@ -498,7 +498,6 @@ fn add_connection(mut e: Endpoint, take c: Connection) {
         list.push(mut e.ready_prev, NO_SLOT)
         list.push(mut e.ready_next, NO_SLOT)
         list.push(mut e.in_ready, false)
-        list.push(mut e.in_limit_hit, false)
         list.push(mut e.timeout_heap.pos, NO_POS)
         list.push(mut e.wake_heap.pos, NO_POS)
     } else {
@@ -510,6 +509,7 @@ fn add_connection(mut e: Endpoint, take c: Connection) {
     e.live += 1
     sync_deadlines(mut e, slot)
     enqueue_ready(mut e, slot)
+    slot
 }
 
 pub fn connect(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
@@ -572,7 +572,7 @@ fn dial(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
     reserve_pool(mut c.streams, pages) ?=> Capacity
     start_client(mut c, e.random, e.config.max_mtu, take name, take pins, take identity,
         take ticket, now, early_data, policy)?
-    add_connection(mut e, take c)
+    let _ = add_connection(mut e, take c)
     Ok(handle)
 }
 
@@ -773,30 +773,24 @@ pub fn pto_ns(e: Endpoint, id: ConnectionHandle) -> u64 noalloc {
     recovery.pto(c.recovery)
 }
 
+/// Close connection `id` with an application error. Its slot and handle are free at once;
+/// a closing record sends the close at the next poll, whose time starts its closing
+/// period (RFC 9000 §10.2).
 pub fn close(mut e: Endpoint, id: ConnectionHandle, code: u64, take reason: Bytes) {
     let Some(i) = slot_at_mut(mut e, id) else {
         return
     }
-    let mut changed = false
     if let Some(mut c) = e.connections[i] {
-        if !open_life(c) {
-            return
-        }
-        c.life = Closing(Closing(wire: CloseFrame(code: order.min(code, MAX_NUMBER), frame: 0,
-            application: true, reason: take reason), pending: true, max_bytes: 65527))
+        c.life = Closing(CloseFrame(code: order.min(code, MAX_NUMBER), frame: 0, application: true,
+            reason: take reason))
         c.deadline = None
-        changed = true
     }
-    if changed {
-        sync_deadlines(mut e, i)
-        enqueue_ready(mut e, i)
-    }
+    let _ = retire_closed(mut e, i, 0)
 }
 
 fn release_connection(mut e: Endpoint, slot: u64, take c: Connection) {
     let _ = map.remove(mut e.handle_slots, c.handle)
     ready_remove(mut e, slot)
-    e.in_limit_hit[slot] = false
     heap_remove(mut e.timeout_heap, slot)
     heap_remove(mut e.wake_heap, slot)
     for x in c.streams.cids.issued {
@@ -819,36 +813,26 @@ fn release_connection(mut e: Endpoint, slot: u64, take c: Connection) {
 }
 
 pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
-    if list.len(e.limit_hit_slots) > 0 {
-        let mut hits = replace(mut e.limit_hit_slots, list.new())
-        for slot in hits {
-            e.in_limit_hit[slot] = false
-            if let Some(mut c) = e.connections[slot] {
-                report_limit(mut c, mut events)
-            }
-        }
-        list.clear(mut hits)
-        e.limit_hit_slots = take hits
+    for handle in e.limit_closed {
+        list.push(mut events, Closed(handle, Transport(code: 0x0f, frame: 0)))
     }
+    list.clear(mut e.limit_closed)
     let mut due = replace(mut e.due_slots, list.new())
     heap_pop_due(mut e.timeout_heap, now, mut due)
     for slot in due {
         e.slot_visits += 1
         let mut wake = false
         if let Some(mut c) = e.connections[slot] {
-            if open_life(c) && c.streams.writers_due {
+            if c.streams.writers_due {
                 wake_writers(mut c.streams, c.handle, mut events)
             }
             let mtu_before = c.mtu.size
             wake = recovery_due(mut c, now, mut events)
             report_mtu_change(c, mtu_before, int.widen(e.config.max_mtu), mut events)
-            report_limit(mut c, mut events)
         }
         if expired(e.connections[slot], now) {
             if let Some(take gone) = replace(mut e.connections[slot], None) {
-                if open_life(gone) {
-                    list.push(mut events, Closed(gone.handle, Idle))
-                }
+                list.push(mut events, Closed(gone.handle, Idle))
                 release_connection(mut e, slot, take gone)
             }
         } else {
@@ -860,6 +844,7 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
     }
     list.clear(mut due)
     e.due_slots = take due
+    expire_records(mut e, now)
 }
 
 fn expired(connection: Option[Connection], now: u64) -> bool {
