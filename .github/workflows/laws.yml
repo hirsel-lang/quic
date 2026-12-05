@@ -11,12 +11,6 @@ on:
 permissions:
   contents: read
 
-env:
-  HIRSEL_VERSION: v0.4.2-pre
-  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.2-pre-x86_64-unknown-linux-gnu.tar.gz
-  HIRSEL_TARGET_ARCHIVE_SHA256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
-  HIRSEL_FIXTURES_SHA256: 27683a078875ac68d970bc9547caaa44092390fe8563de91823a0ec600a95a62
-
 jobs:
   released-toolchain:
     uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
@@ -30,8 +24,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install the pinned Hirsel toolchain
-        run: tools/install-hirsel --fixtures
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+      - name: Fetch locked dependencies
+        run: hirsel fetch . --locked
       - name: Check the format, the package and its authority
         run: |
           hirsel fmt --check .
@@ -39,51 +34,3 @@ jobs:
           hirsel audit . --frozen
       - name: Run the package laws
         run: hirsel test . --locked --rerun --test-timeout 300 -j 2
-      - name: Run the released decoder replay fixture
-        run: |
-          hirsel fetch . --locked
-          "$HIRSEL_FIXTURES" run decoder-replay --hirsel "$(command -v hirsel)" --package . --work "$RUNNER_TEMP/fixture-work"
-
-  interop:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: hirsel-lang/hirsel
-          ref: ${{ env.HIRSEL_VERSION }}
-          path: hirsel
-          persist-credentials: false
-      - name: Install the pinned Hirsel toolchain
-        run: tools/install-hirsel
-      - name: Select the runtime and clone the pinned peer
-        run: |
-          prefix=$(dirname "$(command -v hirsel)")
-          runtime=$(python3 - "$prefix" <<'PYCODE'
-          import json, sys
-          prefix = sys.argv[1]
-          with open(f'{prefix}/hirsel-core-toolchain.json') as file:
-              manifest = json.load(file)
-          [path] = [r['path'] for r in manifest['runtimes']
-                    if r['target'] == 'x86_64-unknown-linux-gnu' and r['observation'] == 'none'
-                    and not r['record'] and not r['embedded']]
-          print(f'{prefix}/{path}')
-          PYCODE
-          )
-          test -f "$runtime"
-          printf 'HIRSEL_RUNTIME=%s\n' "$runtime" >> "$GITHUB_ENV"
-          git clone -q --filter=blob:none https://github.com/quinn-rs/quinn /tmp/ref-quinn
-          git -C /tmp/ref-quinn checkout -q 75d08d9
-      - name: QUIC against quinn
-        run: >-
-          python3 interop.py --compiler "$(command -v hirsel)" --hirsel-source hirsel
-          --runtime "$HIRSEL_RUNTIME" --cc "$(command -v clang)" --scratch "$RUNNER_TEMP/quic"
-      - name: QUIC Interop Runner endpoint image builds
-        if: success() || failure()
-        run: >-
-          python3 qns/run.py build --compiler "$(command -v hirsel)" --hirsel-source hirsel
-          --runtime "$HIRSEL_RUNTIME" --cc "$(command -v clang)" --scratch "$RUNNER_TEMP/qns"

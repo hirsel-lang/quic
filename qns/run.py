@@ -1,75 +1,60 @@
 #!/usr/bin/env python3
 """Law Q5 `interop_runner_cases` (docs/spec/quic.md): the QUIC Interop Runner's cases
-against quinn, quiche and msquic, in both roles, on Boat VMs.
+against quinn, quiche and msquic, in both roles.
 
-`build` compiles endpoint.hirsel (LLVM release) with the given compiler and runtime and
+`build` compiles endpoint.hirsel (LLVM release) with the given released compiler and
 stages a Docker build context: the binary, run_endpoint.sh and the Dockerfile.
-`run` sends the context and the runner (a clone outside the repo, RUNNER_COMMIT) to one
-Boat VM per peer, builds the image there, runs the runner's cases with Hirsel as server
-and as client, and fetches each VM's result JSON and the logs of failed cases.
+`run` builds the image from that context and runs the runner (a clone outside the repo at
+RUNNER_COMMIT) on this host against one peer, with Hirsel in each requested role. Each
+run writes `<peer>-<role>.json`; the run fails when a JSON is missing, has no succeeded
+case, or has a failed one. It needs Docker and tshark >= 4.5 (the workflow installs them).
 
 The oracle is the runner's own checks on its pcaps and downloaded files. Cases a peer
 cannot decrypt without a key log come back `unsupported` from the runner; Hirsel never
-exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE.
+exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
+run_endpoint.sh declines (exit 127) are `unsupported` too.
 
-Usage: run.py build --compiler HIRSEL --hirsel-source CHECKOUT --runtime LIBHIRSEL_CORE_RT.a --scratch DIR
-       run.py run --scratch DIR [--runner /tmp/ref-quic-interop-runner] [--peers quinn,quiche,msquic]
+Usage: run.py build --compiler HIRSEL --scratch DIR [--bitpack /tmp/ref-bitpack]
+       run.py run --scratch DIR --peer quinn|quiche|msquic [--roles server,client]
+                  [--runner /tmp/ref-quic-interop-runner]
+       run.py summary --scratch DIR
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 HERE = Path(__file__).resolve().parent
-QUIC = HERE.parent
+sys.path.insert(0, str(HERE.parent / 'tools'))
+import endpoint_inputs  # noqa: E402
+
 RUNNER_COMMIT = '5e698b2'
-DISPATCH = Path('/workspace/code/hirsel-briefs/tools/boat-dispatch')
+IMAGE = 'hirsel-qns:local'
 # The spec's Q5 cases as runner tests. The spec's `multiconnect` is the endpoint case the
 # runner's handshakeloss and handshakecorruption tests start; it has no test of its own.
 CASES = ['handshake', 'transfer', 'retry', 'keyupdate', 'chacha20',
          'rebind-port', 'rebind-addr', 'ecn', 'amplificationlimit', 'blackhole', 'handshakeloss',
          'transferloss', 'handshakecorruption', 'transfercorruption']
 PEERS = ['quinn', 'quiche', 'msquic']
+ROLES = ['server', 'client']
 GRANTS = ['--grant', 'Clock', '--grant', 'Random', '--grant', 'Stdout',
           '--grant', 'Net=UdpBind 0.0.0.0/0 1-65535;UdpSend 0.0.0.0/0 1-65535',
           '--dir', '/www', '--dir', '/downloads', '--dir', '/hq']
-
-
-def library(hirsel_source, name, extra=()):
-    base = hirsel_source / 'core' / name
-    files = sorted(base.glob('*.hirsel')) + [f for d in extra for f in sorted((base / d).glob('*.hirsel'))]
-    return [{'file': str(f), 'modules': list(f.relative_to(base).with_suffix('').parts),
-             'signatures': name == 'core'} for f in files]
 
 
 def build(args):
     context = args.scratch / 'context'
     shutil.rmtree(context, ignore_errors=True)
     context.mkdir(parents=True)
-    import sys
-    sys.path.insert(0, str(args.hirsel_source / 'tools/toolchain-dist'))
-    import hcfg
-
-    core, std, quic = {'name': 'core', 'version': '1'}, {'name': 'std', 'version': '1'}, {'name': 'quic', 'version': '1'}
-    manifest = hcfg.package(QUIC)
-    packages = [
-        {'package': core, 'dependencies': [], 'sources': library(args.hirsel_source, 'core')},
-        {'package': std, 'dependencies': [core], 'sources': library(args.hirsel_source, 'std', ['sim'])},
-        {'package': quic, 'dependencies': [core, std],
-         'sources': [{'file': str(QUIC / f), 'modules': m.split('.'), 'signatures': False}
-                     for f, m in manifest['sources'].items()]},
-        {'package': {'name': 'quic_qns', 'version': '1'}, 'dependencies': [core, std, quic],
-         'sources': [{'file': str(HERE / 'endpoint.hirsel'), 'modules': ['main'], 'signatures': False}]},
-    ]
-    inputs = args.scratch / 'inputs.json'
-    inputs.write_text(json.dumps({'core': core, 'packages': packages}))
+    inputs = endpoint_inputs.write(args.compiler, args.bitpack, 'quic_qns', HERE / 'endpoint.hirsel',
+                                   args.scratch / 'inputs.json')
     command = [str(args.compiler), 'build', '--source-core', '--inputs', str(inputs),
                '--store', str(args.scratch / 'store'), '--entry', 'quic_qns@1/main/main',
-               '--backend', args.backend, '--runtime', str(args.runtime), '--set', 'build.root_limit=1073741824',
-               *GRANTS, '--cc', str(args.cc), '--json', '-o', str(context / 'endpoint')]
-    result = subprocess.run(command, cwd=args.hirsel_source, capture_output=True, text=True)
+               '--backend', args.backend, '--set', 'build.root_limit=1073741824',
+               *GRANTS, '--json', '-o', str(context / 'endpoint')]
+    result = subprocess.run(command, cwd=args.scratch, capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(result.stdout[-20000:] + result.stderr[-20000:])
     for name in ('Dockerfile', 'run_endpoint.sh'):
@@ -77,62 +62,50 @@ def build(args):
     print(context)
 
 
-def job(peer, cases):
-    """The VM's command: build the image, run the runner with Hirsel as server, then as
-    client, against one peer. Each run writes its own JSON."""
-    tests = ','.join(cases)
-    runs = []
-    for role, server, client in (('server', 'hirsel', peer), ('client', peer, 'hirsel')):
-        runs.append(f'(cd runner && timeout 5400 python3 run.py -d -s {server} -c {client} -t {tests} '
-                    f'-l ../logs-{role} -j ../{peer}-{role}.json -r hirsel=hirsel-qns:local '
-                    f'> ../{peer}-{role}.out 2>&1); echo "{role} exit $?"')
-    return ' && '.join([
-        'set -e',
-        # The runner needs tshark >= 4.5; Ubuntu 24.04 ships 4.2.
-        'sudo -n add-apt-repository -y ppa:wireshark-dev/stable >/dev/null',
-        'sudo -n apt-get -qq update >/dev/null && sudo -n DEBIAN_FRONTEND=noninteractive apt-get -qq install -y tshark >/dev/null',
-        'tshark --version | head -1',
-        'sudo -n docker version --format "docker {{.Server.Version}}"',
-        'python3 -m venv venv && . venv/bin/activate && pip -q install -r runner/requirements.txt',
-        'sudo -n docker build -q -t hirsel-qns:local context >/dev/null',
-        'set +e',
-        *runs,
-        f'tar czf {peer}-logs.tgz logs-server logs-client 2>/dev/null; true',
-    ])
-
-
 def run(args):
     runner = args.runner.resolve()
     head = subprocess.check_output(['git', '-C', str(runner), 'rev-parse', 'HEAD'], text=True).strip()
     if not head.startswith(RUNNER_COMMIT):
         raise SystemExit(f'{runner} is at {head}, not the interop runner {RUNNER_COMMIT}')
-    bundle = args.scratch / 'bundle'
-    shutil.rmtree(bundle, ignore_errors=True)
-    bundle.mkdir(parents=True)
-    shutil.copytree(args.scratch / 'context', bundle / 'context')
-    shutil.copytree(runner, bundle / 'runner', ignore=shutil.ignore_patterns('.git'))
-    implementations = json.loads((runner / 'implementations_quic.json').read_text())
-    implementations['hirsel'] = {'image': 'hirsel-qns:local', 'url': 'https://github.com/hirsel-lang/hirsel', 'role': 'both'}
-    (bundle / 'runner/implementations_quic.json').write_text(json.dumps(implementations, indent=2))
-    cases = args.cases.split(',')
-    shards = [{'lane': f'qs8-{peer}', 'bundle': str(bundle), 'command': job(peer, cases), 'seconds': 3600,
-               'fetch': [f'{peer}-{role}.{ext}:{args.scratch / "results"}' for role in ('server', 'client')
-                         for ext in ('json', 'out')] + [f'{peer}-logs.tgz:{args.scratch / "results"}']}
-              for peer in args.peers.split(',')]
-    manifest = args.scratch / 'shards.json'
-    manifest.write_text(json.dumps(shards, indent=2))
-    (args.scratch / 'results').mkdir(exist_ok=True)
-    subprocess.run([str(DISPATCH), '--manifest', str(manifest), '--batch-seconds', '3600', '--ttl', '7200'],
-                   cwd=args.scratch, check=True)
-    summarize(args.scratch / 'results')
+    implementations = runner / 'implementations_quic.json'
+    table = json.loads(implementations.read_text())
+    table['hirsel'] = {'image': IMAGE, 'url': 'https://github.com/hirsel-lang/quic', 'role': 'both'}
+    implementations.write_text(json.dumps(table, indent=2))
+    subprocess.run(['docker', 'build', '-q', '-t', IMAGE, str(args.scratch / 'context')], check=True)
+    results = args.scratch / 'results'
+    results.mkdir(exist_ok=True)
+    for role in args.roles.split(','):
+        server, client = ('hirsel', args.peer) if role == 'server' else (args.peer, 'hirsel')
+        stem = results / f'{args.peer}-{role}'
+        # The runner's own exit status only says some case did not succeed; the JSON
+        # judged below is the verdict.
+        with open(f'{stem}.out', 'w') as out:
+            subprocess.run([sys.executable, 'run.py', '-d', '-s', server, '-c', client, '-t', args.cases,
+                            '-l', str(results / f'logs-{args.peer}-{role}'), '-j', f'{stem}.json'],
+                           cwd=runner, stdout=out, stderr=subprocess.STDOUT)
+    return summarize(results, [f'{args.peer}-{role}' for role in args.roles.split(',')])
 
 
-def summarize(results):
-    """One line per peer and role: each case's runner verdict."""
-    for path in sorted(results.glob('*.json')):
+def summarize(results, expected=None):
+    """One line per peer and role with each case's verdict; 1 when a run is missing,
+    succeeded nowhere, or failed a case."""
+    stems = expected or sorted(p.stem for p in results.glob('*.json'))
+    bad = 0
+    for stem in stems:
+        path = results / f'{stem}.json'
+        if not path.is_file():
+            print(f'{stem} MISSING: the runner wrote no result')
+            bad += 1
+            continue
         data = json.loads(path.read_text())
         cells = data['results'][0] if data.get('results') else []
-        print(path.stem, ' '.join(f'{c["name"]}={c["result"]}' for c in cells))
+        verdicts = [c['result'] for c in cells]
+        failed = verdicts.count('failed')
+        succeeded = verdicts.count('succeeded')
+        print(f'{stem} succeeded={succeeded} failed={failed} unsupported={verdicts.count("unsupported")}',
+              ' '.join(f'{c["name"]}={c["result"]}' for c in cells))
+        bad += failed > 0 or succeeded == 0
+    return 1 if bad else 0
 
 
 def main():
@@ -140,13 +113,12 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     b = sub.add_parser('build')
     b.add_argument('--compiler', type=Path, required=True)
-    b.add_argument('--hirsel-source', type=lambda path: Path(path).resolve(), required=True)
-    b.add_argument('--runtime', type=Path, required=True)
+    b.add_argument('--bitpack', type=Path, default=Path('/tmp/ref-bitpack'))
     b.add_argument('--backend', default='llvm', choices=['llvm', 'cranelift'])
-    b.add_argument('--cc', type=Path, default=Path('clang'))
     r = sub.add_parser('run')
     r.add_argument('--runner', type=Path, default=Path('/tmp/ref-quic-interop-runner'))
-    r.add_argument('--peers', default=','.join(PEERS))
+    r.add_argument('--peer', required=True, choices=PEERS)
+    r.add_argument('--roles', default=','.join(ROLES))
     r.add_argument('--cases', default=','.join(CASES))
     s = sub.add_parser('summary')
     for p in (b, r, s):
@@ -154,7 +126,7 @@ def main():
     args = parser.parse_args()
     args.scratch = args.scratch.resolve()
     args.scratch.mkdir(parents=True, exist_ok=True)
-    {'build': build, 'run': run, 'summary': lambda a: summarize(a.scratch / 'results')}[args.command](args)
+    return {'build': build, 'run': run, 'summary': lambda a: summarize(a.scratch / 'results')}[args.command](args)
 
 
 if __name__ == '__main__':

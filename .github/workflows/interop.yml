@@ -1,0 +1,35 @@
+# Law Q4 against quinn at the commit interop.py pins, on every change to Hirsel source.
+name: Interop
+on:
+  push:
+    paths: ['**.hirsel', hirsel.hcfg, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
+            .github/workflows/interop.yml]
+  pull_request:
+    paths: ['**.hirsel', hirsel.hcfg, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
+            .github/workflows/interop.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quinn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+      - name: Clone the pinned quinn and the locked bitpack
+        run: |
+          git clone -q --filter=blob:none https://github.com/quinn-rs/quinn /tmp/ref-quinn
+          git -C /tmp/ref-quinn checkout -q "$(sed -n "s/^QUINN_COMMIT = '\(.*\)'$/\1/p" interop.py)"
+          git clone -q --filter=blob:none https://github.com/hirsel-lang/bitpack /tmp/ref-bitpack
+          git -C /tmp/ref-bitpack checkout -q "$(python3 tools/endpoint_inputs.py --compiler "$(command -v hirsel)")"
+      - name: QUIC against quinn
+        run: python3 interop.py --compiler "$(command -v hirsel)" --scratch "$RUNNER_TEMP/quic"

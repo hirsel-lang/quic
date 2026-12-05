@@ -1,0 +1,82 @@
+# Law Q5: the QUIC Interop Runner's cases against quinn, quiche and msquic, with Hirsel as
+# server and as client. Nightly, and on changes to the endpoint or this workflow.
+name: QUIC Interop Runner
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  push:
+    paths: [qns/**, tools/endpoint_inputs.py, .github/workflows/qns.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qns-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  endpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+      - name: Clone the locked bitpack
+        run: |
+          git clone -q --filter=blob:none https://github.com/hirsel-lang/bitpack /tmp/ref-bitpack
+          git -C /tmp/ref-bitpack checkout -q "$(python3 tools/endpoint_inputs.py --compiler "$(command -v hirsel)")"
+      - name: Build the endpoint image context
+        run: python3 qns/run.py build --compiler "$(command -v hirsel)" --scratch "$RUNNER_TEMP/qns"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qns-context
+          path: |
+            ${{ runner.temp }}/qns/context/Dockerfile
+            ${{ runner.temp }}/qns/context/run_endpoint.sh
+            ${{ runner.temp }}/qns/context/endpoint
+          retention-days: 3
+
+  runner:
+    needs: endpoint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        peer: [quinn, quiche, msquic]
+        role: [server, client]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: qns-context
+          path: ${{ runner.temp }}/qns/context
+      - name: Install tshark >= 4.5 and clone the pinned runner
+        run: |
+          # The runner needs tshark >= 4.5; Ubuntu 24.04 ships 4.2.
+          sudo add-apt-repository -y ppa:wireshark-dev/stable
+          sudo apt-get -qq update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y tshark
+          tshark --version | head -1
+          git clone -q https://github.com/quic-interop/quic-interop-runner /tmp/ref-quic-interop-runner
+          git -C /tmp/ref-quic-interop-runner checkout -q "$(sed -n "s/^RUNNER_COMMIT = '\(.*\)'$/\1/p" qns/run.py)"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" -q install -r /tmp/ref-quic-interop-runner/requirements.txt
+      - name: Hirsel as ${{ matrix.role }} against ${{ matrix.peer }}
+        run: >-
+          "$RUNNER_TEMP/venv/bin/python" qns/run.py run --scratch "$RUNNER_TEMP/qns"
+          --peer ${{ matrix.peer }} --roles ${{ matrix.role }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qns-${{ matrix.peer }}-${{ matrix.role }}
+          path: |
+            ${{ runner.temp }}/qns/results/*.json
+            ${{ runner.temp }}/qns/results/*.out
+            ${{ runner.temp }}/qns/results/logs-*
+          if-no-files-found: warn
