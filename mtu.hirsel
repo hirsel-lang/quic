@@ -242,7 +242,7 @@ fn stage_mtu_probe(mut staged: List[Staged], mut c: Connection, now: u64, slot: 
         resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
         path_reply: None, mtu_probe: true, stream: false, frame_start: 0, frame_len: 0)
     list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: c.peer,
-        mtu_epoch: recovery.mtu_epoch(c.recovery), packet: p))
+        mtu_epoch: recovery.mtu_epoch(c.recovery), joined: false, packet: p))
     list.push(mut tx,
         Transmit(to: c.peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now))
     false

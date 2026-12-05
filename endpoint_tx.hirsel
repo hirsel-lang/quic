@@ -110,7 +110,18 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
         let mut probed = 0u64
         let mut done = c.handshake_done
         let mut room = room_after_replies
+        // Handshake packets coalesced into Initial datagrams this poll (RFC 9000 §12.2),
+        // and how many of them were probes.
+        let mut followed = false
+        let mut follow_probed = 0u64
         while level < 3 {
+            if level == 1 && followed && probed >= c.encrypted.probes {
+                // A coalesced Handshake packet was this pass's Handshake packet: its
+                // CRYPTO stays uncommitted until `committed`, so another would repeat it.
+                level += 1
+                probed = 0
+                continue
+            }
             let level_probes = match level {
                 0 => c.initial.probes,
                 1 => c.encrypted.probes,
@@ -145,29 +156,55 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
                     return true
                 }
                 level += 1
-                probed = 0
+                probed = if level == 1 {
+                    follow_probed
+                } else {
+                    0u64
+                }
                 continue
             }
-            let (size, more, eliciting) = match level {
+            let defer = level == 0 && match c.encrypted.send {
+                Some(_) => true,
+                None => false,
+            }
+            let (size, more, eliciting, owed) = match level {
                 0 => stage_level(mut staged, mut staged_frames, mut c.initial, mut c.streams,
                     is_confirmed, server, Initial, c.peer_id, c.local_id, false, None, now, send,
-                    probe, ecn, slot, handle, peer, mtu_epoch, level_limit, mut c.tx_payload,
-                    mut out, mut tx),
+                    probe, defer, 0, ecn, slot, handle, peer, mtu_epoch, level_limit,
+                    mut c.tx_payload, mut out, mut tx),
                 1 => stage_level(mut staged, mut staged_frames, mut c.encrypted, mut c.streams,
                     is_confirmed, server, Handshake, c.peer_id, c.local_id, false, None, now, send,
-                    probe, ecn, slot, handle, peer, mtu_epoch, level_limit, mut c.tx_payload,
-                    mut out, mut tx),
+                    probe, false, 0, ecn, slot, handle, peer, mtu_epoch, level_limit,
+                    mut c.tx_payload, mut out, mut tx),
                 _ => stage_level(mut staged, mut staged_frames, mut c.application, mut c.streams,
                     is_confirmed, server, application_kind, c.peer_id, c.local_id, done, None, now,
-                    send, probe, ecn, slot, handle, peer, mtu_epoch, level_limit, mut c.tx_payload,
-                    mut out, mut tx),
+                    send, probe, false, 0, ecn, slot, handle, peer, mtu_epoch, level_limit,
+                    mut c.tx_payload, mut out, mut tx),
+            }
+            let mut follow_size = 0u64
+            if owed > 0 {
+                // RFC 9000 §12.2 and §14.1: a Handshake packet completes the Initial's
+                // datagram and pads it to 1,200 bytes, so a copy of the first flight costs
+                // one datagram of the server's anti-amplification budget, not two.
+                let follow_probe = follow_probed < c.encrypted.probes
+                let follow_send = recovery.window_allows(c.recovery, pending + size, limit)
+                let (f_size, _, f_eliciting, _) = stage_level(mut staged, mut staged_frames,
+                    mut c.encrypted, mut c.streams, is_confirmed, server, Handshake, c.peer_id,
+                    c.local_id, false, None, now, follow_send, follow_probe, false, owed, ecn, slot,
+                    handle, peer, mtu_epoch, level_limit - (list.len(out) - before),
+                    mut c.tx_payload, mut out, mut tx)
+                follow_size = f_size
+                followed = true
+                if follow_probe && f_eliciting {
+                    follow_probed += 1
+                }
             }
             if list.len(staged) == before_staged && avail < level_limit && level_wants_send(c,
                 level, send, probe, done, server, level_limit) {
                 recovery.set_app_limited(mut c.recovery, limited)
                 return true
             }
-            pending += size
+            pending += size + follow_size
             room -= order.min(room, list.len(out) - before)
             if probe && eliciting {
                 probed += 1
@@ -175,7 +212,11 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
             if level == 2 && probed >= level_probes {
                 done = false
             }
-            let again = (probed < level_probes && eliciting) || (level == 2 && more && send)
+            // RFC 9001 §4.9.1: a client's first Handshake packet ends its Initial space, so
+            // no Initial packet follows a coalesced Handshake one.
+            let initial_over = level == 0 && followed && !server
+            let again = (probed < level_probes && eliciting && !initial_over) || (level == 2 &&
+                more && send)
             if again {
                 if list.len(tx) == list.capacity(tx) {
                     recovery.set_app_limited(mut c.recovery, limited)
@@ -183,7 +224,11 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
                 }
             } else {
                 level += 1
-                probed = 0
+                probed = if level == 1 {
+                    follow_probed
+                } else {
+                    0u64
+                }
             }
         }
         // B.5: a sender held back by nothing it controls is application limited.
@@ -204,38 +249,42 @@ fn staged_connection(mut staged: List[Staged], mut staged_frames: List[SentFrame
     if application_ready {
         let _ = stage_level(mut staged, mut staged_frames, mut c.application, mut c.streams,
             is_confirmed, server, OneRtt, c.peer_id, c.local_id, false, closing, now, false, false,
-            0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
+            false, 0, 0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
     } else if let Some(_) = c.encrypted.send {
         let _ = stage_level(mut staged, mut staged_frames, mut c.encrypted, mut c.streams,
             is_confirmed, server, Handshake, c.peer_id, c.local_id, false, closing, now, false,
-            false, 0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
+            false, false, 0, 0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out,
+            mut tx)
     } else {
         let _ = stage_level(mut staged, mut staged_frames, mut c.initial, mut c.streams,
             is_confirmed, server, Initial, c.peer_id, c.local_id, false, closing, now, false, false,
-            0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
+            false, 0, 0, slot, handle, peer, mtu_epoch, limit, mut c.tx_payload, mut out, mut tx)
     }
     list.len(staged) == before_staged && avail < limit
 }
 
 /// Stage one packet of a level: the in-flight bytes staged (or 0), whether it carried
-/// stream-layer frames, and whether it was ack-eliciting.
+/// stream-layer frames, whether it was ack-eliciting, and the padding a packet coalesced
+/// after it owes (see tx_space's `defer`). A packet given `pad` joins the last datagram.
 fn stage_level(mut staged: List[Staged], mut staged_frames: List[SentFrame], mut s: Space,
     mut st: Streams, is_confirmed: bool, server: bool, kind: codec.PacketKind, dest: Bytes,
     source: Bytes, done: bool, closing: Option[CloseFrame], now: u64, send: bool, probe: bool,
-    ecn: u8, slot: u64, handle: ConnectionHandle, peer: Addr, mtu_epoch: u64, mtu: u64,
-    mut payload: Bytes, mut out: Bytes, mut tx: List[Output]) -> (u64, bool, bool) {
+    defer: bool, pad: u64, ecn: u8, slot: u64, handle: ConnectionHandle, peer: Addr, mtu_epoch: u64,
+    mtu: u64, mut payload: Bytes, mut out: Bytes, mut tx: List[Output]) -> (u64, bool, bool, u64) {
     let start = list.len(out)
     let limit = order.min(mtu, list.capacity(out) - start)
-    if list.len(tx) == list.capacity(tx) {
-        return (0, false, false)
+    let joined = pad > 0
+    if !joined && list.len(tx) == list.capacity(tx) {
+        return (0, false, false, 0)
     }
     let fill = match closing {
         Some(_) => false,
         None => true,
     }
-    let Some(p) = tx_space(mut s, mut st, fill, is_confirmed, server, kind, dest, source, done,
-        closing, limit, now, send, probe, mut payload, mut staged_frames, mut out) else {
-        return (0, false, false)
+    let Some((p, owed)) = tx_space(mut s, mut st, fill, is_confirmed, server, kind, dest, source,
+        done, closing, limit, now, send, probe, defer, pad, mut payload, mut staged_frames,
+        mut out) else {
+        return (0, false, false, 0)
     }
     let size = if p.eliciting || (kind == Initial && !server) {
         p.size
@@ -245,11 +294,18 @@ fn stage_level(mut staged: List[Staged], mut staged_frames: List[SentFrame], mut
     stage_stream_offsets(mut st, staged_frames, p.frame_start, p.frame_len)
     let more = p.frame_len > 0
     let eliciting = p.eliciting
-    list.push(mut staged,
-        Packet(slot: slot, handle: handle, kind: kind, to: peer, mtu_epoch: mtu_epoch, packet: p))
-    list.push(mut tx,
-        Transmit(to: peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now))
-    (size, more, eliciting)
+    list.push(mut staged, Packet(slot: slot, handle: handle, kind: kind, to: peer,
+        mtu_epoch: mtu_epoch, joined: joined, packet: p))
+    if joined {
+        let last = list.len(tx) - 1
+        if let Transmit(at: at, ..) = tx[last] {
+            tx[last] = Transmit(to: peer, at: at, len: list.len(out) - at, ecn: ecn, send_at: now)
+        }
+    } else {
+        list.push(mut tx,
+            Transmit(to: peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now))
+    }
+    (size, more, eliciting, owed)
 }
 
 fn earliest(a: Option[u64], b: Option[u64]) -> Option[u64] noalloc {
@@ -529,11 +585,26 @@ fn next_staged_slot(staged: List[Staged], i: u64, limit: u64) -> u64 {
     NO_SLOT
 }
 
-/// Commit the sent datagram prefix. The remaining frames stay queued, while every
+/// Commit the sent prefix of `k` datagrams. The remaining frames stay queued, while every
 /// packet number used by poll stays consumed by its sealer.
 pub fn committed(mut e: Endpoint, now: u64, k: u64) {
     let mut replies = 0u64
-    let limit = order.min(k, list.len(e.staged))
+    // The staged entries the k datagrams carried: a joined packet rides with the one before.
+    let mut limit = 0u64
+    let mut datagrams = 0u64
+    while limit < list.len(e.staged) {
+        let joined = match e.staged[limit] {
+            Packet(joined: j, ..) => j,
+            StatelessReply => false,
+        }
+        if !joined {
+            if datagrams == k {
+                break
+            }
+            datagrams += 1
+        }
+        limit += 1
+    }
     let mtu: u64 = int.widen(e.config.max_mtu)
     let mut slot_dropped_initial = false
     for i in 0u64 .. limit {
@@ -541,8 +612,8 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
             StatelessReply => {
                 replies += 1
             },
-            Packet(slot: slot, handle: handle, kind: kind, to: to, mtu_epoch: mtu_epoch,
-                packet: p) => {
+            Packet(slot: slot, handle: handle, kind: kind, to: to, mtu_epoch: mtu_epoch, packet: p,
+                ..) => {
                 let mut more_work = false
                 let mut matched = false
                 let is_last_for_slot = next_staged_slot(e.staged, i, limit) != slot

@@ -199,7 +199,7 @@ fn stage_path_replies(mut staged: List[Staged], mut c: Connection, slot: u64, no
             resent: false, ack: false, done: false, close: false, eliciting: true, challenge: false,
             path_reply: Some(i), mtu_probe: false, stream: false, frame_start: 0, frame_len: 0)
         list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to,
-            mtu_epoch: recovery.mtu_epoch(c.recovery), packet: p))
+            mtu_epoch: recovery.mtu_epoch(c.recovery), joined: false, packet: p))
         list.push(mut tx, Transmit(to: reply.to, at: start, len: size, ecn: ecn, send_at: now))
         if reply.to == c.peer {
             current_room -= order.min(current_room, size)

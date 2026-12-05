@@ -237,8 +237,8 @@ fn refuse_initial(mut e: Endpoint, mut c: Connection, code: u64) {
     let mut wire: Bytes = list.with_capacity(1200)
     let mut no_frames: List[SentFrame] = list.new()
     if let Some(_) = tx_space(mut c.initial, mut c.streams, false, false, true, Initial, c.peer_id,
-        c.local_id, false, Some(transport_close(code, 0)), 1200, 0, false, false, mut c.tx_payload,
-        mut no_frames, mut wire) {
+        c.local_id, false, Some(transport_close(code, 0)), 1200, 0, false, false, false, 0,
+        mut c.tx_payload, mut no_frames, mut wire) {
         consume_cid(mut e.issuer)
         list.push(mut e.stateless, Stateless(peer: c.peer, wire: take wire))
     }

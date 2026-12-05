@@ -17,7 +17,13 @@ const SENT: u64 = 1u64 << 63
 /// A server identity whose chain needs over 20 KiB: the P-256 leaf and a 20 KiB filler
 /// certificate entry, so the server's first flight cannot fit in 3 × 1,200 bytes.
 fn large_identity() -> handshake.Identity {
-    let Identity(chain: chain, key: key, alg: alg) = p256_identity(false)
+    with_filler(p256_identity(false))
+}
+
+/// `identity` with a 20 KiB filler certificate entry after its chain, so a flight that carries
+/// the chain needs several datagrams.
+fn with_filler(take identity: handshake.Identity) -> handshake.Identity {
+    let Identity(chain: chain, key: key, alg: alg) = take identity
     let mut big: List[Bytes] = clone(chain)
     let mut filler: Bytes = list.with_capacity(20480)
     list.fill(mut filler, 20480, 0x5a)

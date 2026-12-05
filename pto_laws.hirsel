@@ -21,6 +21,35 @@ fn drain_datagrams(mut e: quic.Endpoint, now: u64) -> List[Bytes] {
     take sent
 }
 
+/// The bytes of the `kind` packets coalesced in datagram `d` (RFC 9000 §12.2), and the end
+/// of the first of them; (0, 0) when it holds none.
+fn kind_bytes(d: Bytes, kind: codec.PacketKind) -> (u64, u64) {
+    let mut at = 0u64
+    let mut total = 0u64
+    let mut first_end = 0u64
+    while at < list.len(d) {
+        let start = at
+        let Ok(h) = codec.read_header(d, mut at, list.len(d), 8) else {
+            break
+        }
+        if h.kind == kind {
+            total += h.packet.len
+            if first_end == 0 {
+                first_end = h.packet.at + h.packet.len
+            }
+        }
+        if at <= start {
+            break
+        }
+    }
+    (total, first_end)
+}
+
+fn holds(d: Bytes, kind: codec.PacketKind) -> bool {
+    let (total, _) = kind_bytes(d, kind)
+    total > 0
+}
+
 /// bug: when both Initial and Handshake packets are in flight on a server, probing only
 /// one space per PTO alternates between them (4x backoff per space) and sends only one
 /// probe on later PTOs, starving handshake recovery under loss.
@@ -47,7 +76,13 @@ fn server_pto_probes_initial_and_handshake_together() -> Result[(), ()] {
     }
     // Drop the server's entire initial flight (Initial + Handshake).
     let flight0 = drain_datagrams(mut server, 10 * MS)
-    if list.len(flight0) < 2 {
+    let mut init0 = false
+    let mut hshk0 = false
+    for d in flight0 {
+        init0 = init0 || holds(d, Initial)
+        hshk0 = hshk0 || holds(d, Handshake)
+    }
+    if !init0 || !hshk0 {
         fail("server did not send Initial and Handshake packets in its first flight")
     }
     // PTO #1 (10 + 999 = 1009 ms): must probe both Initial and Handshake (1 each).
@@ -56,10 +91,10 @@ fn server_pto_probes_initial_and_handshake_together() -> Result[(), ()] {
     let mut init1 = 0u64
     let mut hshk1 = 0u64
     for d in pto1 {
-        let t = d[0] & 0xf0
-        if t == 0xc0 {
+        if holds(d, Initial) {
             init1 += 1
-        } else if t == 0xe0 {
+        }
+        if holds(d, Handshake) {
             hshk1 += 1
         }
     }
@@ -72,10 +107,10 @@ fn server_pto_probes_initial_and_handshake_together() -> Result[(), ()] {
     let mut init2 = 0u64
     let mut hshk2 = 0u64
     for d in pto2 {
-        let t = d[0] & 0xf0
-        if t == 0xc0 {
+        if holds(d, Initial) {
             init2 += 1
-        } else if t == 0xe0 {
+        }
+        if holds(d, Handshake) {
             hshk2 += 1
         }
     }
@@ -295,9 +330,11 @@ fn server_resends_initial_crypto_on_duplicate_client_initial() -> Result[(), ()]
         let mut wire: Bytes = clone(d)
         let len = list.len(wire)
         server_tx += len
-        if wire[0] & 0xf0 == 0xc0 {
+        // The last byte of the Initial packet, wherever it lies in the datagram.
+        let (_, initial_end) = kind_bytes(wire, Initial)
+        if initial_end > 0 {
             saw_initial = true
-            wire[len - 1] = wire[len - 1] ^ 0xff
+            wire[initial_end - 1] = wire[initial_end - 1] ^ 0xff
         }
         quic.receive_datagram(mut client, mut at_client, 20 * MS, SERVER_ADDR, 0, mut wire, 0, len)
     }
@@ -326,11 +363,8 @@ fn server_resends_initial_crypto_on_duplicate_client_initial() -> Result[(), ()]
     for d in reply {
         let len = list.len(d)
         server_tx += len
-        if d[0] & 0xf0 == 0xc0 && len >= 1200 {
-            resent_initial = true
-        } else if d[0] & 0xf0 == 0xe0 {
-            resent_handshake = true
-        }
+        resent_initial = resent_initial || (holds(d, Initial) && len >= 1200)
+        resent_handshake = resent_handshake || holds(d, Handshake)
     }
     if server_tx > 3 * server_rx {
         fail("server exceeded 3x anti-amplification budget on duplicate Initial")
@@ -506,8 +540,10 @@ fn consecutive_application_ptos_probe_successive_lost_packets() -> Result[(), ()
 /// within round trips.
 @test
 fn client_resends_initial_when_handshake_arrives_without_keys() -> Result[(), ()] {
+    // A chain too large for one datagram, so the first flight has Handshake-only datagrams
+    // after the one that coalesces the Initial packet.
     let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
-        serving(p256_identity(false), long_idle())))
+        serving(large_identity(), long_idle())))
     let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
     let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
         None, long_idle()))
@@ -527,10 +563,10 @@ fn client_resends_initial_when_handshake_arrives_without_keys() -> Result[(), ()
         now += 10 * MS
         let mut handshake_only = 0u64
         for d in drain_datagrams(mut server, now) {
-            if first && d[0] & 0xf0 == 0xc0 {
+            if first && holds(d, Initial) {
                 continue
             }
-            if first && d[0] & 0xf0 == 0xe0 {
+            if first && holds(d, Handshake) {
                 handshake_only += 1
             }
             let mut wire: Bytes = clone(d)

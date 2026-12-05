@@ -86,11 +86,13 @@ fn qns_config() -> quic.EndpointConfig {
     take c
 }
 
+/// Windows sized for the 1 KiB file: both endpoints' receive pools share one test process,
+/// and the server keeps a connection whose close was lost until its idle timeout.
 fn qns_transport(server: bool) -> quic.TransportConfig {
     let mut alpn: List[String] = list.with_capacity(1)
     list.push(mut alpn, "h3")
-    quic.TransportConfig(max_idle_ms: 30000, initial_max_data: 4194304,
-        initial_max_stream_data: 1048576, max_streams_bidi: if server {
+    quic.TransportConfig(max_idle_ms: 30000, initial_max_data: 65536,
+        initial_max_stream_data: 65536, max_streams_bidi: if server {
         256
     } else {
         0
@@ -269,4 +271,105 @@ fn every_connection_fetches_its_file_over_handshakeloss() -> Result[(), ()] {
 @test
 fn every_connection_fetches_its_file_over_handshakecorruption() -> Result[(), ()] {
     qns_sweep(true)
+}
+
+/// Poll `e` at `now` until it has nothing more to send, appending each datagram to `sent`.
+/// Returns its next deadline.
+fn script_poll(mut e: quic.Endpoint, now: u64, mut sent: List[Bytes]) -> u64 {
+    let mut wake = SIM_NONE
+    for _ in 0u64 .. 64 {
+        let mut out: Bytes = list.with_capacity(16 * 1500)
+        let mut outputs: List[quic.Output] = list.with_capacity(16)
+        wake = match quic.poll(mut e, mut out, mut outputs, now) {
+            Some(t) => t,
+            None => SIM_NONE,
+        }
+        let mut count = 0u64
+        for o in outputs {
+            if let Transmit(at: at, len: len, ..) = o {
+                count += 1
+                list.push(mut sent, clone(list.slice(out, at, at + len)))
+            }
+        }
+        quic.committed(mut e, now, count)
+        if count == 0 {
+            break
+        }
+    }
+    wake
+}
+
+/// bug: a server sends its Initial and Handshake packets in separate datagrams, so each
+/// copy of its first flight costs more than one 1,200-byte datagram. A client whose one
+/// Initial reached it buys 3,600 bytes (RFC 9000 §8.1), the first flight and its PTO copy
+/// spend nearly all of it, and the blocked server never sends the client a whole flight
+/// (QNS handshakeloss, Hirsel server against the quinn client).
+/// oracle: RFC 9000 §12.2 and §14.1: the Initial and Handshake packets of a flight share one
+/// datagram padded to 1,200 bytes, so three copies of a flight that fits one datagram fit
+/// the budget; the client is Connected by the third copy with no second datagram of its own.
+@test
+fn blocked_server_completes_its_flight_on_its_third_copy() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), qns_config(),
+        serving(p256_identity(false), qns_transport(true))))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), qns_config(), list.new()))
+    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, qns_transport(false)))
+    let mut path: List[QnsFlight] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let mut up = 0u64
+    let mut copies = 0u64
+    while now < 20000 * MS {
+        if connected(at_client) {
+            return Ok(())
+        }
+        list.clear(mut at_client)
+        list.clear(mut at_server)
+        let mut sent: List[Bytes] = list.new()
+        let cw = script_poll(mut client, now, mut sent)
+        for d in sent {
+            // Only the client's first datagram ever reaches the server.
+            if up == 0 {
+                list.push(mut path, QnsFlight(at: now + 15 * MS, to_server: true, data: clone(d)))
+            }
+            up += 1
+        }
+        list.clear(mut sent)
+        let sw = script_poll(mut server, now, mut sent)
+        if list.len(sent) > 0 {
+            copies += 1
+        }
+        for d in sent {
+            // The server's first flight and its first PTO copy are lost.
+            if copies > 2 {
+                list.push(mut path, QnsFlight(at: now + 15 * MS, to_server: false, data: clone(d)))
+            }
+        }
+        let mut next = order.min(cw, sw)
+        for d in path {
+            next = order.min(next, d.at)
+        }
+        now = order.max(next, now + 1)
+        let mut later: List[QnsFlight] = list.with_capacity(list.len(path))
+        for d in path {
+            if d.at <= now {
+                let mut wire: Bytes = clone(d.data)
+                let len = list.len(wire)
+                if d.to_server {
+                    quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire,
+                        0, len)
+                } else {
+                    quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0, mut wire,
+                        0, len)
+                }
+            } else {
+                list.push(mut later, clone(d))
+            }
+        }
+        path = take later
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut at_server, now)
+    }
+    fail("the client was not Connected by the server's third flight copy (\(copies) copies sent)")
 }

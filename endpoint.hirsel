@@ -3,10 +3,12 @@ type Stateless {
     wire: Bytes
 }
 
+/// One staged datagram, or one packet of it: a `joined` packet is coalesced into the
+/// datagram of the entry before it (RFC 9000 §12.2).
 type Staged =
     StatelessReply
     | Packet(slot: u64, handle: ConnectionHandle, kind: codec.PacketKind, to: Addr, mtu_epoch: u64,
-        packet: StagedPacket)
+        joined: bool, packet: StagedPacket)
 
 const NO_SLOT: u64 = 0xffffffffffffffff
 
