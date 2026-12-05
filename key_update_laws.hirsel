@@ -269,6 +269,39 @@ fn aead_limit_blocked() {
     }
 }
 
+/// RFC 9001 §6: a TLS KeyUpdate is a connection error 0x010a (unexpected_message), also
+/// when it rides in the client's Handshake CRYPTO right behind its Finished. Both ends
+/// report 0x010a with frame type 0.
+fn handshake_key_update() {
+    let mut server = stream_server(key_transport())
+    let mut client = qs3_client()
+    let c = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, key_transport()))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let mut appended = false
+    for step in 1u64 .. 16 {
+        let _ = pump(mut client, mut server, CLIENT_ADDR, step * MS, mut wire, mut packets,
+            mut at_server)
+        let _ = pump(mut server, mut client, SERVER_ADDR, step * MS, mut wire, mut packets,
+            mut at_client)
+        if !appended && list.len(at_client) > 0 {
+            // The client has its Finished queued: a KeyUpdate (type 24, update_not_requested)
+            // follows it in the same Handshake CRYPTO stream.
+            quic.append_handshake_crypto(mut client, c, b"\x18\x00\x00\x01\x00")
+            appended = true
+        }
+    }
+    if !transport_close(at_server, 0x10a, 0) {
+        fail("the server did not refuse a KeyUpdate in Handshake CRYPTO with 0x010a")
+    }
+    if !transport_close(at_client, 0x10a, 0) {
+        fail("the client did not receive CONNECTION_CLOSE 0x010a")
+    }
+}
+
 @test
 fn key_update_both_directions() -> Result[(), ()] {
     updates_both_ways()
@@ -276,5 +309,6 @@ fn key_update_both_directions() -> Result[(), ()] {
     forged_phase_changes_nothing()
     aead_limits()
     aead_limit_blocked()
+    handshake_key_update()
     Ok(())
 }

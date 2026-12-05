@@ -232,3 +232,15 @@ pub fn unvalidated_credit(e: Endpoint, peer: Addr) -> Option[u64] {
     }
     None
 }
+
+/// Hostile-peer seam: TLS bytes appended to the CRYPTO stream `c` sends at the Handshake
+/// level, after whatever it has queued there, so a law can send a message TLS forbids.
+pub fn append_handshake_crypto(mut e: Endpoint, c: ConnectionHandle, tls: Bytes) {
+    let Some(i) = slot_at(e, c) else {
+        return
+    }
+    if let Some(mut conn) = e.connections[i] {
+        list.append(mut conn.encrypted.crypto_out, tls)
+    }
+    enqueue_ready(mut e, i)
+}

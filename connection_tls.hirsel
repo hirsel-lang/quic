@@ -196,13 +196,13 @@ fn advance_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Ra
             c.peer_pin = handshake.peer_pin(h)
             if let Server = c.side {
                 // RFC 9001 §4.1.2: the server's handshake is confirmed when it
-                // completes; HANDSHAKE_DONE is sent until acknowledged.
+                // completes; HANDSHAKE_DONE is sent until acknowledged. drain_tls
+                // confirms once the level's CRYPTO is read.
                 if let Some(s) = tickets {
                     let ticket = handshake.new_session_ticket(s, mut h) ?=> Tls
                     list.append(mut c.application.crypto_out, ticket)
                 }
                 c.handshake_done = true
-                confirm(mut c, now)
             }
             list.push(mut events, Connected(c: c.handle, alpn: take alpn))
         }
@@ -226,7 +226,17 @@ fn drain_tls(mut c: Connection, now: u64, profiles: List[Listener], random: Rand
     while true {
         match next_tls(mut c, level) {
             Error(code) => return Error(Wire(code, 0x06)),
-            Ok(None) => return Ok(()),
+            Ok(None) => {
+                // RFC 9001 §4.1.2 and §6: a server confirms on the Finished, but its
+                // Handshake keys (and their CRYPTO stream) go only once every message after
+                // the Finished at that level is read, so a KeyUpdate there is refused.
+                if let Server = c.side {
+                    if established(c) && !recovery.confirmed(c.recovery) {
+                        confirm(mut c, now)
+                    }
+                }
+                return Ok(())
+            },
             Ok(Some(wire)) => {
                 advance_tls(mut c, now, profiles, random, mtu, level, wire, mut tickets,
                     mut events)?
