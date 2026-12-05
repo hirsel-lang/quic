@@ -242,16 +242,19 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
                 }
                 let allowed = record.validated || int.saturating_add(record.sent, len) <=
                     int.saturating_mul(3, record.received)
+                let room = len <= list.capacity(out) - list.len(out) && list.len(tx) <
+                    list.capacity(tx)
+                if (!allowed || room) && record.deadline == None {
+                    // The period starts at the first send, or where the first is held back:
+                    // a record that never sends still expires.
+                    record.deadline = Some(deadline_after(now, record.period))
+                    set = record.deadline
+                }
                 if over || !allowed {
                     record.owed = false
-                } else if len > list.capacity(out) - list.len(out) || list.len(tx) == list.capacity(
-                    tx) {
+                } else if !room {
                     full = true
                 } else {
-                    if let None = record.deadline {
-                        record.deadline = Some(deadline_after(now, record.period))
-                        set = record.deadline
-                    }
                     let at = list.len(out)
                     list.append(mut out, record.wire)
                     list.push(mut tx,
