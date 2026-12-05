@@ -363,3 +363,245 @@ fn server_resends_initial_crypto_on_duplicate_client_initial() -> Result[(), ()]
     }
     Ok(())
 }
+
+/// bug: the server's ACK of the client's first Initial is lost with its first flights, so
+/// the copy that finally arrives seconds later becomes the client's first RTT sample
+/// unadjusted (the server also reported a zero ACK Delay). The client's smoothed RTT and
+/// PTO grow to seconds, so a lost Finished waits past the peer's handshake deadline
+/// (QNS handshakeloss against quiche: a 5 s sample, a 15 s Handshake PTO).
+/// oracle: RFC 9000 §13.2.5 (the ACK Delay field reports the time since the largest
+/// packet arrived, also in Initial and Handshake ACKs) and RFC 9002 §5.3 (that delay is
+/// subtracted from the sample before the handshake is confirmed): the path's RTT is 30 ms.
+@test
+fn stale_handshake_ack_does_not_inflate_the_first_rtt_sample() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), long_idle())))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let ch = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
+        old_digest()), None, long_idle()))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    // Three copies of the client's Initial give the server room for three flights under
+    // the RFC 9000 §8.1 budget; every later client datagram is lost.
+    let first = drain_datagrams(mut client, 0)
+    for _ in 0u64 .. 3 {
+        for d in first {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut server, mut at_server, 15 * MS, CLIENT_ADDR, 0, mut wire, 0,
+                len)
+        }
+    }
+    // The server's first flight and its first PTO probe are lost; its second PTO probe
+    // arrives 15 ms after it is sent.
+    let mut delivered = false
+    for at in [15u64, 1100u64, 3100u64] {
+        let now = at * MS
+        quic.timeout(mut server, mut at_server, now)
+        quic.timeout(mut client, mut at_client, now)
+        let _ = drain_datagrams(mut client, now)
+        for d in drain_datagrams(mut server, now) {
+            if at != 3100 {
+                continue
+            }
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut client, mut at_client, now + 15 * MS, SERVER_ADDR, 0,
+                mut wire, 0, len)
+            delivered = true
+        }
+    }
+    if !delivered || !connected(at_client) {
+        fail("the server's second PTO flight did not reach the client")
+    }
+    let Some((_, _, _, _, srtt)) = quic.path_state(client, ch) else {
+        fail("the client connection is gone")
+    }
+    if srtt > 100 * MS {
+        fail("a stale Initial ACK set the client's smoothed RTT to \(srtt / MS) ms on a 30 ms path")
+    }
+    Ok(())
+}
+
+/// bug: every Application PTO requeues the frames of the oldest unacknowledged packet and
+/// leaves them there, so while the peer's ACKs keep getting lost each probe repeats that
+/// one packet and data sent after it is never probed (QNS handshakecorruption: a 1 KiB
+/// response behind a control-frame packet waited out the client's idle timeout).
+/// oracle: RFC 9002 §6.2.4 (probes carry previously sent data; sending different payloads
+/// on consecutive PTOs reduces spurious retransmission): a probe's frames move to the probe
+/// packet, so the next PTO probes the next unacknowledged packet.
+@test
+fn consecutive_application_ptos_probe_successive_lost_packets() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), q9_transport())))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let ch = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
+        old_digest()), None, q9_transport()))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    for _ in 0u64 .. 5 {
+        for d in drain_datagrams(mut client, now) {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut server, mut at_server, now + 10 * MS, CLIENT_ADDR, 0,
+                mut wire, 0, len)
+        }
+        now += 10 * MS
+        for d in drain_datagrams(mut server, now) {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut client, mut at_client, now + 10 * MS, SERVER_ADDR, 0,
+                mut wire, 0, len)
+        }
+        now += 10 * MS
+    }
+    if !connected(at_client) || !connected(at_server) {
+        fail("handshake did not reach Connected")
+    }
+    list.clear(mut at_server)
+    // Two requests in two packets, both lost, then the first PTO's probe is lost too.
+    let first = result.unwrap(quic.open(mut client, ch, true))
+    let _ = result.unwrap(quic.write(mut client, ch, first, b"GET /first", true))
+    let _ = drain_datagrams(mut client, now)
+    now += 1 * MS
+    let second = result.unwrap(quic.open(mut client, ch, true))
+    let _ = result.unwrap(quic.write(mut client, ch, second, b"GET /second", true))
+    let _ = drain_datagrams(mut client, now)
+    now += 1000 * MS
+    quic.timeout(mut client, mut at_client, now)
+    if list.len(drain_datagrams(mut client, now)) == 0 {
+        fail("the first PTO sent no probe")
+    }
+    now += 3000 * MS
+    quic.timeout(mut client, mut at_client, now)
+    for d in drain_datagrams(mut client, now) {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut server, mut at_server, now + 10 * MS, CLIENT_ADDR, 0, mut wire, 0,
+            len)
+    }
+    let mut probed_second = false
+    for event in at_server {
+        if let Readable(c: sc, s: sid, ..) = event {
+            let mut body: Bytes = list.with_capacity(16)
+            let _ = result.unwrap(quic.read(mut server, sc, sid, mut body))
+            probed_second = probed_second || body == b"GET /second"
+        }
+    }
+    if !probed_second {
+        fail("the second PTO repeated the first probe instead of probing the next lost packet")
+    }
+    Ok(())
+}
+
+/// bug: a client that receives the server's Handshake packets but not its Initial drops
+/// them as undecryptable and waits for its own PTO, which doubles from 1 s without an RTT
+/// sample; a run of lost server Initials then outlasts the idle timeout before the client
+/// ever has Handshake keys (QNS handshakeloss model: five lost rounds in 30 s).
+/// oracle: RFC 9002 §6.2.3: a client that receives Handshake packets before it has
+/// Handshake keys may assume the server's Initial was lost and resends its unacknowledged
+/// Initial CRYPTO without waiting for the PTO, a limited number of times per connection;
+/// the server answers the duplicate (RFC 9002 §6.2.2.1) and the handshake completes
+/// within round trips.
+@test
+fn client_resends_initial_when_handshake_arrives_without_keys() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), long_idle())))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, long_idle()))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    // The server's first flight loses every datagram that holds an Initial packet; later
+    // datagrams all arrive, 10 ms after they are sent.
+    let mut now = 0u64
+    let mut first = true
+    for _ in 0u64 .. 8 {
+        for d in drain_datagrams(mut client, now) {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut server, mut at_server, now + 10 * MS, CLIENT_ADDR, 0,
+                mut wire, 0, len)
+        }
+        now += 10 * MS
+        let mut handshake_only = 0u64
+        for d in drain_datagrams(mut server, now) {
+            if first && d[0] & 0xf0 == 0xc0 {
+                continue
+            }
+            if first && d[0] & 0xf0 == 0xe0 {
+                handshake_only += 1
+            }
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut client, mut at_client, now + 10 * MS, SERVER_ADDR, 0,
+                mut wire, 0, len)
+        }
+        if first && handshake_only == 0 {
+            fail("the server's first flight had no Handshake-only datagram to deliver")
+        }
+        first = false
+        now += 10 * MS
+    }
+    if !connected(at_client) {
+        fail("the client waited for its PTO although the server's Handshake packets arrived")
+    }
+    Ok(())
+}
+
+/// bug: a client whose Finished was lost answers the server's PTO resend of its handshake
+/// flight with ACKs only and keeps its Finished for its own PTO; when those probes are
+/// lost too the server's handshake deadline passes (QNS handshakeloss against msquic: the
+/// Finished lost four times, then a stateless reset).
+/// oracle: RFC 9002 §6.2.3: duplicate CRYPTO data from the peer shows the peer lacks this
+/// end's handshake data, which may be resent before the PTO a limited number of times per
+/// connection; the server receives the Finished in answer to its own resend.
+@test
+fn client_resends_finished_when_server_repeats_its_flight() -> Result[(), ()] {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
+        serving(p256_identity(false), long_idle())))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, long_idle()))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    for d in drain_datagrams(mut client, 0) {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut server, mut at_server, 10 * MS, CLIENT_ADDR, 0, mut wire, 0, len)
+    }
+    // The client receives the server's flight; everything it sends back is lost, and its
+    // own PTO does not fire before the server's does.
+    for d in drain_datagrams(mut server, 10 * MS) {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut client, mut at_client, 20 * MS, SERVER_ADDR, 0, mut wire, 0, len)
+    }
+    if !connected(at_client) {
+        fail("the client did not complete its side of the handshake")
+    }
+    let _ = drain_datagrams(mut client, 20 * MS)
+    let now = 1100 * MS
+    quic.timeout(mut server, mut at_server, now)
+    let resent = drain_datagrams(mut server, now)
+    if list.len(resent) == 0 {
+        fail("the server's PTO did not resend its flight")
+    }
+    for d in resent {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut client, mut at_client, now + 10 * MS, SERVER_ADDR, 0, mut wire, 0,
+            len)
+    }
+    for d in drain_datagrams(mut client, now + 10 * MS) {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut server, mut at_server, now + 20 * MS, CLIENT_ADDR, 0, mut wire, 0,
+            len)
+    }
+    if !connected(at_server) {
+        fail("the client answered the server's repeated flight without its Finished")
+    }
+    Ok(())
+}

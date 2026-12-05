@@ -413,7 +413,7 @@ pub fn on_ack(mut r: Recovery, mut acked: List[u64], mut lost: List[u64], now: u
     let mut sampled = false
     if last.number == largest && eliciting {
         r.latest_rtt = now - last.time
-        update_rtt(mut r, now, space, delay)
+        update_rtt(mut r, now, delay)
         sampled = true
     }
     if space == HANDSHAKE {
@@ -440,21 +440,27 @@ pub fn on_ack(mut r: Recovery, mut acked: List[u64], mut lost: List[u64], now: u
     }
 }
 
-/// A.7 UpdateRtt. RFC 9002 §5.3 lets Initial ACK delays be ignored.
-fn update_rtt(mut r: Recovery, now: u64, space: u64, delay: u64) {
+/// A.7 UpdateRtt. The peer's ACK Delay is honoured in every space: an Initial or
+/// Handshake ACK whose earlier copies were lost reports the seconds it waited
+/// (RFC 9000 §13.2.5), and that wait is not path delay. The first sample deviates from
+/// A.7, which takes it raw: it is adjusted too while the handshake is unconfirmed, as long
+/// as kGranularity remains (RFC 9002 §5.3 SHOULD ignore max_ack_delay until then), so a
+/// stale ACK does not set a PTO of seconds. min_rtt stays the raw sample (§5.2).
+fn update_rtt(mut r: Recovery, now: u64, delay: u64) {
     if let None = r.first_sample {
         r.min_rtt = r.latest_rtt
-        r.smoothed_rtt = r.latest_rtt
-        r.rttvar = r.latest_rtt / 2
+        let first = if !r.confirmed && r.latest_rtt >= int.saturating_add(delay, GRANULARITY) {
+            r.latest_rtt - delay
+        } else {
+            r.latest_rtt
+        }
+        r.smoothed_rtt = first
+        r.rttvar = first / 2
         r.first_sample = Some(now)
         return
     }
     r.min_rtt = order.min(r.min_rtt, r.latest_rtt)
-    let mut ack_delay = if space == INITIAL {
-        0u64
-    } else {
-        delay
-    }
+    let mut ack_delay = delay
     if r.confirmed {
         ack_delay = order.min(ack_delay, r.max_ack_delay)
     }

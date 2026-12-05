@@ -710,7 +710,9 @@ fn probeable_frame(f: SentFrame) -> bool {
 
 /// RFC 9002 §6.2.4: on an Application PTO, queue retransmittable frames from the oldest
 /// unacknowledged packet that yields pending work, keeping it in flight so congestion
-/// control is unchanged until an ACK arrives.
+/// control is unchanged until an ACK arrives. The queued frames move to the probe: the
+/// old packet no longer carries them, so the next PTO probes the next lost packet instead
+/// of repeating this one while the peer's ACKs are lost.
 fn probe_streams(mut st: Streams) {
     if !st.ready {
         return
@@ -718,13 +720,18 @@ fn probe_streams(mut st: Streams) {
     for i in 0u64 .. list.len(st.inflight) {
         let p = st.inflight[i]
         let mut queued = false
+        let mut kept = p.start
         for j in p.start .. p.start + p.len {
             let f = st.inflight_frames[j]
             if probeable_frame(f) {
                 requeue_frame(mut st, f, false)
                 queued = true
+            } else {
+                st.inflight_frames[kept] = f
+                kept += 1
             }
         }
+        st.inflight[i] = SentPacket(number: p.number, start: p.start, len: kept - p.start)
         if queued && has_pending_streams(st) {
             return
         }

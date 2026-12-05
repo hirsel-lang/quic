@@ -159,6 +159,9 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
             if reason == PacketProtection && h.kind != ZeroRtt {
                 note_failed_open(mut c, now, mut events)
             }
+            if reason == KeysUnavailable && h.kind != Initial && early_initial_resend(mut c) {
+                wake_slot = true
+            }
             failed = Some(reason)
         } else {
             wake_slot = true
@@ -202,6 +205,28 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
     }
     sync_deadlines(mut e, i)
 }
+
+/// RFC 9002 §6.2.3: a client that receives Handshake or 1-RTT packets before it has
+/// Handshake keys assumes the server's Initial was lost and resends its unacknowledged
+/// Initial CRYPTO at once rather than at its PTO, which doubles from 1 s while no RTT
+/// sample exists. Bounded per connection, so packets it cannot process never drive an
+/// endless exchange.
+fn early_initial_resend(mut c: Connection) -> bool {
+    if let Server = c.side {
+        return false
+    }
+    if c.early_resends >= EARLY_RESENDS || !open_life(c) {
+        return false
+    }
+    if let Some(_) = c.encrypted.receive {
+        return false
+    }
+    c.early_resends += 1
+    resend_unacked_crypto(mut c.initial)
+    true
+}
+
+const EARLY_RESENDS: u64 = 2
 
 /// A stateless Initial CONNECTION_CLOSE: CONNECTION_REFUSED (0x02) at a limit,
 /// INVALID_TOKEN (0x0b) for a Retry token that fails (RFC 9000 §8.1.2).

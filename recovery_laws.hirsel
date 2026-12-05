@@ -576,10 +576,10 @@ fn handshake_done_is_retransmitted() -> Result[(), ()] {
     // client still probing its Finished at doubling PTOs would send past 5 s.
     // Both ends issue their NEW_CONNECTION_IDs once confirmed, so the server's 1-RTT
     // datagrams are the lost HANDSHAKE_DONE (carrying the server's), the ACK of the client's
-    // probe, the one copy of HANDSHAKE_DONE at the PTO, and the two that acknowledge the
-    // client's later packets and carry the server's again, which the original's loss verdict
-    // owes (RFC 9000 §13.3).
-    if short != 5 {
+    // probe, the one copy of HANDSHAKE_DONE at the PTO, which takes the lost packet's
+    // NEW_CONNECTION_IDs with it (RFC 9000 §13.3), and the one that acknowledges the
+    // client's later packets.
+    if short != 4 {
         fail("the server sent HANDSHAKE_DONE other than once again")
     }
     if last >= 5000 * MS {

@@ -210,8 +210,12 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
     }
     let mut r = take frame_reader
     let mut ack = false
-    let mut dup_initial_crypto = false
-    let initial_at = c.initial.crypto_in.at
+    let mut dup_crypto = false
+    let crypto_at = if kind == Initial {
+        c.initial.crypto_in.at
+    } else {
+        c.encrypted.crypto_in.at
+    }
     c.probing_only = true
     c.streams.receiving_early = kind == ZeroRtt
     while true {
@@ -222,10 +226,10 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
             Error(e) => return Error(codec_failure(e)),
         }
         c.probing_only = c.probing_only && probing_frame(f)
-        if kind == Initial {
+        if kind == Initial || kind == Handshake {
             if let Crypto(offset: offset, data: data) = f {
-                if data.len > 0 && offset < initial_at {
-                    dup_initial_crypto = true
+                if data.len > 0 && offset < crypto_at {
+                    dup_crypto = true
                 }
             }
         }
@@ -246,7 +250,10 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
     let level = packet_level(kind)
     drain_tls(mut c, now, profiles, random, mtu, level, mut tickets, mut events)?
     note_receive(mut c, now, level, opened.number, ack, ecn)
-    if dup_initial_crypto {
+    if dup_crypto && kind == Handshake {
+        early_handshake_resend(mut c)
+    }
+    if dup_crypto && kind == Initial {
         if let Server = c.side {
             // RFC 9002 §6.2.2.1 & §6.2.4: a duplicate client Initial shows the client
             // has not yet received ServerHello; resend unacknowledged Initial (and
@@ -324,4 +331,22 @@ fn accept_packet(mut c: Connection, now: u64, h: codec.Header, opened: OpenedPac
         Error(Lost(reason)) => return Error(reason),
     }
     Ok(())
+}
+
+/// RFC 9002 §6.2.3: a client that receives Handshake CRYPTO it already has while its own
+/// Handshake CRYPTO (the Finished) is unacknowledged learns that the server resent its
+/// flight without the Finished, so the Finished was lost; it resends it at once rather than
+/// at its PTO. Shares the per-connection bound of `early_initial_resend`, so a peer that
+/// keeps repeating its flight never drives an endless exchange.
+fn early_handshake_resend(mut c: Connection) {
+    if let Server = c.side {
+        return
+    }
+    if c.early_resends >= EARLY_RESENDS {
+        return
+    }
+    resend_unacked_crypto(mut c.encrypted)
+    if list.len(c.encrypted.resend) != 0 {
+        c.early_resends += 1
+    }
 }

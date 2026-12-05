@@ -1,0 +1,272 @@
+// The QNS handshakeloss and handshakecorruption cases, replayed between two Hirsel endpoints
+// over the runner's error model (quic-network-simulator `drop-rate` / `corrupt-rate`).
+type QnsFlight {
+    at: u64,
+    to_server: bool,
+    data: Bytes
+}
+
+type QnsLink {
+    rng: u64,
+    in_a_row: u64
+}
+
+fn qns_next(mut l: QnsLink) -> u64 {
+    l.rng = int.wrapping_add(l.rng, 0x9e3779b97f4a7c15u64)
+    let mut z = l.rng
+    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9u64)
+    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111ebu64)
+    z ^ (z >> 31)
+}
+
+/// The runner's error models: 30% per datagram, never more than 3 in a row. `corrupt`
+/// replaces one byte among the first 51 with a different value; otherwise the datagram is
+/// dropped. None when the datagram is lost.
+fn qns_impair(mut l: QnsLink, corrupt: bool, take data: Bytes) -> Option[Bytes] {
+    let mut d = take data
+    let hit = if l.in_a_row >= 3 {
+        l.in_a_row = 0
+        false
+    } else if qns_next(mut l) % 100 < 30 {
+        l.in_a_row += 1
+        true
+    } else {
+        l.in_a_row = 0
+        false
+    }
+    if !hit {
+        return Some(take d)
+    }
+    if !corrupt {
+        return None
+    }
+    let width = order.min(50u64, list.len(d) - 1) + 1
+    let pos = qns_next(mut l) % width
+    while true {
+        let n: u8 = int.narrow(qns_next(mut l) & 0xff)
+        if n != d[pos] {
+            d[pos] = n
+            break
+        }
+    }
+    Some(take d)
+}
+
+fn qns_send(mut e: quic.Endpoint, now: u64, server: bool, corrupt: bool, mut link: QnsLink,
+    mut path: List[QnsFlight]) -> u64 {
+    let mut wake = SIM_NONE
+    for _ in 0u64 .. 64 {
+        let mut out: Bytes = list.with_capacity(16 * 1500)
+        let mut outputs: List[quic.Output] = list.with_capacity(16)
+        wake = match quic.poll(mut e, mut out, mut outputs, now) {
+            Some(t) => t,
+            None => SIM_NONE,
+        }
+        let mut count = 0u64
+        for o in outputs {
+            if let Transmit(at: at, len: len, ..) = o {
+                count += 1
+                if let Some(d) = qns_impair(mut link, corrupt, clone(list.slice(out, at, at +
+                    len))) {
+                    list.push(mut path, QnsFlight(at: now + 15 * MS, to_server: !server, data: d))
+                }
+            }
+        }
+        quic.committed(mut e, now, count)
+        if count == 0 {
+            break
+        }
+    }
+    wake
+}
+
+fn qns_config() -> quic.EndpointConfig {
+    let mut c = endpoint_config_with_ack(quic.ack_defaults())
+    c.limits = quic.EndpointLimits(connections: 1024, unvalidated: 1024, datagram_bytes: 0)
+    take c
+}
+
+fn qns_transport(server: bool) -> quic.TransportConfig {
+    let mut alpn: List[String] = list.with_capacity(1)
+    list.push(mut alpn, "h3")
+    quic.TransportConfig(max_idle_ms: 30000, initial_max_data: 4194304,
+        initial_max_stream_data: 1048576, max_streams_bidi: if server {
+        256
+    } else {
+        0
+    }, max_streams_uni: 0, max_datagram_frame: 0, send_bytes: 1048576, flow: quic.flow_defaults(),
+        alpn: take alpn, client_pins: None)
+}
+
+/// One seed of the runner's multiconnect cases: `conns` connections in turn, each fetching
+/// one file over a link that loses or corrupts 30% of datagrams. "" when every connection
+/// fetched its file.
+fn qns_run(seed: u64, corrupt: bool, conns: u64) -> String {
+    let mut server = result.unwrap(quic.endpoint(provide.random(17), qns_config(),
+        serving(p256_identity(false), qns_transport(true))))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), qns_config(), list.new()))
+    let mut up = QnsLink(rng: seed * 2 + 1, in_a_row: 0)
+    let mut down = QnsLink(rng: seed * 2 + 2, in_a_row: 0)
+    let mut path: List[QnsFlight] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let body = pattern(1024, 5)
+    let mut buf: Bytes = list.with_capacity(4096)
+    for k in 0u64 .. conns {
+        let ch = result.unwrap(quic.connect(mut client, now, SERVER_ADDR, "server",
+            cert_pin(old_digest()), None, qns_transport(false)))
+        let mut got: Bytes = list.new()
+        let mut done = false
+        let mut refused = false
+        while !done && !refused {
+            if now > QNS_TIMEOUT {
+                return "seed \(seed): \(k) of \(conns) files fetched within the runner's timeout"
+            }
+            for event in at_client {
+                match event {
+                    Connected(..) => {
+                        let s = result.unwrap(quic.open(mut client, ch, true))
+                        let _ = result.unwrap(quic.write(mut client, ch, s, b"GET /f\r\n", true))
+                    },
+                    Readable(c: rc, s: s, ..) => {
+                        if rc == ch && !done {
+                            while true {
+                                list.clear(mut buf)
+                                let fin = result.unwrap(quic.read(mut client, rc, s, mut buf))
+                                list.append(mut got, buf)
+                                if fin {
+                                    done = true
+                                    break
+                                }
+                                if list.len(buf) == 0 {
+                                    break
+                                }
+                            }
+                        }
+                    },
+                    Closed(c, reason) => {
+                        if c == ch {
+                            // RFC 9000 §6.2: a client abandons the attempt when a Version
+                            // Negotiation packet's corrupted list no longer offers its version.
+                            if let Refused(Version) = reason {
+                                refused = true
+                            } else {
+                                return "seed \(seed) conn \(k): the client's connection closed"
+                            }
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            list.clear(mut at_client)
+            for event in at_server {
+                match event {
+                    Readable(c: sc, s: s, ..) => {
+                        let mut fin = false
+                        while true {
+                            list.clear(mut buf)
+                            fin = match quic.read(mut server, sc, s, mut buf) {
+                                Ok(f) => f,
+                                Error(_) => false,
+                            }
+                            if fin || list.len(buf) == 0 {
+                                break
+                            }
+                        }
+                        if fin {
+                            let _ = quic.write(mut server, sc, s, body, true)
+                        }
+                    },
+                    Closed(_, reason) => {
+                        match reason {
+                            Application(code: 0) => (),
+                            Idle => (),
+                            _ => return "seed \(seed) conn \(k): the server's connection failed",
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            list.clear(mut at_server)
+            if done || refused {
+                break
+            }
+            let cw = qns_send(mut client, now, false, corrupt, mut up, mut path)
+            let sw = qns_send(mut server, now, true, corrupt, mut down, mut path)
+            let mut next = order.min(cw, sw)
+            for d in path {
+                next = order.min(next, d.at)
+            }
+            now = order.max(next, now + 1)
+            let mut later: List[QnsFlight] = list.with_capacity(list.len(path))
+            for d in path {
+                if d.at <= now {
+                    let mut wire: Bytes = clone(d.data)
+                    let len = list.len(wire)
+                    if d.to_server {
+                        quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0,
+                            mut wire, 0, len)
+                    } else {
+                        quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0,
+                            mut wire, 0, len)
+                    }
+                } else {
+                    list.push(mut later, clone(d))
+                }
+            }
+            path = take later
+            quic.timeout(mut client, mut at_client, now)
+            quic.timeout(mut server, mut at_server, now)
+        }
+        if done && got != body {
+            return "seed \(seed) conn \(k): wrong body"
+        }
+        if done {
+            quic.close(mut client, ch, 0, b"")
+            let _ = qns_send(mut client, now, false, corrupt, mut up, mut path)
+        }
+    }
+    ""
+}
+
+/// The runner's timeout for the whole case (`TestCaseHandshakeLoss.timeout`).
+const QNS_TIMEOUT: u64 = 300000 * MS
+
+fn qns_sweep(corrupt: bool) -> Result[(), ()] {
+    let mut report = string.from("")
+    for seed in 0u64 .. QNS_SEEDS {
+        let r = qns_run(seed, corrupt, QNS_CONNECTIONS)
+        if r != "" {
+            string.push(mut report, r)
+            string.push(mut report, "\n")
+        }
+    }
+    if report != "" {
+        fail(take report)
+    }
+    Ok(())
+}
+
+const QNS_SEEDS: u64 = 20
+
+const QNS_CONNECTIONS: u64 = 50
+
+/// bug: handshake recovery that stalls or gives up under heavy loss (a stale Initial ACK
+/// inflating the first RTT sample, PTOs that repeat one lost packet, a client that sits on
+/// its Finished or its Initial until its own PTO), failing QNS handshakeloss.
+/// oracle: the runner's pass criterion: every one of the 50 files is fetched within its
+/// 300 s timeout over 30% loss in bursts of at most 3; red on 9b0fbcd.
+@test
+fn every_connection_fetches_its_file_over_handshakeloss() -> Result[(), ()] {
+    qns_sweep(false)
+}
+
+/// bug: as above, with corrupted datagrams that are discarded or, in a Version Negotiation
+/// list, abandon the attempt (RFC 9000 §6.2), failing QNS handshakecorruption.
+/// oracle: the runner's pass criterion over 30% corruption of one byte among the first 51;
+/// red on 9b0fbcd.
+@test
+fn every_connection_fetches_its_file_over_handshakecorruption() -> Result[(), ()] {
+    qns_sweep(true)
+}
