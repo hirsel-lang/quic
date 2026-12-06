@@ -43,6 +43,12 @@ fn qs3_client() -> quic.Endpoint {
 
 fn pipe(mut sender: quic.Endpoint, mut receiver: quic.Endpoint, from: Addr, now: u64,
     mut events: List[quic.Event]) {
+    let _ = pipe_leads(mut sender, mut receiver, from, now, mut events)
+}
+
+/// `pipe`, returning the first byte of each datagram it carried.
+fn pipe_leads(mut sender: quic.Endpoint, mut receiver: quic.Endpoint, from: Addr, now: u64,
+    mut events: List[quic.Event]) -> Bytes {
     let mut wire: Bytes = list.with_capacity(4096)
     let mut packets: List[quic.Output] = list.with_capacity(4)
     let _ = quic.poll(mut sender, mut wire, mut packets, now)
@@ -53,11 +59,20 @@ fn pipe(mut sender: quic.Endpoint, mut receiver: quic.Endpoint, from: Addr, now:
         }
     }
     quic.committed(mut sender, now, count)
+    let mut leads: Bytes = list.new()
     for output in packets {
         if let Transmit(at: at, len: len, ..) = output {
+            list.push(mut leads, wire[at])
             quic.receive_datagram(mut receiver, mut events, now, from, 0, mut wire, at, len)
         }
     }
+    take leads
+}
+
+/// RFC 9000 §17.2: a long header sets bit 0x80 and carries its type, unprotected, in
+/// bits 0x30; Handshake is type 2.
+fn handshake_led(first: u8) -> bool {
+    first & 0xb0u8 == 0xa0u8
 }
 
 fn connected_peer(event: quic.Event) -> quic.ConnectionHandle {
@@ -79,9 +94,17 @@ fn client_pin_case(take required: List[handshake.Pin], with_identity: bool, expe
         cert_pin(old_digest()), take identity, transport_config(None)))
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
+    // What the server sends in the round it decides, and the client's events after it.
+    let mut close_leads: Bytes = list.new()
+    let mut heard_then = 0u64
     for now in 1u64 .. 8 {
+        let undecided = list.len(at_server) == 0
         pipe(mut client, mut server, CLIENT_ADDR, now, mut at_server)
-        pipe(mut server, mut client, SERVER_ADDR, now, mut at_client)
+        let leads = pipe_leads(mut server, mut client, SERVER_ADDR, now, mut at_client)
+        if undecided && list.len(at_server) == 1 {
+            close_leads = take leads
+            heard_then = list.len(at_client)
+        }
     }
     if list.len(at_server) != 1 {
         fail("one server outcome before timeout")
@@ -128,6 +151,17 @@ fn client_pin_case(take required: List[handshake.Pin], with_identity: bool, expe
             fail("missing certificate refusal")
         }
     }
+    // The refusal answers a Handshake packet that opened, so the server has dropped its
+    // Initial keys (RFC 9001 §4.9.1) and validated the client (RFC 9000 §8.1): the close
+    // goes at once, under Handshake keys alone, before the client sends anything more.
+    if list.len(close_leads) == 0 || heard_then != 2 {
+        fail("the server held its refusal close until the client sent again")
+    }
+    for first in close_leads {
+        if !handshake_led(first) {
+            fail("the refusal close carried an Initial packet after a Handshake packet opened")
+        }
+    }
     if list.len(at_client) != 2 {
         fail("client did not receive a transport close")
     }
@@ -140,8 +174,12 @@ fn client_pin_case(take required: List[handshake.Pin], with_identity: bool, expe
 }
 
 // TLS alerts from RFC 8446 §4.4.2.4 and RFC 9001 §4.8.
-/// bug: An unpinned or missing client certificate reaches Connected.
-/// oracle: RFC 8446 TLS alerts and independently derived leaf pins.
+/// bug: An unpinned or missing client certificate reaches Connected; or the refusal close
+/// still carries an Initial packet, or waits for the client to send again, though the
+/// client's Handshake packet opened.
+/// oracle: RFC 8446 TLS alerts, independently derived leaf pins, RFC 9001 §4.9.1 (a
+/// server discards Initial keys when it first processes a Handshake packet) and RFC 9000
+/// §8.1 (that packet validates the client's address) with §17.2's long-header type bits.
 @test
 fn connection_client_pins() -> Result[(), ()] {
     client_pin_case(cert_pin(rotated_digest()), true, 0)

@@ -201,6 +201,16 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
     mut path: ReceivedPath, mut ack_ranges: List[codec.AckRange], mut acked: List[u64],
     mut lost: List[u64], mut tickets: Option[handshake.TicketServer], mut events: List[Event]) ->
     Result[(), ConnectionFailure] {
+    if kind == Handshake {
+        if let Server = c.side {
+            // The packet opened under Handshake keys, which the client derives only from
+            // our Initial: RFC 9000 §8.1 validates its address and RFC 9001 §4.9.1 discards
+            // Initial keys. Both hold whatever its frames or TLS bytes then do, so a close
+            // that refuses them is not bound by the anti-amplification limit.
+            drop_space(mut c, recovery.INITIAL, now)
+            c.validated = true
+        }
+    }
     if let Error(_) = codec.check_reserved_bits(kind, opened.first) {
         return Error(Wire(0x0a, 0))
     }
@@ -268,15 +278,6 @@ fn apply_packet_with(mut c: Connection, now: u64, kind: codec.PacketKind, input:
     }
     if let Some(_) = c.encrypted.send {
         recovery.set_handshake_keys(mut c.recovery, now)
-    }
-    if kind == Handshake {
-        if let Server = c.side {
-            // RFC 9001 §4.9.1: a server discards Initial keys when it first
-            // processes a Handshake packet. RFC 9000 §8.1: the packet also shows the
-            // client received our Initial, so its address is validated.
-            drop_space(mut c, recovery.INITIAL, now)
-            c.validated = true
-        }
     }
     refresh_idle(mut c, now)
     c.idle_rearmed = false
