@@ -334,8 +334,8 @@ fn listening_dialer_is_a_client() -> Result[(), ()] {
     let mut client = listening_client()
     let mut t = transport_config(None)
     t.alpn = alpn_offer("law-x", None)
-    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
-        cert_pin(old_digest()), Some(p256_identity_for(true, "sign(p256)")), take t))
+    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        Some(p256_identity_for(true, "sign(p256)")), take t))
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     for now in 1u64 .. 8 {
@@ -355,8 +355,8 @@ fn listening_dialer_is_a_client() -> Result[(), ()] {
         fail("a listening dialer discarded the server's Initial close")
     }
     let mut dialer = listening_client()
-    let h = result.unwrap(quic.connect(mut dialer, 0, SERVER_ADDR, "server",
-        cert_pin(old_digest()), None, transport_config(None)))
+    let h = result.unwrap(quic.connect(mut dialer, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
+        None, transport_config(None)))
     let mut wire: Bytes = list.with_capacity(4096)
     let mut tx: List[quic.Output] = list.with_capacity(4)
     let _ = quic.poll(mut dialer, mut wire, mut tx, 1)
@@ -368,9 +368,10 @@ fn listening_dialer_is_a_client() -> Result[(), ()] {
     let mut versions: List[u32] = list.with_capacity(1)
     list.push(mut versions, 0x1a2a3a4a)
     let mut vn: Bytes = list.new()
-    result.unwrap(codec.write_negotiation(mut vn, list.slice(wire, initial.source.at,
-        initial.source.at + initial.source.len), list.slice(wire, initial.destination.at,
-        initial.destination.at + initial.destination.len), versions))
+    result.unwrap(codec.write_negotiation(mut vn,
+        list.slice(wire, initial.source.at, initial.source.at + initial.source.len),
+        list.slice(wire, initial.destination.at, initial.destination.at + initial.destination.len),
+        versions))
     let mut events: List[quic.Event] = list.new()
     let len = list.len(vn)
     quic.receive_datagram(mut dialer, mut events, 2, SERVER_ADDR, 0, mut vn, 0, len)
