@@ -647,12 +647,8 @@ fn header_refusals() {
     for _ in 0u64 .. 1181u64 {
         list.push(mut initial, 0)
     }
-    let mut at = 0u64
-    if let Error(SmallInitial) = codec.read_first_header(initial, mut at, 1199, 0, true) {} else {
-        fail("server accepted a 1199-byte Initial datagram")
-    }
     initial[4] = 2
-    at = 0
+    let mut at = 0u64
     if let Error(SmallUnsupportedVersion) = codec.read_first_header(initial, mut at, 1199, 0,
         true) {} else {
         fail("server accepted a 1199-byte datagram for Version Negotiation")

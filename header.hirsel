@@ -111,7 +111,8 @@ pub fn read_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8) -> Re
 }
 
 /// The stateless part of the first-packet classifier. A server can send VN for
-/// OtherVersion. A client still needs its connection state to decide whether to accept VN.
+/// OtherVersion. Whether to accept VN or a small Initial depends on the role of the
+/// connection the packet routes to, which one endpoint can hold in both roles.
 pub fn read_first_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8, server: bool) ->
     Result[Header, CodecError] noalloc {
     let _ = cursor(input, at, end)?
@@ -121,10 +122,8 @@ pub fn read_first_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8,
     }
     let h = read_header(input, mut at, end, short_cid_len)?
     match h.kind {
-        Negotiation if server => Error(UnexpectedVersionNegotiation),
         OtherVersion if !server => Error(UnsupportedVersion),
         OtherVersion if len < 1200 => Error(SmallUnsupportedVersion),
-        Initial if server && len < 1200 => Error(SmallInitial),
         _ => Ok(h),
     }
 }

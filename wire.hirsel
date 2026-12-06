@@ -17,9 +17,7 @@ pub type CodecError =
     | NoPacketNumber
     | SampleTooShort
     | DatagramTooShort
-    | SmallInitial
     | SmallUnsupportedVersion
-    | UnexpectedVersionNegotiation
     | UnsupportedVersion
     | CoalescedDestination
     | CoalescedUnnumbered

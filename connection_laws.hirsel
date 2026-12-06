@@ -315,6 +315,75 @@ fn listener_profiles_select_by_alpn() -> Result[(), ()] {
     Ok(())
 }
 
+/// A client endpoint that also listens, as a node that both dials and is dialled does.
+fn listening_client() -> quic.Endpoint {
+    result.unwrap(quic.endpoint(provide.random(39), endpoint_config(),
+        serving(p256_identity(true), transport_config(None))))
+}
+
+/// bug: An endpoint that listens applies the server's datagram rules to its own dials: it
+/// discards a server's Initial-only CONNECTION_CLOSE, which is under 1,200 bytes, or its
+/// Version Negotiation, so the dial never learns it was refused.
+/// oracle: RFC 9000 §14.1 binds the 1,200-byte Initial floor to a server and pads only
+/// ack-eliciting server Initials; §6.2 has a client abandon on a Version Negotiation that
+/// lists none of its versions; RFC 9001 §4.8 carries RFC 8446 §6's
+/// no_application_protocol (120) as 0x0178.
+@test
+fn listening_dialer_is_a_client() -> Result[(), ()] {
+    let mut server = profile_server()
+    let mut client = listening_client()
+    let mut t = transport_config(None)
+    t.alpn = alpn_offer("law-x", None)
+    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
+        cert_pin(old_digest()), Some(p256_identity_for(true, "sign(p256)")), take t))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    for now in 1u64 .. 8 {
+        pipe(mut client, mut server, CLIENT_ADDR, now, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, now, mut at_client)
+    }
+    let Closed(_, Refused(Alpn)) = at_server[0] else {
+        fail("the server did not refuse the unserved ALPN")
+    }
+    let mut alpn_heard = false
+    for event in at_client {
+        if let Closed(_, Transport(code: 0x0178, frame: 0)) = event {
+            alpn_heard = true
+        }
+    }
+    if !alpn_heard {
+        fail("a listening dialer discarded the server's Initial close")
+    }
+    let mut dialer = listening_client()
+    let h = result.unwrap(quic.connect(mut dialer, 0, SERVER_ADDR, "server",
+        cert_pin(old_digest()), None, transport_config(None)))
+    let mut wire: Bytes = list.with_capacity(4096)
+    let mut tx: List[quic.Output] = list.with_capacity(4)
+    let _ = quic.poll(mut dialer, mut wire, mut tx, 1)
+    let Transmit(at: first_at, len: first_len, ..) = tx[0] else {
+        fail("the dialer sent no Initial")
+    }
+    let mut at = first_at
+    let initial = result.unwrap(codec.read_header(wire, mut at, first_at + first_len, 0))
+    let mut versions: List[u32] = list.with_capacity(1)
+    list.push(mut versions, 0x1a2a3a4a)
+    let mut vn: Bytes = list.new()
+    result.unwrap(codec.write_negotiation(mut vn, list.slice(wire, initial.source.at,
+        initial.source.at + initial.source.len), list.slice(wire, initial.destination.at,
+        initial.destination.at + initial.destination.len), versions))
+    let mut events: List[quic.Event] = list.new()
+    let len = list.len(vn)
+    quic.receive_datagram(mut dialer, mut events, 2, SERVER_ADDR, 0, mut vn, 0, len)
+    for event in events {
+        if let Closed(c, Refused(Version)) = event {
+            if c == h {
+                return Ok(())
+            }
+        }
+    }
+    fail("a listening dialer discarded the server's Version Negotiation")
+}
+
 fn fixture_initial(dcid: Bytes, scid: Bytes, number: u64, frame: Bytes, total: u64,
     of: schedule.Side) -> Bytes {
     let mut keys = result.unwrap(schedule.quic_initial(of, dcid))

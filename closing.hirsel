@@ -11,6 +11,8 @@ type CloseRecord {
     period: u64,
     deadline: Option[u64],
     validated: bool,
+    /// The connection served: a small Initial to it is discarded (RFC 9000 §14.1).
+    served: bool,
     received: u64,
     sent: u64,
     heard: u64,
@@ -118,8 +120,8 @@ fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
     e.closing_serial += 1
     let record = CloseRecord(serial: e.closing_serial, peer: gone.peer, cids: take cids,
         initial: initial, wire: take wire, period: three_pto(gone), deadline: gone.deadline,
-        validated: gone.validated, received: gone.path_received, sent: gone.path_sent, heard: 0,
-        answer_at: 1, owed: owed)
+        validated: gone.validated, served: is_server(gone), received: gone.path_received,
+        sent: gone.path_sent, heard: 0, answer_at: 1, owed: owed)
     release_connection(mut e, slot, take gone)
     keep_record(mut e, take record)
     true
@@ -184,6 +186,20 @@ fn drop_record(mut e: Endpoint, r: u64) {
     }
     heap_remove(mut e.closing_heap, r)
     list.push(mut e.closing_free, r)
+}
+
+fn is_server(c: Connection) -> bool noalloc {
+    match c.side {
+        Server => true,
+        Client => false,
+    }
+}
+
+fn closing_serves(e: Endpoint, r: u64) -> bool {
+    match e.closing[r] {
+        Some(record) => record.served,
+        None => false,
+    }
 }
 
 /// A packet for record `r`. RFC 9000 §10.2.1: a closing endpoint answers with its close

@@ -19,6 +19,13 @@ fn route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] {
     None
 }
 
+fn serves(e: Endpoint, i: u64) -> bool {
+    match e.connections[i] {
+        Some(c) => is_server(c),
+        None => false,
+    }
+}
+
 fn can_queue_reply(e: Endpoint) -> bool {
     list.len(e.stateless) < order.max(1u64, int.widen(e.config.limits.connections))
 }
@@ -385,9 +392,7 @@ fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: cod
 fn header_drop(err: codec.CodecError) -> DropReason {
     match err {
         DatagramTooShort => DatagramTooShort,
-        SmallInitial => SmallInitial,
         SmallUnsupportedVersion => SmallUnsupportedVersion,
-        UnexpectedVersionNegotiation => VersionNegotiation,
         UnsupportedVersion => UnsupportedVersion,
         _ => MalformedHeader,
     }
@@ -404,13 +409,29 @@ fn all_zero(buf: Bytes, at: u64, end: u64) -> bool noalloc {
 
 fn dispatch(mut e: Endpoint, now: u64, from: Addr, ecn: u8, datagram_len: u64, mut credit: u64,
     h: codec.Header, mut wire: Bytes, mut events: List[Event]) {
+    // RFC 9000 §14.1: a server discards an Initial in a datagram under 1,200 bytes. The
+    // floor binds the server role alone: a server's Initial carrying only ACK or
+    // CONNECTION_CLOSE is not padded, and an endpoint that listens still dials as a client.
+    let small = h.kind == Initial && datagram_len < 1200
     if h.kind == Initial || h.kind == Handshake || h.kind == OneRtt || h.kind == ZeroRtt {
         if let Some(i) = route(e, h, from, wire) {
+            if small && serves(e, i) {
+                dropped(mut e.drops, SmallInitial)
+                return
+            }
             receive_existing(mut e, i, now, from, ecn, datagram_len, mut credit, h, mut wire,
                 mut events)
         } else if let Some(r) = closing_route(e, h, from, wire) {
+            if small && closing_serves(e, r) {
+                dropped(mut e.drops, SmallInitial)
+                return
+            }
             closing_received(mut e, r, now, from, mut credit)
         } else if h.kind == Initial {
+            if small && list.len(e.profiles) > 0 {
+                dropped(mut e.drops, SmallInitial)
+                return
+            }
             admit(mut e, now, from, ecn, mut credit, h, mut wire, mut events)
         } else if h.kind == OneRtt {
             short_unroutable(mut e, now, from, h, wire, mut events)
@@ -473,13 +494,7 @@ fn receive_in(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut buf: Bytes, at
         let start = next
         match codec.read_coalesced_header(buf, mut next, end, e.config.cid.cid_len,
             first.destination) {
-            Ok(h) => {
-                if server && h.kind == Initial && len < 1200 {
-                    dropped(mut e.drops, SmallInitial)
-                } else {
-                    dispatch(mut e, now, from, ecn, len, mut credit, h, mut buf, mut events)
-                }
-            },
+            Ok(h) => dispatch(mut e, now, from, ecn, len, mut credit, h, mut buf, mut events),
             Error(err) => dropped(mut e.drops, header_drop(err)),
         }
         if next <= start {
