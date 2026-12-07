@@ -233,9 +233,18 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
         None => return Error(NoApplicationProtocol),
     }
     let parameters = bytes_at(data, required(ext, TRANSPORT_PARAMETERS)?)
-    Ok(ClientOffer(random: take random, suites: take suites, groups: take groups,
-        signatures: take signatures, shares: take shares, name: take name, alpn: take alpn,
-        parameters: take parameters, psk: take psk, early_data: early_data))
+    Ok(ClientOffer(
+        random: take random,
+        suites: take suites,
+        groups: take groups,
+        signatures: take signatures,
+        shares: take shares,
+        name: take name,
+        alpn: take alpn,
+        parameters: take parameters,
+        psk: take psk,
+        early_data: early_data,
+    ))
 }
 
 fn hello_prefix(mut out: Bytes, random: Bytes) {
@@ -251,9 +260,18 @@ fn share_entry(group: Group, public: Bytes) -> Result[Bytes, Error] {
     Ok(take share)
 }
 
-fn client_hello(policy: TlsPolicy, random: Bytes, group: Group, public: Bytes, name: Bytes,
-    protocols: List[Bytes], parameters: Bytes, cookie: Option[Bytes], psk: Option[ClientPsk],
-    log: Transcript) -> Result[Bytes, Error] {
+fn client_hello(
+    policy: TlsPolicy,
+    random: Bytes,
+    group: Group,
+    public: Bytes,
+    name: Bytes,
+    protocols: List[Bytes],
+    parameters: Bytes,
+    cookie: Option[Bytes],
+    psk: Option[ClientPsk],
+    log: Transcript,
+) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
     if policy.profile == PublicWeb1 && policy.public_classical {
@@ -341,8 +359,10 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
     let ext = extensions(data, mut r)?
     exact(r)?
     for (kind, _) in ext {
-        if kind != SUPPORTED_VERSIONS && kind != KEY_SHARE && !(retry && kind == COOKIE) &&
-            !(!retry && kind == PRE_SHARED_KEY) {
+        if kind != SUPPORTED_VERSIONS
+            && kind != KEY_SHARE
+            && !(retry && kind == COOKIE)
+            && !(!retry && kind == PRE_SHARED_KEY) {
             return Error(UnsupportedExtension)
         }
     }
@@ -391,12 +411,23 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
         None if retry && cookie != None => (None, b""),
         None => return Error(MissingExtension),
     }
-    Ok(ServerHello(suite: suite, group: group, public: take public, retry: retry,
-        cookie: take cookie, psk: psk))
+    Ok(ServerHello(
+        suite: suite,
+        group: group,
+        public: take public,
+        retry: retry,
+        cookie: take cookie,
+        psk: psk,
+    ))
 }
 
-fn server_hello(random: Bytes, suite: schedule.Suite13, group: Group, public: Bytes, psk: Option[
-    u64]) -> Result[Bytes, Error] {
+fn server_hello(
+    random: Bytes,
+    suite: schedule.Suite13,
+    group: Group,
+    public: Bytes,
+    psk: Option[u64],
+) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
     list.put_word_be(mut body, suite_code(suite))
@@ -413,8 +444,13 @@ fn server_hello(random: Bytes, suite: schedule.Suite13, group: Group, public: By
     encode_message(SERVER_HELLO, body)
 }
 
-fn read_encrypted_extensions(data: Bytes, offered: List[Bytes], named: bool, ids: PeerConnectionIds,
-    early_offered: bool) -> Result[(Bytes, TransportParameters, bool), Error] {
+fn read_encrypted_extensions(
+    data: Bytes,
+    offered: List[Bytes],
+    named: bool,
+    ids: PeerConnectionIds,
+    early_offered: bool,
+) -> Result[(Bytes, TransportParameters, bool), Error] {
     let mut r = reader(data)
     let ext = extensions(data, mut r)?
     exact(r)?

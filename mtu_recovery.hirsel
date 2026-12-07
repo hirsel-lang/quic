@@ -124,8 +124,8 @@ fn note_mtu_delivery(mut r: Recovery) noalloc {
 }
 
 pub fn mtu_black_hole(r: Recovery, now: u64) -> bool noalloc {
-    if list.len(r.mtu.losses) < MTU_LOSS_BURSTS || now - r.mtu.losses[MTU_LOSS_BURSTS - 1].time >
-        MTU_EVIDENCE_PTOS * pto(r) {
+    if list.len(r.mtu.losses) < MTU_LOSS_BURSTS
+        || now - r.mtu.losses[MTU_LOSS_BURSTS - 1].time > MTU_EVIDENCE_PTOS * pto(r) {
         return false
     }
     match r.mtu.delivery {

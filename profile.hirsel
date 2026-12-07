@@ -21,15 +21,18 @@ fn strict(profile: TlsProfile) -> bool noalloc {
 fn permits_group(p: TlsPolicy, group: Group) -> bool noalloc {
     match group {
         X25519MlKem768 => p.profile != Compatibility,
-        _ if group == X25519 || group == P256 => p.profile == Compatibility || (p.profile ==
-            PublicWeb1 && p.public_classical),
+        _ if group == X25519
+            || group
+                == P256 => p.profile == Compatibility
+            || (p.profile == PublicWeb1 && p.public_classical),
         _ => false,
     }
 }
 
 fn permits_suite(p: TlsPolicy, suite: schedule.Suite13) -> bool noalloc {
-    suite_code(suite) == 0x1302 || p.profile == Compatibility || (p.profile == PublicWeb1 &&
-        p.public_classical)
+    suite_code(suite) == 0x1302
+        || p.profile == Compatibility
+        || (p.profile == PublicWeb1 && p.public_classical)
 }
 
 // OwnedHybrid1 requires private PQ PKIX. A future KEM provider alone cannot
@@ -91,16 +94,27 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
         Client if h.name_verified => Some(clone(h.name)),
         _ => None,
     }
-    Some(PeerEvidence(profile: h.policy.profile, revision: 1, tls_version: 0x0304, group: h.group,
-        suite: h.suite, authentication: if h.resumed {
-        Psk
-    } else {
-        Pinned
-    }, leaf_signature: h.leaf_signature, issuer_signature: clone(h.issuer_signature),
-        verified_name: take name, alpn: clone(h.alpn), resumed: h.resumed, early_data: h.early_data,
+    Some(PeerEvidence(
+        profile: h.policy.profile,
+        revision: 1,
+        tls_version: 0x0304,
+        group: h.group,
+        suite: h.suite,
+        authentication: if h.resumed {
+            Psk
+        } else {
+            Pinned
+        },
+        leaf_signature: h.leaf_signature,
+        issuer_signature: clone(h.issuer_signature),
+        verified_name: take name,
+        alpn: clone(h.alpn),
+        resumed: h.resumed,
+        early_data: h.early_data,
         validation: if h.resumed {
-        TicketVerified
-    } else {
-        PinVerified
-    }))
+            TicketVerified
+        } else {
+            PinVerified
+        },
+    ))
 }

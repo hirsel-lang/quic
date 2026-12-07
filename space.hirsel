@@ -8,8 +8,10 @@ pub fn ack_defaults() -> AckPolicy {
     AckPolicy(ack_every: 2, max_ack_delay: 2, ack_ranges: 64)
 }
 
-pub fn read_ack_settings(input: Bytes, limits: std.data.Limits) -> Result[AckSettings,
-    std.data.Report] {
+pub fn read_ack_settings(
+    input: Bytes,
+    limits: std.data.Limits,
+) -> Result[AckSettings, std.data.Report] {
     let witness: std.data.Witness[AckSettings] = std.data.witness("quic")
     std.data.decode(witness, input, limits)
 }
@@ -23,9 +25,11 @@ fn setting_default[T: plain](supplied: Option[T], default_value: T) -> T {
 
 pub fn bind_ack(settings: AckSettings) -> Result[AckPolicy, AckError] {
     let d = ack_defaults()
-    let ack = AckPolicy(ack_every: setting_default(settings.ack_every, d.ack_every),
+    let ack = AckPolicy(
+        ack_every: setting_default(settings.ack_every, d.ack_every),
         max_ack_delay: setting_default(settings.max_ack_delay, d.max_ack_delay),
-        ack_ranges: setting_default(settings.ack_ranges, d.ack_ranges))
+        ack_ranges: setting_default(settings.ack_ranges, d.ack_ranges),
+    )
     check_ack_settings(ack)?
     Ok(ack)
 }
@@ -46,14 +50,32 @@ fn check_ack_settings(ack: AckPolicy) -> Result[(), AckError] {
 fn new_space(ranges: u64) -> Result[Space, Capacity] {
     let mut history: List[codec.AckRange] = list.new()
     list.try_reserve(mut history, ranges + 1)?
-    Ok(Space(receive: None, send: None, next: 0, sent: list.with_capacity(8),
-        received: take history, received_limit: ranges, discard_before: 0, largest: None,
-        ack_pending: false, ack_due: None, ack_staged: false,
+    Ok(Space(
+        receive: None,
+        send: None,
+        next: 0,
+        sent: list.with_capacity(8),
+        received: take history,
+        received_limit: ranges,
+        discard_before: 0,
+        largest: None,
+        ack_pending: false,
+        ack_due: None,
+        ack_staged: false,
         crypto_in: Reassembly(at: 0, contiguous: 0, data: b"", present: list.new()),
-        crypto_out: b"", crypto_committed: 0, flights: list.with_capacity(4),
-        resend: list.with_capacity(4), acked: list.with_capacity(4), probes: 0, largest_at: 0,
-        ecn_in: codec.EcnCounts(ect0: 0, ect1: 0, ce: 0), token: b"", key_phase: false,
-        challenge_out: b"", hold_data: false))
+        crypto_out: b"",
+        crypto_committed: 0,
+        flights: list.with_capacity(4),
+        resend: list.with_capacity(4),
+        acked: list.with_capacity(4),
+        probes: 0,
+        largest_at: 0,
+        ecn_in: codec.EcnCounts(ect0: 0, ect1: 0, ce: 0),
+        token: b"",
+        key_phase: false,
+        challenge_out: b"",
+        hold_data: false,
+    ))
 }
 
 fn install_keys(mut s: Space, mut keys: schedule.Schedule, level: packet.Space) -> bool {

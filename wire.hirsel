@@ -127,8 +127,11 @@ pkg fn tagged_varint(n: u64, size: u64) -> u64 noalloc {
 
 /// RFC 9000 Appendix A.3. Only authenticated receive history in this packet number space
 /// can supply largest. None means the first expected packet number is zero.
-pub fn decode_packet_number(largest: Option[u64], truncated: u64, size: u8) -> Result[u64,
-    CodecError] noalloc {
+pub fn decode_packet_number(
+    largest: Option[u64],
+    truncated: u64,
+    size: u8,
+) -> Result[u64, CodecError] noalloc {
     if size < 1 || size > 4 {
         return Error(PacketNumber)
     }

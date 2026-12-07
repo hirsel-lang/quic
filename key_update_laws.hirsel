@@ -29,9 +29,18 @@ fn key_pair() -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle, quic.Conn
 
 /// Write ROUND bytes on `id` from one side and run both ends, a millisecond a step so the
 /// pacer and timers move, until the other side has read exactly them. Returns the time.
-fn carry(mut client: quic.Endpoint, mut server: quic.Endpoint, c: quic.ConnectionHandle,
-    s: quic.ConnectionHandle, id: quic.StreamId, client_sends: bool, seed: u64, now: u64,
-    mut at_server: List[quic.Event], mut at_client: List[quic.Event]) -> u64 {
+fn carry(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    c: quic.ConnectionHandle,
+    s: quic.ConnectionHandle,
+    id: quic.StreamId,
+    client_sends: bool,
+    seed: u64,
+    now: u64,
+    mut at_server: List[quic.Event],
+    mut at_client: List[quic.Event],
+) -> u64 {
     let data = pattern(ROUND, seed)
     let written = if client_sends {
         result.unwrap(quic.write(mut client, c, id, data, false))
@@ -61,8 +70,13 @@ fn carry(mut client: quic.Endpoint, mut server: quic.Endpoint, c: quic.Connectio
     t
 }
 
-fn run_at(mut client: quic.Endpoint, mut server: quic.Endpoint, t: u64, mut at_server: List[
-    quic.Event], mut at_client: List[quic.Event]) {
+fn run_at(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    t: u64,
+    mut at_server: List[quic.Event],
+    mut at_client: List[quic.Event],
+) {
     quic.timeout(mut client, mut at_client, t)
     quic.timeout(mut server, mut at_server, t)
     settle(mut client, mut server, t, mut at_server, mut at_client)
@@ -90,8 +104,19 @@ fn updates_both_ways() {
         quic.set_aead_limits(mut server, s, server_at, NEVER, false)
         let (ci, ca) = quic.key_updates(client, c)
         let (si, sa) = quic.key_updates(server, s)
-        t = carry(mut client, mut server, c, s, id, client_sends, round, t, mut at_server,
-            mut at_client) + MS
+        t = carry(
+            mut client,
+            mut server,
+            c,
+            s,
+            id,
+            client_sends,
+            round,
+            t,
+            mut at_server,
+            mut at_client,
+        )
+            + MS
         let (ci2, ca2) = quic.key_updates(client, c)
         let (si2, sa2) = quic.key_updates(server, s)
         let initiated = if client_sends {
@@ -108,8 +133,8 @@ fn updates_both_ways() {
     if ci < 2 || si < 2 || closes(at_server) || closes(at_client) {
         fail("each side did not initiate two key updates on a live connection")
     }
-    if quic.drop_count(server, PacketProtection) != 0 || quic.drop_count(client,
-        PacketProtection) != 0 {
+    if quic.drop_count(server, PacketProtection) != 0
+        || quic.drop_count(client, PacketProtection) != 0 {
         fail("a packet sealed across a key update failed to open")
     }
 }
@@ -171,9 +196,11 @@ fn in_flight_across_update() {
     if quic.drop_count(server, PacketProtection) != 0 {
         fail("a packet sealed before the update did not open within three PTOs")
     }
-    let pto = result.unwrap(bound bytes 0 {
-        quic.pto_ns(server, s)
-    })
+    let pto = result.unwrap(
+        bound bytes 0 {
+            quic.pto_ns(server, s)
+        },
+    )
     let later = t + 3 * pto + 1
     hand(mut server, later, CLIENT_ADDR, old[1], mut at_server)
     if quic.drop_count(server, PacketProtection) != 1 {
@@ -212,8 +239,10 @@ fn forged_phase_changes_nothing() {
     hand(mut server, 2, CLIENT_ADDR, genuine[0], mut events)
     let mut into: Bytes = list.with_capacity(100)
     let _ = result.unwrap(quic.read(mut server, s, id, mut into))
-    if list.len(into) != 100 || into != sent || quic.drop_count(server, PacketProtection) != 1 ||
-        closes(events) {
+    if list.len(into) != 100
+        || into != sent
+        || quic.drop_count(server, PacketProtection) != 1
+        || closes(events) {
         fail("the genuine packet did not open after a forged phase flip")
     }
 }
@@ -232,8 +261,8 @@ fn aead_limits() {
     quic.set_aead_limits(mut server, s, NEVER, NEVER, false)
     let mut t = 2 * MS
     for round in 0u64 .. 3 {
-        t = carry(mut client, mut server, c, s, id, true, round, t, mut at_server, mut at_client) +
-            MS
+        t = carry(mut client, mut server, c, s, id, true, round, t, mut at_server, mut at_client)
+            + MS
     }
     quic.timeout(mut client, mut at_client, t)
     let (ci, _) = quic.key_updates(client, c)
@@ -275,18 +304,40 @@ fn aead_limit_blocked() {
 fn handshake_key_update() {
     let mut server = stream_server(key_transport())
     let mut client = qs3_client()
-    let c = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
-        None, key_transport()))
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        key_transport(),
+    ))
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     let mut wire: Bytes = list.with_capacity(64 * 1200)
     let mut packets: List[quic.Output] = list.with_capacity(65)
     let mut appended = false
     for step in 1u64 .. 16 {
-        let _ = pump(mut client, mut server, CLIENT_ADDR, step * MS, mut wire, mut packets,
-            mut at_server)
-        let _ = pump(mut server, mut client, SERVER_ADDR, step * MS, mut wire, mut packets,
-            mut at_client)
+        let _ = pump(
+            mut client,
+            mut server,
+            CLIENT_ADDR,
+            step * MS,
+            mut wire,
+            mut packets,
+            mut at_server,
+        )
+        let _ = pump(
+            mut server,
+            mut client,
+            SERVER_ADDR,
+            step * MS,
+            mut wire,
+            mut packets,
+            mut at_client,
+        )
         if !appended && list.len(at_client) > 0 {
             // The client has its Finished queued: a KeyUpdate (type 24, update_not_requested)
             // follows it in the same Handshake CRYPTO stream.

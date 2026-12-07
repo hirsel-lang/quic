@@ -50,8 +50,10 @@ fn read_psk(data: Bytes, ext: Extensions, field: Reader, end: u64) -> Result[Psk
         if remaining(ticket) == 0 || remaining(binder) < 32 {
             return Error(DecodeError)
         }
-        list.push(mut offers,
-            PskIdentity(ticket: bytes_at(data, ticket), age: age, binder: bytes_at(data, binder)))
+        list.push(
+            mut offers,
+            PskIdentity(ticket: bytes_at(data, ticket), age: age, binder: bytes_at(data, binder)),
+        )
     }
     exact(binders)?
     Ok(PskOffer(identities: take offers, truncated_at: truncated_at, dhe: dhe))
@@ -108,8 +110,13 @@ fn read_session_ticket(data: Bytes) -> Result[SessionTicket, Error] {
         },
         None => false,
     }
-    Ok(SessionTicket(lifetime: lifetime, age_add: age_add, nonce: take nonce, ticket: take ticket,
-        early_data: early_data))
+    Ok(SessionTicket(
+        lifetime: lifetime,
+        age_add: age_add,
+        nonce: take nonce,
+        ticket: take ticket,
+        early_data: early_data,
+    ))
 }
 
 fn session_ticket(value: SessionTicket) -> Result[Bytes, Error] {

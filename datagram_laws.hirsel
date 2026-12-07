@@ -49,42 +49,67 @@ fn datagram_limits() -> quic.EndpointConfig {
 fn datagram_path_settings() -> Result[(), ()] {
     let mut bad_lifetime = datagram_limits()
     bad_lifetime.path.datagram_expiry = DurationNs(0)
-    if let Error(PathSetting(DatagramDuration)) = quic.endpoint(provide.random(28),
-        take bad_lifetime, list.new()) {} else {
+    if let Error(
+        PathSetting(DatagramDuration),
+    ) = quic.endpoint(provide.random(28), take bad_lifetime, list.new()) {} else {
         fail("a zero fixed datagram lifetime must refuse")
     }
     let mut bad_probes = datagram_limits()
     bad_probes.path.pmtu_probes = 0
-    if let Error(PathSetting(ProbeCount)) = quic.endpoint(provide.random(28), take bad_probes,
-        list.new()) {} else {
+    if let Error(
+        PathSetting(ProbeCount),
+    ) = quic.endpoint(provide.random(28), take bad_probes, list.new()) {} else {
         fail("a PMTU search needs a positive probe loss threshold")
     }
     let mut bad_reprobe = datagram_limits()
     bad_reprobe.path.reprobe_ns = 0
-    if let Error(PathSetting(Reprobe)) = quic.endpoint(provide.random(28), take bad_reprobe,
-        list.new()) {} else {
+    if let Error(
+        PathSetting(Reprobe),
+    ) = quic.endpoint(provide.random(28), take bad_reprobe, list.new()) {} else {
         fail("a converged PMTU search needs a positive delay before the next search")
     }
-    let limits = std.data.Limits(input_bytes: 1024, depth: 16, nodes: 128, collection: 16,
-        decoded_bytes: 1024, comparison_bytes: 1024, diagnostics: 1, validation_steps: 0,
-        validation_bytes: 0)
-    if let Error(std.data.Report(outcome: Invalid, ..)) = quic.read_path_settings(
-        b"quic.PathSettings(stream_tie_order: Some(UnknownOrder))", limits) {} else {
+    let limits = std.data.Limits(
+        input_bytes: 1024,
+        depth: 16,
+        nodes: 128,
+        collection: 16,
+        decoded_bytes: 1024,
+        comparison_bytes: 1024,
+        diagnostics: 1,
+        validation_steps: 0,
+        validation_bytes: 0,
+    )
+    if let Error(
+        std.data.Report(outcome: Invalid, ..),
+    ) = quic.read_path_settings(
+        b"quic.PathSettings(stream_tie_order: Some(UnknownOrder))",
+        limits,
+    ) {} else {
         fail("an unsupported stream tie order must refuse at decode")
     }
-    let settings = result.unwrap(quic.read_path_settings(
+    let settings = result
+        .unwrap(quic.read_path_settings(
         b"quic.PathSettings(datagram_expiry: Some(DurationNs(5000000)), stream_tie_order: Some(PacketBurst))",
-        limits))
+        limits,
+    ))
     let mut cfg = datagram_limits()
     cfg.path = result.unwrap(quic.bind_path(settings))
     let mut client = result.unwrap(quic.endpoint(provide.random(28), take cfg, list.new()))
-    let mut server = result.unwrap(quic.endpoint(provide.random(29), datagram_limits(),
-        serving(p256_identity(false), datagram_transport())))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(29),
+        datagram_limits(),
+        serving(p256_identity(false), datagram_transport()),
+    ))
     let (id, _) = handshake_pair(mut client, mut server, datagram_transport())
-    result.unwrap(quic.send_datagram(mut client, id,
+    result
+        .unwrap(quic.send_datagram(
+        mut client,
+        id,
         quic.framed_from(quic.payload_whole(shared.new(numbered(19)))),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-        quic.DatagramTag(owner: 0, tag: 19)))
+        quic.DatagramTag(owner: 0, tag: 19),
+    ))
     let mut out: Bytes = list.with_capacity(1200)
     let mut tx: List[quic.Output] = list.with_capacity(4)
     let at = 100000000u64
@@ -125,11 +150,25 @@ fn datagram_client(take plan: DatagramEnd) -> DatagramSender waits {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(39), datagram_limits(), list.new()))
-    let _ = result.unwrap(quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()), None,
-        datagram_transport()))
+    let _ = result
+        .unwrap(quic.connect(
+        mut e,
+        0,
+        SIM_SERVER,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        datagram_transport(),
+    ))
     let mut conn: Option[quic.ConnectionHandle] = None
-    let mut trace = DatagramSender(offered: 0, sent: 0, queued: 0, late: 0, peak_flight: 0,
-        window_cut: false)
+    let mut trace = DatagramSender(
+        offered: 0,
+        sent: 0,
+        queued: 0,
+        late: 0,
+        peak_flight: 0,
+        window_cut: false,
+    )
     let mut last_window = 0u64
     let mut closing = false
     let mut events: List[quic.Event] = list.new()
@@ -141,10 +180,14 @@ fn datagram_client(take plan: DatagramEnd) -> DatagramSender waits {
             let (_, queued, _, _) = quic.datagram_counts(e, c)
             let mut room = DATAGRAM_QUEUE - order.min(DATAGRAM_QUEUE, queued)
             while room > 0 && trace.offered < DATAGRAMS {
-                result.unwrap(quic.send_datagram(mut e, c,
+                result
+                    .unwrap(quic.send_datagram(
+                    mut e,
+                    c,
                     quic.framed_from(quic.payload_whole(shared.new(numbered(trace.offered)))),
                     quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-                    quic.DatagramTag(owner: 0, tag: 0)))
+                    quic.DatagramTag(owner: 0, tag: 0),
+                ))
                 trace.offered += 1
                 room -= 1
             }
@@ -189,8 +232,12 @@ fn datagram_client(take plan: DatagramEnd) -> DatagramSender waits {
 fn datagram_server(take plan: DatagramEnd) -> DatagramReceiver waits {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(17), datagram_limits(),
-        serving(p256_identity(false), datagram_transport())))
+    let mut e = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        datagram_limits(),
+        serving(p256_identity(false), datagram_transport()),
+    ))
     let mut seen: List[bool] = list.with_capacity(DATAGRAMS)
     list.fill(mut seen, DATAGRAMS, false)
     let mut trace = DatagramReceiver(distinct: 0, duplicates: 0, malformed: 0)
@@ -234,21 +281,36 @@ fn datagram_server(take plan: DatagramEnd) -> DatagramReceiver waits {
 /// expired (QUIC-6), so committed + expired is exactly the number offered.
 @test
 fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
-    let script = std.sim.world.Script(tail_seed: 15, streams: list.new())
+    let script = std.sim.world.Script(tail: Some(15), streams: list.new())
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 10 * MS
     config.loss = std.sim.udp.Loss(good_to_bad: 0, bad_to_good: 0, good_loss: 50000, bad_loss: 0)
     let (vnet, take port) = provide.net(bytes 1048576)
     let (take world, clock) = std.sim.world.new(1, 0, 0)
-    let sim = std.sim.udp.Server(config, plan: std.sim.world.plan_from(script, 0),
-        world: take world, clock, tasks, port: take port, captures: list.new())
+    let sim = std.sim.udp.Server(
+        config,
+        plan: std.sim.world.plan_from(script, 0),
+        world: take world,
+        clock,
+        tasks,
+        port: take port,
+        captures: list.new(),
+    )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
     let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
-    let client_task = task.spawn(tasks, bytes 16777216,
-        DatagramEnd(clock, socket: take client_socket), datagram_client)
-    let server_task = task.spawn(tasks, bytes 16777216,
-        DatagramEnd(clock, socket: take server_socket), datagram_server)
+    let client_task = task.spawn(
+        tasks,
+        bytes 16777216,
+        DatagramEnd(clock, socket: take client_socket),
+        datagram_client,
+    )
+    let server_task = task.spawn(
+        tasks,
+        bytes 16777216,
+        DatagramEnd(clock, socket: take server_socket),
+        datagram_server,
+    )
     let c = result.unwrap(task.join(take client_task))
     let s = result.unwrap(task.join(take server_task))
     result.unwrap(task.join(take served))
@@ -257,7 +319,8 @@ fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
     }
     if c.sent + c.late != DATAGRAMS {
         fail(
-            "committed and expired datagrams do not add up to those offered: one was sent twice or lost before the wire")
+            "committed and expired datagrams do not add up to those offered: one was sent twice or lost before the wire",
+        )
     }
     if s.duplicates != 0 || s.malformed != 0 {
         fail("a datagram arrived twice or altered")
@@ -313,30 +376,56 @@ fn mtu_client(take plan: DatagramEnd) -> MtuSender waits {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(41), mtu_limits(), list.new()))
-    let _ = result.unwrap(
-        quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()), None, mtu_transport()))
+    let _ = result
+        .unwrap(quic.connect(
+        mut e,
+        0,
+        SIM_SERVER,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        mtu_transport(),
+    ))
     let mut conn: Option[quic.ConnectionHandle] = None
     let mut trace = MtuSender(admitted: false, over: None)
     let mut events: List[quic.Event] = list.new()
     while host.mono_ns(clock) < MTU_END {
         if let Some(c) = conn {
             if !trace.admitted {
-                if let Error(err) = quic.send_datagram(mut e, c, filled(MTU_PAYLOAD + 1),
+                if let Error(
+                    err,
+                ) = quic.send_datagram(
+                    mut e,
+                    c,
+                    filled(MTU_PAYLOAD + 1),
                     quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-                    quic.DatagramTag(owner: 0, tag: 0)) {
+                    quic.DatagramTag(owner: 0, tag: 0),
+                ) {
                     trace.over = Some(err)
                 } else {
                     trace.over = None
                 }
-                if let Ok(()) = quic.send_datagram(mut e, c, filled(MTU_PAYLOAD),
+                if let Ok(
+                    (),
+                ) = quic.send_datagram(
+                    mut e,
+                    c,
+                    filled(MTU_PAYLOAD),
                     quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-                    quic.DatagramTag(owner: 0, tag: 0)) {
+                    quic.DatagramTag(owner: 0, tag: 0),
+                ) {
                     trace.admitted = true
                 }
             }
         }
-        result.unwrap(quic.drive(mut e, clock, mut socket, mut events,
-            order.min(host.mono_ns(clock) + 50 * MS, MTU_END)))
+        result
+            .unwrap(quic.drive(
+            mut e,
+            clock,
+            mut socket,
+            mut events,
+            order.min(host.mono_ns(clock) + 50 * MS, MTU_END),
+        ))
         for event in events {
             if let Connected(c: h, ..) = event {
                 conn = Some(h)
@@ -351,8 +440,12 @@ fn mtu_client(take plan: DatagramEnd) -> MtuSender waits {
 fn mtu_server(take plan: DatagramEnd) -> u64 waits {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(43), mtu_limits(),
-        serving(p256_identity(false), mtu_transport())))
+    let mut e = result
+        .unwrap(quic.endpoint(
+        provide.random(43),
+        mtu_limits(),
+        serving(p256_identity(false), mtu_transport()),
+    ))
     let mut whole = 0u64
     let mut events: List[quic.Event] = list.new()
     while host.mono_ns(clock) < MTU_END {
@@ -378,20 +471,35 @@ fn mtu_server(take plan: DatagramEnd) -> u64 waits {
 /// RFC 9001 §5.3 16-byte tag and the RFC 9221 §4 DATAGRAM framing, worked by hand.
 @test
 fn path_mtu_fills_admitted_size(tasks: Tasks) -> Result[(), ()] waits {
-    let script = std.sim.world.Script(tail_seed: 17, streams: list.new())
+    let script = std.sim.world.Script(tail: Some(17), streams: list.new())
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 10 * MS
     let (vnet, take port) = provide.net(bytes 1048576)
     let (take world, clock) = std.sim.world.new(1, 0, 0)
-    let sim = std.sim.udp.Server(config, plan: std.sim.world.plan_from(script, 0),
-        world: take world, clock, tasks, port: take port, captures: list.new())
+    let sim = std.sim.udp.Server(
+        config,
+        plan: std.sim.world.plan_from(script, 0),
+        world: take world,
+        clock,
+        tasks,
+        port: take port,
+        captures: list.new(),
+    )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, MTU_SOCKET))
     let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, MTU_SOCKET))
-    let client_task = task.spawn(tasks, bytes 16777216,
-        DatagramEnd(clock, socket: take client_socket), mtu_client)
-    let server_task = task.spawn(tasks, bytes 16777216,
-        DatagramEnd(clock, socket: take server_socket), mtu_server)
+    let client_task = task.spawn(
+        tasks,
+        bytes 16777216,
+        DatagramEnd(clock, socket: take client_socket),
+        mtu_client,
+    )
+    let server_task = task.spawn(
+        tasks,
+        bytes 16777216,
+        DatagramEnd(clock, socket: take server_socket),
+        mtu_server,
+    )
     let c = result.unwrap(task.join(take client_task))
     let whole = result.unwrap(task.join(take server_task))
     result.unwrap(task.join(take served))
@@ -433,8 +541,14 @@ fn raise_transport() -> quic.TransportConfig {
 
 /// Poll and commit everything one endpoint has at `now`, dropping datagrams larger than
 /// `path_mtu` on a 10 ms one-way link. Returns the post-commit next deadline.
-fn raise_send(mut e: quic.Endpoint, now: u64, to_server: bool, path_mtu: u64, delay: u64,
-    mut path: List[Datagram]) -> (Option[u64], u64) {
+fn raise_send(
+    mut e: quic.Endpoint,
+    now: u64,
+    to_server: bool,
+    path_mtu: u64,
+    delay: u64,
+    mut path: List[Datagram],
+) -> (Option[u64], u64) {
     let mut wake: Option[u64] = None
     let mut capped = 0u64
     for _ in 0u64 .. 64 {
@@ -446,8 +560,14 @@ fn raise_send(mut e: quic.Endpoint, now: u64, to_server: bool, path_mtu: u64, de
             if let Transmit(at: at, len: len, ..) = o {
                 count += 1
                 if len <= path_mtu {
-                    list.push(mut path, Datagram(at: now + delay, to_server: to_server,
-                        data: clone(list.slice(out, at, at + len))))
+                    list.push(
+                        mut path,
+                        Datagram(
+                            at: now + delay,
+                            to_server: to_server,
+                            data: clone(list.slice(out, at, at + len)),
+                        ),
+                    )
                 } else {
                     capped += 1
                 }
@@ -478,9 +598,17 @@ type MtuObservation {
 }
 
 /// Advance the simulated link and record client room changes and server delivery.
-fn raise_run(mut client: quic.Endpoint, mut server: quic.Endpoint, mut now: u64, until: u64,
-    path_mtu: u64, expect_len: u64, mut path: List[Datagram], mut at_client: List[quic.Event],
-    mut at_server: List[quic.Event]) -> MtuObservation {
+fn raise_run(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    mut now: u64,
+    until: u64,
+    path_mtu: u64,
+    expect_len: u64,
+    mut path: List[Datagram],
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) -> MtuObservation {
     let mut matched = 0u64
     let mut capped = 0u64
     let mut rooms: List[(quic.ConnectionHandle, u64)] = list.new()
@@ -508,11 +636,27 @@ fn raise_run(mut client: quic.Endpoint, mut server: quic.Endpoint, mut now: u64,
                 let mut wire: Bytes = clone(d.data)
                 let len = list.len(wire)
                 if d.to_server {
-                    quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire,
-                        0, len)
+                    quic.receive_datagram(
+                        mut server,
+                        mut at_server,
+                        now,
+                        CLIENT_ADDR,
+                        0,
+                        mut wire,
+                        0,
+                        len,
+                    )
                 } else {
-                    quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0, mut wire,
-                        0, len)
+                    quic.receive_datagram(
+                        mut client,
+                        mut at_client,
+                        now,
+                        SERVER_ADDR,
+                        0,
+                        mut wire,
+                        0,
+                        len,
+                    )
                 }
             } else {
                 list.push(mut later, clone(d))
@@ -548,14 +692,24 @@ fn raise_run(mut client: quic.Endpoint, mut server: quic.Endpoint, mut now: u64,
         list.clear(mut at_client)
         list.clear(mut at_server)
     }
-    MtuObservation(client_wake: client_wake, server_wake: server_wake, delivered: matched,
-        capped: capped, rooms: take rooms, server_connection: server_connection)
+    MtuObservation(
+        client_wake: client_wake,
+        server_wake: server_wake,
+        delivered: matched,
+        capped: capped,
+        rooms: take rooms,
+        server_connection: server_connection,
+    )
 }
 
 fn check_too_large(mut e: quic.Endpoint, c: quic.ConnectionHandle, len: u64, take msg: String) {
-    match quic.send_datagram(mut e, c, filled(len),
+    match quic.send_datagram(
+        mut e,
+        c,
+        filled(len),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-        quic.DatagramTag(owner: 0, tag: 0)) {
+        quic.DatagramTag(owner: 0, tag: 0),
+    ) {
         Error(TooLarge(n)) if n == len => (),
         _ => fail(take msg),
     }
@@ -570,73 +724,179 @@ fn check_too_large(mut e: quic.Endpoint, c: quic.ConnectionHandle, len: u64, tak
 /// 1-RTT packet room from RFC 9000 §17.3.1, RFC 9001 §5.3 and RFC 9221 §4.
 @test
 fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
-    let mut server = result.unwrap(quic.endpoint(provide.random(47), mtu_limits(),
-        serving(p256_identity(false), raise_transport())))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(47),
+        mtu_limits(),
+        serving(p256_identity(false), raise_transport()),
+    ))
     let mut client = result.unwrap(quic.endpoint(provide.random(45), mtu_limits(), list.new()))
-    let handle = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
-        cert_pin(old_digest()), None, raise_transport()))
+    let handle = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        raise_transport(),
+    ))
     let mut path: List[Datagram] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64
     // Stage 1: path carries 1,350 bytes under a 1,600 ceiling; search converges to 1,350.
-    let low = raise_run(mut client, mut server, mut now, 10000 * MS, RAISE_MTU_LOW, 0, mut path,
-        mut at_client, mut at_server)
+    let low = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        10000 * MS,
+        RAISE_MTU_LOW,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     let Some(t_raise_1) = low.client_wake else {
         fail("PMTU_RAISE_TIMER was not armed after converging below ceiling")
     }
     if t_raise_1 <= RAISE_TIMER_NS || t_raise_1 > RAISE_TIMER_NS + 10000 * MS {
         fail("PMTU_RAISE_TIMER deadline is outside [600 s, 610 s] after convergence")
     }
-    check_too_large(mut client, handle, RAISE_PAYLOAD_LOW + 1,
-        "1,351-byte packet was not TooLarge on a 1,350-byte path")
-    result.unwrap(quic.send_datagram(mut client, handle, filled(RAISE_PAYLOAD_LOW),
+    check_too_large(
+        mut client,
+        handle,
+        RAISE_PAYLOAD_LOW + 1,
+        "1,351-byte packet was not TooLarge on a 1,350-byte path",
+    )
+    result
+        .unwrap(quic.send_datagram(
+        mut client,
+        handle,
+        filled(RAISE_PAYLOAD_LOW),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-        quic.DatagramTag(owner: 0, tag: 0)))
-    let got_low = raise_run(mut client, mut server, mut now, 11000 * MS, RAISE_MTU_LOW,
-        RAISE_PAYLOAD_LOW, mut path, mut at_client, mut at_server)
+        quic.DatagramTag(owner: 0, tag: 0),
+    ))
+    let got_low = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        11000 * MS,
+        RAISE_MTU_LOW,
+        RAISE_PAYLOAD_LOW,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     if got_low.delivered != 1 {
         fail("1,350-byte datagram did not arrive whole before path MTU rose")
     }
     // Stage 2: path MTU rises to 1,496. Before 600 s elapses, no re-probe has fired.
-    let _ = raise_run(mut client, mut server, mut now, RAISE_TIMER_NS, RAISE_MTU_HIGH, 0, mut path,
-        mut at_client, mut at_server)
-    check_too_large(mut client, handle, RAISE_PAYLOAD_HIGH,
-        "path MTU rose before PMTU_RAISE_TIMER fired")
+    let _ = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        RAISE_TIMER_NS,
+        RAISE_MTU_HIGH,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
+    check_too_large(
+        mut client,
+        handle,
+        RAISE_PAYLOAD_HIGH,
+        "path MTU rose before PMTU_RAISE_TIMER fired",
+    )
     // After PMTU_RAISE_TIMER fires, B74 search re-probes above 1,350 and reaches 1,496.
-    let high = raise_run(mut client, mut server, mut now, t_raise_1 + 15000 * MS, RAISE_MTU_HIGH, 0,
-        mut path, mut at_client, mut at_server)
+    let high = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        t_raise_1 + 15000 * MS,
+        RAISE_MTU_HIGH,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     let Some(t_raise_2) = high.client_wake else {
         fail("PMTU_RAISE_TIMER was not re-armed after converging at 1,496 below 1,600")
     }
-    if t_raise_2 < t_raise_1 + RAISE_TIMER_NS || t_raise_2 > t_raise_1 + RAISE_TIMER_NS + 15000 *
-        MS {
+    if t_raise_2 < t_raise_1 + RAISE_TIMER_NS
+        || t_raise_2 > t_raise_1 + RAISE_TIMER_NS + 15000 * MS {
         fail("second PMTU_RAISE_TIMER deadline is not 600 s after the second convergence")
     }
-    check_too_large(mut client, handle, RAISE_PAYLOAD_HIGH + 1,
-        "1,497-byte packet was not TooLarge on a 1,496-byte path")
-    result.unwrap(quic.send_datagram(mut client, handle, filled(RAISE_PAYLOAD_HIGH),
+    check_too_large(
+        mut client,
+        handle,
+        RAISE_PAYLOAD_HIGH + 1,
+        "1,497-byte packet was not TooLarge on a 1,496-byte path",
+    )
+    result
+        .unwrap(quic.send_datagram(
+        mut client,
+        handle,
+        filled(RAISE_PAYLOAD_HIGH),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-        quic.DatagramTag(owner: 0, tag: 0)))
-    let got_high = raise_run(mut client, mut server, mut now, now + 1000 * MS, RAISE_MTU_HIGH,
-        RAISE_PAYLOAD_HIGH, mut path, mut at_client, mut at_server)
+        quic.DatagramTag(owner: 0, tag: 0),
+    ))
+    let got_high = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        now + 1000 * MS,
+        RAISE_MTU_HIGH,
+        RAISE_PAYLOAD_HIGH,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     if got_high.delivered != 1 {
         fail("1,496-byte datagram did not arrive whole after PMTU_RAISE_TIMER fired")
     }
     // Stage 3: path MTU rises to the 1,600 ceiling; second raise timer reaches 1,600 and
     // stops arming PMTU_RAISE_TIMER once at the ceiling.
-    let ceiling = raise_run(mut client, mut server, mut now, t_raise_2 + 15000 * MS,
-        RAISE_MTU_CEILING, 0, mut path, mut at_client, mut at_server)
+    let ceiling = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        t_raise_2 + 15000 * MS,
+        RAISE_MTU_CEILING,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     if ceiling.client_wake != None || ceiling.server_wake != None {
         fail("PMTU_RAISE_TIMER stayed armed after reaching the configured ceiling")
     }
-    check_too_large(mut client, handle, RAISE_PAYLOAD_CEILING + 1,
-        "1,601-byte packet was not TooLarge at a 1,600 ceiling")
-    result.unwrap(quic.send_datagram(mut client, handle, filled(RAISE_PAYLOAD_CEILING),
+    check_too_large(
+        mut client,
+        handle,
+        RAISE_PAYLOAD_CEILING + 1,
+        "1,601-byte packet was not TooLarge at a 1,600 ceiling",
+    )
+    result
+        .unwrap(quic.send_datagram(
+        mut client,
+        handle,
+        filled(RAISE_PAYLOAD_CEILING),
         quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
-        quic.DatagramTag(owner: 0, tag: 0)))
-    let got_ceil = raise_run(mut client, mut server, mut now, now + 1000 * MS, RAISE_MTU_CEILING,
-        RAISE_PAYLOAD_CEILING, mut path, mut at_client, mut at_server)
+        quic.DatagramTag(owner: 0, tag: 0),
+    ))
+    let got_ceil = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        now + 1000 * MS,
+        RAISE_MTU_CEILING,
+        RAISE_PAYLOAD_CEILING,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     if got_ceil.delivered != 1 {
         fail("1,600-byte datagram did not arrive whole after the second PMTU_RAISE_TIMER")
     }
@@ -650,16 +910,31 @@ const BASE_PAYLOAD: u64 = 1200 - (1 + 8 + 4) - 16 - (1 + 2)
 fn mtu_pair(controller: quic.Controller) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle) {
     let mut transport = raise_transport()
     transport.flow.congestion_controller = controller
-    let take server = result.unwrap(quic.endpoint(provide.random(47), mtu_limits(),
-        serving(p256_identity(false), clone(transport))))
+    let take server = result
+        .unwrap(quic.endpoint(
+        provide.random(47),
+        mtu_limits(),
+        serving(p256_identity(false), clone(transport)),
+    ))
     let mut client = result.unwrap(quic.endpoint(provide.random(45), mtu_limits(), list.new()))
-    let handle = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
-        cert_pin(old_digest()), None, take transport))
+    let handle = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        take transport,
+    ))
     (take client, take server, handle)
 }
 
-fn offer_mtu_datagram(mut e: quic.Endpoint, c: quic.ConnectionHandle, len: u64) -> Result[(),
-    quic.QuicError] {
+fn offer_mtu_datagram(
+    mut e: quic.Endpoint,
+    c: quic.ConnectionHandle,
+    len: u64,
+) -> Result[(), quic.QuicError] {
     quic.send_datagram(mut e, c, filled(len), dg_priority(), dg_tag(0, 0))
 }
 
@@ -671,8 +946,17 @@ fn size_loss_case(controller: quic.Controller, large: u64, offer_small: bool) {
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64
-    let initial = raise_run(mut client, mut server, mut now, 1000 * MS, RAISE_MTU_CEILING, 0,
-        mut path, mut at_client, mut at_server)
+    let initial = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        1000 * MS,
+        RAISE_MTU_CEILING,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     assert(initial.rooms == [(c, RAISE_PAYLOAD_CEILING)])
     let mut capped = 0u64
     let mut small_arrived = 0u64
@@ -688,8 +972,17 @@ fn size_loss_case(controller: quic.Controller, large: u64, offer_small: bool) {
         if offer_small {
             result.unwrap(offer_mtu_datagram(mut client, c, 400))
         }
-        let observed = raise_run(mut client, mut server, mut now, now + 50 * MS, SHRUNK_PATH, 400,
-            mut path, mut at_client, mut at_server)
+        let observed = raise_run(
+            mut client,
+            mut server,
+            mut now,
+            now + 50 * MS,
+            SHRUNK_PATH,
+            400,
+            mut path,
+            mut at_client,
+            mut at_server,
+        )
         capped += observed.capped
         small_arrived += observed.delivered
         list.append(mut changes, observed.rooms)
@@ -703,18 +996,45 @@ fn size_loss_case(controller: quic.Controller, large: u64, offer_small: bool) {
         assert(connection == c && room <= SHRUNK_PATH - 32)
     }
     check_too_large(mut client, c, large, "size-dependent loss left large datagrams admissible")
-    let lower = raise_run(mut client, mut server, mut now, now + 5000 * MS, SHRUNK_PATH, 0,
-        mut path, mut at_client, mut at_server)
+    let lower = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        now + 5000 * MS,
+        SHRUNK_PATH,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     let Some(raise_at) = lower.client_wake else {
         fail("the lower path did not arm a future MTU re-probe")
     }
     assert(quic.max_datagram_payload(client, c) == SHRUNK_PATH - 32)
-    let raised = raise_run(mut client, mut server, mut now, raise_at + 5000 * MS, RAISE_MTU_CEILING,
-        0, mut path, mut at_client, mut at_server)
+    let raised = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        raise_at + 5000 * MS,
+        RAISE_MTU_CEILING,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     assert(raised.rooms == [(c, RAISE_PAYLOAD_CEILING)])
     result.unwrap(offer_mtu_datagram(mut client, c, large))
-    let delivered = raise_run(mut client, mut server, mut now, now + 50 * MS, RAISE_MTU_CEILING,
-        large, mut path, mut at_client, mut at_server)
+    let delivered = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        now + 50 * MS,
+        RAISE_MTU_CEILING,
+        large,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     assert(delivered.delivered == 1)
 }
 
@@ -740,8 +1060,17 @@ fn path_mtu_tolerates_sparse_loss_and_reordering() -> Result[(), ()] {
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64
-    let _ = raise_run(mut client, mut server, mut now, 1000 * MS, RAISE_MTU_CEILING, 0, mut path,
-        mut at_client, mut at_server)
+    let _ = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        1000 * MS,
+        RAISE_MTU_CEILING,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     let mut lost = 0u64
     let mut large_arrived = 0u64
     for step in 0u64 .. 24 {
@@ -754,8 +1083,17 @@ fn path_mtu_tolerates_sparse_loss_and_reordering() -> Result[(), ()] {
         let (_, dropped) = raise_send(mut client, now, true, cap, delay, mut path)
         lost += dropped
         result.unwrap(offer_mtu_datagram(mut client, c, 400))
-        let observe = raise_run(mut client, mut server, mut now, now + 50 * MS, RAISE_MTU_CEILING,
-            RAISE_PAYLOAD_CEILING, mut path, mut at_client, mut at_server)
+        let observe = raise_run(
+            mut client,
+            mut server,
+            mut now,
+            now + 50 * MS,
+            RAISE_MTU_CEILING,
+            RAISE_PAYLOAD_CEILING,
+            mut path,
+            mut at_client,
+            mut at_server,
+        )
         large_arrived += observe.delivered
         assert(list.len(observe.rooms) == 0)
     }
@@ -774,16 +1112,43 @@ fn path_mtu_probe_only_loss_keeps_room() -> Result[(), ()] {
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64
-    let lower = raise_run(mut client, mut server, mut now, 10000 * MS, RAISE_MTU_LOW, 0, mut path,
-        mut at_client, mut at_server)
+    let lower = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        10000 * MS,
+        RAISE_MTU_LOW,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     let at = option.unwrap(lower.client_wake)
-    let attempt = raise_run(mut client, mut server, mut now, at + 10000 * MS, RAISE_MTU_LOW, 0,
-        mut path, mut at_client, mut at_server)
+    let attempt = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        at + 10000 * MS,
+        RAISE_MTU_LOW,
+        0,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     assert(attempt.capped >= 3 && list.len(attempt.rooms) == 0)
     assert(option.unwrap(attempt.client_wake) >= at + RAISE_TIMER_NS)
     result.unwrap(offer_mtu_datagram(mut client, c, RAISE_PAYLOAD_LOW))
-    let delivery = raise_run(mut client, mut server, mut now, now + 50 * MS, RAISE_MTU_LOW,
-        RAISE_PAYLOAD_LOW, mut path, mut at_client, mut at_server)
+    let delivery = raise_run(
+        mut client,
+        mut server,
+        mut now,
+        now + 50 * MS,
+        RAISE_MTU_LOW,
+        RAISE_PAYLOAD_LOW,
+        mut path,
+        mut at_client,
+        mut at_server,
+    )
     assert(delivery.delivered == 1)
     Ok(())
 }
@@ -827,8 +1192,12 @@ fn dg_transport(send_bytes: u64) -> quic.TransportConfig {
 fn dg_server(datagram_bytes: u32) -> quic.Endpoint {
     let mut c = endpoint_config()
     c.limits.datagram_bytes = datagram_bytes
-    result.unwrap(quic.endpoint(provide.random(53), take c,
-        serving(p256_identity(false), dg_transport(1024 * KIB))))
+    result
+        .unwrap(quic.endpoint(
+        provide.random(53),
+        take c,
+        serving(p256_identity(false), dg_transport(1024 * KIB)),
+    ))
 }
 
 fn dg_tag(owner: u64, tag: u64) -> quic.DatagramTag {
@@ -862,17 +1231,21 @@ fn payload_slices_hold_exact_ranges() -> Result[(), ()] {
     if quic.payload_retained_bytes(s) != 80 {
         fail("a slice is not charged its whole backing and Shared node")
     }
-    let Some(front) = result.unwrap(bound bytes 0 {
-        quic.payload_trim_front(quic.payload_share(s), 1)
-    }) else {
+    let Some(front) = result.unwrap(
+        bound bytes 0 {
+            quic.payload_trim_front(quic.payload_share(s), 1)
+        },
+    ) else {
         fail("trim_front within the slice was refused")
     }
     if slice_text(front) != b"ayload" {
         fail("trim_front did not drop exactly one byte")
     }
-    let Some(inner) = result.unwrap(bound bytes 0 {
-        quic.payload_trim_range(quic.payload_share(front), 1, 3)
-    }) else {
+    let Some(inner) = result.unwrap(
+        bound bytes 0 {
+            quic.payload_trim_range(quic.payload_share(front), 1, 3)
+        },
+    ) else {
         fail("a nested trim within the slice was refused")
     }
     if slice_text(inner) != b"ylo" {
@@ -912,8 +1285,9 @@ fn payload_slices_hold_exact_ranges() -> Result[(), ()] {
     let mut full = quic.framed_from(quic.payload_share(s))
     let mut header: Bytes = list.with_capacity(64)
     list.fill(mut header, 64, 0x01)
-    if !quic.framed_prepend(mut full, header) || quic.framed_room(full) != 0 || quic.framed_len(
-        full) != 71 {
+    if !quic.framed_prepend(mut full, header)
+        || quic.framed_room(full) != 0
+        || quic.framed_len(full) != 71 {
         fail("a 64-byte header did not fill the prefix exactly")
     }
     if quic.framed_prepend(mut full, b"x") || quic.framed_len(full) != 71 {
@@ -922,8 +1296,9 @@ fn payload_slices_hold_exact_ranges() -> Result[(), ()] {
     let mut over = quic.framed_from(quic.payload_share(s))
     let mut long: Bytes = list.with_capacity(65)
     list.fill(mut long, 65, 0x02)
-    if quic.framed_prepend(mut over, long) || quic.framed_room(over) != 64 || quic.framed_len(
-        over) != 7 {
+    if quic.framed_prepend(mut over, long)
+        || quic.framed_room(over) != 64
+        || quic.framed_len(over) != 7 {
         fail("a 65-byte header changed the prefix")
     }
     if slice_text(s) != b"payload" {
@@ -936,8 +1311,12 @@ const DG_LEN: u64 = 900
 
 /// Queue datagram k: prefix [0xd0, k] (written as two layers) in front of DG_LEN bytes of
 /// k inside sentinels.
-fn queue_numbered(mut client: quic.Endpoint, c: quic.ConnectionHandle, k: u64,
-    tag: quic.DatagramTag) {
+fn queue_numbered(
+    mut client: quic.Endpoint,
+    c: quic.ConnectionHandle,
+    k: u64,
+    tag: quic.DatagramTag,
+) {
     let mut f = quic.framed_from(padded_slice(int.narrow(k), DG_LEN))
     let mut inner: Bytes = list.with_capacity(1)
     list.push(mut inner, int.narrow(k))
@@ -948,8 +1327,13 @@ fn queue_numbered(mut client: quic.Endpoint, c: quic.ConnectionHandle, k: u64,
 }
 
 /// Poll `e` once and commit the first `commit` packets; returns the transmits polled.
-fn poll_commit(mut e: quic.Endpoint, now: u64, commit: u64, mut wire: Bytes, mut packets: List[
-    quic.Output]) -> u64 {
+fn poll_commit(
+    mut e: quic.Endpoint,
+    now: u64,
+    commit: u64,
+    mut wire: Bytes,
+    mut packets: List[quic.Output],
+) -> u64 {
     list.clear(mut wire)
     list.clear(mut packets)
     let _ = quic.poll(mut e, mut wire, mut packets, now)
@@ -1000,9 +1384,16 @@ fn datagram_bytes_exact_through_commit_abandon_drop_and_retry() -> Result[(), ()
     let mut client = qs3_client()
     let (c, s) = handshake_pair(mut client, mut server, dg_transport(1024 * KIB))
     let id = result.unwrap(quic.open(mut client, c, true))
-    result.unwrap(result.unwrap(bound bytes 0 {
-        quic.priority(mut client, c, id, quic.Priority(urgency: 0, then_high: 0, order: 0, then: 0))
-    }))
+    result.unwrap(result.unwrap(
+        bound bytes 0 {
+            quic.priority(
+                mut client,
+                c,
+                id,
+                quic.Priority(urgency: 0, then_high: 0, order: 0, then: 0),
+            )
+        },
+    ))
     let body = pattern(3000, 5)
     if result.unwrap(quic.write(mut client, c, id, body, true)) != 3000 {
         fail("the stream write was short")
@@ -1028,15 +1419,25 @@ fn datagram_bytes_exact_through_commit_abandon_drop_and_retry() -> Result[(), ()
     for output in packets {
         if let Transmit(at: at, len: len, ..) = output {
             if delivered < 2 {
-                quic.receive_datagram(mut server, mut at_server, 2, CLIENT_ADDR, 0, mut wire, at,
-                    len)
+                quic.receive_datagram(
+                    mut server,
+                    mut at_server,
+                    2,
+                    CLIENT_ADDR,
+                    0,
+                    mut wire,
+                    at,
+                    len,
+                )
                 delivered += 1
             }
         }
     }
-    let dropped = result.unwrap(bound bytes 0 {
-        quic.drop_datagrams(mut client, c, dg_tag(7, 1))
-    })
+    let dropped = result.unwrap(
+        bound bytes 0 {
+            quic.drop_datagrams(mut client, c, dg_tag(7, 1))
+        },
+    )
     // The same instant: the handshake's round trip is near zero, and a datagram older than
     // one smoothed RTT is dropped as late (QUIC-7).
     settle(mut client, mut server, 2, mut at_server, mut at_client)
@@ -1089,13 +1490,23 @@ fn datagram_charge_prices_backing_record_and_prefix() -> Result[(), ()] {
         fail("a two-byte prefix did not fit")
     }
     result.unwrap(quic.send_datagram(mut client, c, take f, dg_priority(), dg_tag(1, 1)))
-    match quic.send_datagram(mut client, c, quic.framed_from(backed_slice(0x32, 8, 8)),
-        dg_priority(), dg_tag(1, 2)) {
+    match quic.send_datagram(
+        mut client,
+        c,
+        quic.framed_from(backed_slice(0x32, 8, 8)),
+        dg_priority(),
+        dg_tag(1, 2),
+    ) {
         Error(Limit) => (),
         _ => fail("a datagram past send_bytes was not Limit"),
     }
-    match quic.send_datagram(mut client, c, quic.framed_from(backed_slice(0x33, 100, 3385)),
-        dg_priority(), dg_tag(1, 2)) {
+    match quic.send_datagram(
+        mut client,
+        c,
+        quic.framed_from(backed_slice(0x33, 100, 3385)),
+        dg_priority(),
+        dg_tag(1, 2),
+    ) {
         Error(Limit) => (),
         _ => fail("a datagram past send_bytes was not Limit"),
     }
@@ -1112,8 +1523,11 @@ fn datagram_charge_prices_backing_record_and_prefix() -> Result[(), ()] {
     for event in at_server {
         if let Datagram(data: data, ..) = event {
             let b = quic.payload_bytes(data)
-            arrived = list.len(b) == 102 && b[0] == 0x07 && b[1] == 0x08 && b[2] == 0x31 &&
-                b[101] == 0x31
+            arrived = list.len(b) == 102
+                && b[0] == 0x07
+                && b[1] == 0x08
+                && b[2] == 0x31
+                && b[101] == 0x31
         }
     }
     if !arrived {
@@ -1121,18 +1535,35 @@ fn datagram_charge_prices_backing_record_and_prefix() -> Result[(), ()] {
     }
     // Committed, its charge is back: drop the 3,385 one again; a 3,384 one fits once more,
     // and dropping it refunds it in full.
-    match quic.send_datagram(mut client, c, quic.framed_from(backed_slice(0x33, 100, 3385)),
-        dg_priority(), dg_tag(1, 2)) {
+    match quic.send_datagram(
+        mut client,
+        c,
+        quic.framed_from(backed_slice(0x33, 100, 3385)),
+        dg_priority(),
+        dg_tag(1, 2),
+    ) {
         Error(Limit) => (),
         _ => fail("a 4,104-byte datagram charge fit 4,096 bytes"),
     }
-    result.unwrap(quic.send_datagram(mut client, c, quic.framed_from(backed_slice(0x34, 100, 3384)),
-        dg_priority(), dg_tag(1, 3)))
+    result
+        .unwrap(quic.send_datagram(
+        mut client,
+        c,
+        quic.framed_from(backed_slice(0x34, 100, 3384)),
+        dg_priority(),
+        dg_tag(1, 3),
+    ))
     if quic.drop_datagrams(mut client, c, dg_tag(1, 3)) != 1 {
         fail("drop_datagrams did not remove the queued datagram")
     }
-    result.unwrap(quic.send_datagram(mut client, c, quic.framed_from(backed_slice(0x35, 100, 3384)),
-        dg_priority(), dg_tag(1, 4)))
+    result
+        .unwrap(quic.send_datagram(
+        mut client,
+        c,
+        quic.framed_from(backed_slice(0x35, 100, 3384)),
+        dg_priority(),
+        dg_tag(1, 4),
+    ))
     Ok(())
 }
 
@@ -1151,25 +1582,44 @@ fn datagram_batch_refuses_at_the_byte_limit() -> Result[(), ()] {
     let mut wire: Bytes = list.with_capacity(64 * 1200)
     let mut packets: List[quic.Output] = list.with_capacity(65)
     let mut at_server: List[quic.Event] = list.new()
-    result.unwrap(quic.send_datagram(mut client, c,
-        quic.framed_from(backed_slice(0, BATCH_LEN, BATCH_LEN)), dg_priority(), dg_tag(0, 0)))
+    result
+        .unwrap(quic.send_datagram(
+        mut client,
+        c,
+        quic.framed_from(backed_slice(0, BATCH_LEN, BATCH_LEN)),
+        dg_priority(),
+        dg_tag(0, 0),
+    ))
     if pump(mut client, mut server, CLIENT_ADDR, 2, mut wire, mut packets, mut at_server) != 1 {
         fail("the held datagram did not leave")
     }
     let mut batch: Bytes = list.with_capacity(64 * 1200)
     let mut udp: List[UdpPacket] = list.with_capacity(64)
     for k in 1u64 .. 65 {
-        result.unwrap(quic.send_datagram(mut client, c,
-            quic.framed_from(backed_slice(int.narrow(k), BATCH_LEN, BATCH_LEN)), dg_priority(),
-            dg_tag(0, 0)))
+        result
+            .unwrap(quic.send_datagram(
+            mut client,
+            c,
+            quic.framed_from(backed_slice(int.narrow(k), BATCH_LEN, BATCH_LEN)),
+            dg_priority(),
+            dg_tag(0, 0),
+        ))
         let now = 2 + k * MS
         if poll_commit(mut client, now, 64, mut wire, mut packets) != 1 {
             fail("one datagram did not make one packet")
         }
         for output in packets {
             if let Transmit(at: at, len: len, ..) = output {
-                list.push(mut udp, UdpPacket(peer: CLIENT_ADDR, at: list.len(batch), len: len,
-                    truncated: false, ecn: 0))
+                list.push(
+                    mut udp,
+                    UdpPacket(
+                        peer: CLIENT_ADDR,
+                        at: list.len(batch),
+                        len: len,
+                        truncated: false,
+                        ecn: 0,
+                    ),
+                )
                 list.append(mut batch, list.slice(wire, at, at + len))
             }
         }

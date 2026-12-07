@@ -83,8 +83,16 @@ fn bbr_test_client(take plan: BbrTestEnd) -> () waits {
     let BbrTestEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(50), endpoint_config(), list.new()))
-    let _ = result.unwrap(quic.connect(mut e, 0, BBR_RELAY, "server", cert_pin(old_digest()), None,
-        bbr_test_transport()))
+    let _ = result
+        .unwrap(quic.connect(
+        mut e,
+        0,
+        BBR_RELAY,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        bbr_test_transport(),
+    ))
     let mut events: List[quic.Event] = list.new()
     while host.mono_ns(clock) < BBR_END {
         result.unwrap(quic.drive(mut e, clock, mut socket, mut events, BBR_END))
@@ -104,8 +112,12 @@ fn bbr_test_client(take plan: BbrTestEnd) -> () waits {
 fn bbr_test_server(take plan: BbrTestEnd) -> u64 waits {
     let BbrTestEnd(clock, socket: take given) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(17), endpoint_config(),
-        serving(p256_identity(false), bbr_test_transport())))
+    let mut e = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), bbr_test_transport()),
+    ))
     let mut events: List[quic.Event] = list.new()
     let mut out: Bytes = list.with_capacity(64 * 1536)
     let mut delivered = 0u64
@@ -143,18 +155,37 @@ fn bbr2_fills_simulated_bottleneck(tasks: Tasks) -> Result[(), ()] waits {
     config.delay_ns = BBR_HOP
     let (vnet, take port) = provide.net(bytes 1048576)
     let (take world, clock) = std.sim.world.new(23, 0, 0)
-    let sim = std.sim.udp.Server(config, plan: std.sim.world.plan(23), world: take world, clock,
-        tasks, port: take port, captures: list.new())
+    let sim = std.sim.udp.Server(
+        config,
+        plan: std.sim.world.plan(23),
+        world: take world,
+        clock,
+        tasks,
+        port: take port,
+        captures: list.new(),
+    )
     let network = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let (take relay_socket, _) = result.unwrap(host.udp_bind(vnet, BBR_RELAY, SIM_SOCKET))
     let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
     let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
-    let relay = task.spawn(tasks, bytes 4194304, BbrTestEnd(clock, socket: take relay_socket),
-        bbr_relay)
-    let client = task.spawn(tasks, bytes 16777216, BbrTestEnd(clock, socket: take client_socket),
-        bbr_test_client)
-    let server = task.spawn(tasks, bytes 16777216, BbrTestEnd(clock, socket: take server_socket),
-        bbr_test_server)
+    let relay = task.spawn(
+        tasks,
+        bytes 4194304,
+        BbrTestEnd(clock, socket: take relay_socket),
+        bbr_relay,
+    )
+    let client = task.spawn(
+        tasks,
+        bytes 16777216,
+        BbrTestEnd(clock, socket: take client_socket),
+        bbr_test_client,
+    )
+    let server = task.spawn(
+        tasks,
+        bytes 16777216,
+        BbrTestEnd(clock, socket: take server_socket),
+        bbr_test_server,
+    )
     let delivered = result.unwrap(task.join(take server))
     result.unwrap(task.join(take client))
     let queue = result.unwrap(task.join(take relay))

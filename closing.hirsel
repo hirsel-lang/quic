@@ -59,17 +59,71 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
         None => false,
     }
     if server || !handshake_keys {
-        let _ = tx_space(mut c.initial, mut c.streams, false, is_confirmed, server, Initial,
-            c.peer_id, c.local_id, false, Some(clone(frame)), total - list.len(out), now, false,
-            false, false, 0, mut c.tx_payload, mut frames, mut out)
+        let _ = tx_space(
+            mut c.initial,
+            mut c.streams,
+            false,
+            is_confirmed,
+            server,
+            Initial,
+            c.peer_id,
+            c.local_id,
+            false,
+            Some(clone(frame)),
+            total - list.len(out),
+            now,
+            false,
+            false,
+            false,
+            0,
+            mut c.tx_payload,
+            mut frames,
+            mut out,
+        )
     }
-    let _ = tx_space(mut c.encrypted, mut c.streams, false, is_confirmed, server, Handshake,
-        c.peer_id, c.local_id, false, Some(clone(frame)), total - list.len(out), now, false, false,
-        false, 0, mut c.tx_payload, mut frames, mut out)
+    let _ = tx_space(
+        mut c.encrypted,
+        mut c.streams,
+        false,
+        is_confirmed,
+        server,
+        Handshake,
+        c.peer_id,
+        c.local_id,
+        false,
+        Some(clone(frame)),
+        total - list.len(out),
+        now,
+        false,
+        false,
+        false,
+        0,
+        mut c.tx_payload,
+        mut frames,
+        mut out,
+    )
     if !c.early_send {
-        let _ = tx_space(mut c.application, mut c.streams, false, is_confirmed, server, OneRtt,
-            c.peer_id, c.local_id, false, Some(clone(frame)), total - list.len(out), now, false,
-            false, false, 0, mut c.tx_payload, mut frames, mut out)
+        let _ = tx_space(
+            mut c.application,
+            mut c.streams,
+            false,
+            is_confirmed,
+            server,
+            OneRtt,
+            c.peer_id,
+            c.local_id,
+            false,
+            Some(clone(frame)),
+            total - list.len(out),
+            now,
+            false,
+            false,
+            false,
+            0,
+            mut c.tx_payload,
+            mut frames,
+            mut out,
+        )
     }
     take out
 }
@@ -101,8 +155,11 @@ fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
         Some(f) => seal_close(mut gone, f, now, mtu),
         None => b"",
     }
-    let mut cids: List[CidKey] = list.with_capacity(
-        list.len(gone.streams.cids.issued) + list.len(gone.streams.cids.released))
+    let mut cids: List[
+        CidKey,
+    ] = list.with_capacity(
+        list.len(gone.streams.cids.issued) + list.len(gone.streams.cids.released),
+    )
     for x in gone.streams.cids.issued {
         list.push(mut cids, x.id)
     }
@@ -118,10 +175,22 @@ fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
     // A record without a deadline stays owed until `stage_closes` dates it.
     let owed = list.len(wire) > 0 || gone.deadline == None
     e.closing_serial += 1
-    let record = CloseRecord(serial: e.closing_serial, peer: gone.peer, cids: take cids,
-        initial: initial, wire: take wire, period: three_pto(gone), deadline: gone.deadline,
-        validated: gone.validated, served: is_server(gone), received: gone.path_received,
-        sent: gone.path_sent, heard: 0, answer_at: 1, owed: owed)
+    let record = CloseRecord(
+        serial: e.closing_serial,
+        peer: gone.peer,
+        cids: take cids,
+        initial: initial,
+        wire: take wire,
+        period: three_pto(gone),
+        deadline: gone.deadline,
+        validated: gone.validated,
+        served: is_server(gone),
+        received: gone.path_received,
+        sent: gone.path_sent,
+        heard: 0,
+        answer_at: 1,
+        owed: owed,
+    )
     release_connection(mut e, slot, take gone)
     keep_record(mut e, take record)
     true
@@ -258,10 +327,14 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
                     Some(d) => now >= d,
                     None => false,
                 }
-                let allowed = len > 0 && (record.validated || int.saturating_add(record.sent,
-                    len) <= int.saturating_mul(3, record.received))
-                let room = len <= list.capacity(out) - list.len(out) && list.len(tx) <
-                    list.capacity(tx)
+                let allowed = len > 0
+                    && (
+                        record.validated
+                            || int.saturating_add(record.sent, len)
+                                <= int.saturating_mul(3, record.received)
+                    )
+                let room = len <= list.capacity(out) - list.len(out)
+                    && list.len(tx) < list.capacity(tx)
                 if (!allowed || room) && record.deadline == None {
                     // The period starts at the first send, or where the first is held back:
                     // a record that never sends still expires.
@@ -275,8 +348,10 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
                 } else {
                     let at = list.len(out)
                     list.append(mut out, record.wire)
-                    list.push(mut tx,
-                        Transmit(to: record.peer, at: at, len: len, ecn: 0, send_at: now))
+                    list.push(
+                        mut tx,
+                        Transmit(to: record.peer, at: at, len: len, ecn: 0, send_at: now),
+                    )
                     list.push(mut e.staged, CloseReply(record: r, serial: serial))
                     keep = true
                 }

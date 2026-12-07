@@ -31,8 +31,11 @@ pub fn payload_whole(take backing: Shared[Bytes]) -> PayloadSlice noalloc {
 }
 
 /// Bytes [at, at + len) of `backing`, or None when the range does not lie within it.
-pub fn payload_slice(take backing: Shared[Bytes], at: u64, len: u64) -> Option[
-    PayloadSlice] noalloc {
+pub fn payload_slice(
+    take backing: Shared[Bytes],
+    at: u64,
+    len: u64,
+) -> Option[PayloadSlice] noalloc {
     if !range_ok(list.len(backing), at, len) {
         return None
     }
@@ -55,8 +58,11 @@ pub fn payload_trim_front(take s: PayloadSlice, n: u64) -> Option[PayloadSlice] 
 
 /// Bytes [offset, offset + len) of the slice, relative to its current start, or None when
 /// the range does not lie within it.
-pub fn payload_trim_range(take s: PayloadSlice, offset: u64, len: u64) -> Option[
-    PayloadSlice] noalloc {
+pub fn payload_trim_range(
+    take s: PayloadSlice,
+    offset: u64,
+    len: u64,
+) -> Option[PayloadSlice] noalloc {
     if !range_ok(s.len, offset, len) {
         return None
     }

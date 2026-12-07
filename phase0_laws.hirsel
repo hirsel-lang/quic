@@ -71,8 +71,12 @@ fn pq_flight_identity() -> handshake.Identity {
 /// first and duplicate each. Only verified Finished on both sides passes.
 @test
 fn large_fragmented_handshake(random: Random) -> Result[(), ()] {
-    let mut server = result.unwrap(
-        quic.endpoint(random, endpoint_config(), serving(pq_flight_identity(), long_idle())))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        random,
+        endpoint_config(),
+        serving(pq_flight_identity(), long_idle()),
+    ))
     let mut client = result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
     let mut config = long_idle()
     let mut padding: Bytes = list.with_capacity(240)
@@ -81,8 +85,16 @@ fn large_fragmented_handshake(random: Random) -> Result[(), ()] {
     for _ in 0u64 .. 32 {
         list.push(mut config.alpn, clone(name))
     }
-    let id = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
-        old_digest()), None, take config))
+    let id = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        take config,
+    ))
     let mut ce: List[quic.Event] = list.new()
     let mut se: List[quic.Event] = list.new()
     let mut drop_client = true
@@ -91,10 +103,24 @@ fn large_fragmented_handshake(random: Random) -> Result[(), ()] {
         let now = step * 10 * MS
         quic.timeout(mut client, mut ce, now)
         quic.timeout(mut server, mut se, now)
-        permute_flight(ticket_flight(mut client, now), mut server, CLIENT_ADDR, now, mut se,
-            mut drop_client, false)
-        permute_flight(ticket_flight(mut server, now), mut client, SERVER_ADDR, now, mut ce,
-            mut drop_server, true)
+        permute_flight(
+            ticket_flight(mut client, now),
+            mut server,
+            CLIENT_ADDR,
+            now,
+            mut se,
+            mut drop_client,
+            false,
+        )
+        permute_flight(
+            ticket_flight(mut server, now),
+            mut client,
+            SERVER_ADDR,
+            now,
+            mut ce,
+            mut drop_server,
+            true,
+        )
         if let Some(Cert(digest)) = quic.peer_pin(client, id) {
             for event in se {
                 if let Connected(..) = event {
@@ -107,8 +133,15 @@ fn large_fragmented_handshake(random: Random) -> Result[(), ()] {
     fail("fragmented certificate flight never authenticated")
 }
 
-fn permute_flight(f: FlightPackets, mut receiver: quic.Endpoint, from: Addr, now: u64,
-    mut events: List[quic.Event], mut drop_next: bool, handshake_only: bool) {
+fn permute_flight(
+    f: FlightPackets,
+    mut receiver: quic.Endpoint,
+    from: Addr,
+    now: u64,
+    mut events: List[quic.Event],
+    mut drop_next: bool,
+    handshake_only: bool,
+) {
     for n in 0u64 .. list.len(f.packets) {
         let p = f.packets[list.len(f.packets) - n - 1]
         if let Transmit(at: at, len: len, ..) = p {
@@ -166,21 +199,53 @@ fn strict_routes_refuse_classical_handshakes() -> Result[(), ()] {
         let policy = handshake.TlsPolicy(profile: profile, epoch: 5, public_classical: false)
         let mut client = qs3_client()
         if profile != PublicWeb1 {
-            if let Error(Handshake(EarlyDataForbidden)) = quic.connect_with_policy(mut client, 0,
-                SERVER_ADDR, "server", cert_pin(old_digest()), None, long_idle(), None, None, true,
-                policy) {} else {
+            if let Error(
+                Handshake(EarlyDataForbidden),
+            ) = quic.connect_with_policy(
+                mut client,
+                0,
+                SERVER_ADDR,
+                "server",
+                cert_pin(old_digest()),
+                None,
+                long_idle(),
+                None,
+                None,
+                true,
+                policy,
+            ) {} else {
                 fail("owned dial permitted early data")
             }
         }
-        if let Error(Handshake(UnsupportedGroup)) = quic.connect_with_policy(mut client, 0,
-            SERVER_ADDR, "server", cert_pin(old_digest()), None, long_idle(), None, None, false,
-            policy) {} else {
+        if let Error(
+            Handshake(UnsupportedGroup),
+        ) = quic.connect_with_policy(
+            mut client,
+            0,
+            SERVER_ADDR,
+            "server",
+            cert_pin(old_digest()),
+            None,
+            long_idle(),
+            None,
+            None,
+            false,
+            policy,
+        ) {} else {
             fail("PQ route emitted an unavailable key share")
         }
         let mut server = qs3_server(None)
         result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
-        let id = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server",
-            cert_pin(old_digest()), None, long_idle()))
+        let id = result
+            .unwrap(quic.connect(
+            mut client,
+            0,
+            SERVER_ADDR,
+            "server",
+            cert_pin(old_digest()),
+            None,
+            long_idle(),
+        ))
         let mut events: List[quic.Event] = list.new()
         pipe(mut client, mut server, CLIENT_ADDR, 0, mut events)
         let mut refused = false
@@ -198,8 +263,14 @@ fn strict_routes_refuse_classical_handshakes() -> Result[(), ()] {
 }
 
 fn received_chain_case(extra: u64, count: u64, expected: bool) {
-    let (take pending, _) = result.unwrap(
-        handshake.start_client(client_random_tape(), config_client(cert_pin(old_digest()), None)))
+    let (
+        take pending,
+        _,
+    ) = result
+        .unwrap(handshake.start_client(
+        client_random_tape(),
+        config_client(cert_pin(old_digest()), None),
+    ))
     let mut client = take pending
     let ids = server_ids()
     let _ = result.unwrap(handshake.receive(mut client, Initial, ids, reference_server_hello()))
@@ -251,7 +322,8 @@ fn received_chain_bounds() -> Result[(), ()] {
 // P-256 fixture for the existing scalar 3, with one wildcard dNSName.
 fn named_leaf() -> Bytes {
     hex_bytes(
-        b"3082012e3081d4a00302010202011b300a06082a8648ce3d0403023011310f300d06035504030c06756e75736564301e170d3235303130313030303030305a170d3335303130313030303030305a3011310f300d06035504030c06756e757365643059301306072a8648ce3d020106082a8648ce3d030107034200045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032a31d301b30190603551d1104123010820e2a2e746573742e6578616d706c65300a06082a8648ce3d0403020349003046022100fe456f503b4bf285bfddeec253b2dd81cc4ddc244e0d981122d22be20a198457022100d27c24bd4c1ab3a15f1068b57e52a5640e62eb079173e126d6fe656bc2d2f367")
+        b"3082012e3081d4a00302010202011b300a06082a8648ce3d0403023011310f300d06035504030c06756e75736564301e170d3235303130313030303030305a170d3335303130313030303030305a3011310f300d06035504030c06756e757365643059301306072a8648ce3d020106082a8648ce3d030107034200045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032a31d301b30190603551d1104123010820e2a2e746573742e6578616d706c65300a06082a8648ce3d0403020349003046022100fe456f503b4bf285bfddeec253b2dd81cc4ddc244e0d981122d22be20a198457022100d27c24bd4c1ab3a15f1068b57e52a5640e62eb079173e126d6fe656bc2d2f367",
+    )
 }
 
 @test
@@ -267,10 +339,20 @@ fn named_peer_and_accepted_early_data(random: Random) -> Result[(), ()] {
     for attempt in 0u64 .. 2 {
         let mut client = ticket_client(random)
         let now = attempt * 100 * MS
-        let handle = result.unwrap(quic.connect_with_policy(mut client, now, SERVER_ADDR,
-            "Api.Test.Example", cert_pin(std.sha256.hash(named_leaf())), None,
-            ticket_transport("h3"), None, replace(mut ticket, None), true,
-            handshake.compatibility()))
+        let handle = result
+            .unwrap(quic.connect_with_policy(
+            mut client,
+            now,
+            SERVER_ADDR,
+            "Api.Test.Example",
+            cert_pin(std.sha256.hash(named_leaf())),
+            None,
+            ticket_transport("h3"),
+            None,
+            replace(mut ticket, None),
+            true,
+            handshake.compatibility(),
+        ))
         if let Some(_) = quic.peer_evidence(client, handle) {
             fail("evidence before authentication")
         }
@@ -356,14 +438,26 @@ fn role_specific_key_shares() -> Result[(), ()] {
     list.push(mut config.suites, Aes256GcmSha384)
     let mut tickets: Option[handshake.TicketServer] = None
     for i in 0u64 .. 3 {
-        let wire = kem_hello(0x11ec, if i == 2 {
-            1120
-        } else {
-            1216
-        }, i == 1)
+        let wire = kem_hello(
+            0x11ec,
+            if i == 2 {
+                1120
+            } else {
+                1216
+            },
+            i == 1,
+        )
         let offer = result.unwrap(handshake.read_offer(wire))
-        match handshake.accept_client_with_policy(server_random_tape(), config, policy,
-            client_ids(), wire, offer, mut tickets, true) {
+        match handshake.accept_client_with_policy(
+            server_random_tape(),
+            config,
+            policy,
+            client_ids(),
+            wire,
+            offer,
+            mut tickets,
+            true,
+        ) {
             Error(UnsupportedGroup) if i == 0 => (),
             Error(IllegalParameter) if i != 0 => (),
             _ => fail("KEM role, PSK mode or provider refusal changed"),

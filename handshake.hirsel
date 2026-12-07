@@ -72,20 +72,32 @@ fn draw_random(r: Random) -> Bytes {
     take out
 }
 
-pub fn start_client(random: Random, take config: ClientConfig) -> Result[(Handshake, Flight),
-    Error] {
+pub fn start_client(
+    random: Random,
+    take config: ClientConfig,
+) -> Result[(Handshake, Flight), Error] {
     start_client_with_session(random, take config, None, 0, false)
 }
 
 /// Start a client with an optional, previously authenticated session ticket.
-pub fn start_client_with_session(random: Random, take config: ClientConfig, take session: Option[
-    ClientSession], now: u64, early: bool) -> Result[(Handshake, Flight), Error] {
+pub fn start_client_with_session(
+    random: Random,
+    take config: ClientConfig,
+    take session: Option[ClientSession],
+    now: u64,
+    early: bool,
+) -> Result[(Handshake, Flight), Error] {
     start_client_with_policy(random, take config, compatibility(), take session, now, early)
 }
 
-pub fn start_client_with_policy(random: Random, take config: ClientConfig, policy: TlsPolicy,
-    take session: Option[ClientSession], now: u64, early: bool) -> Result[(Handshake, Flight),
-    Error] {
+pub fn start_client_with_policy(
+    random: Random,
+    take config: ClientConfig,
+    policy: TlsPolicy,
+    take session: Option[ClientSession],
+    now: u64,
+    early: bool,
+) -> Result[(Handshake, Flight), Error] {
     if early && strict(policy.profile) {
         return Error(EarlyDataForbidden)
     }
@@ -106,34 +118,82 @@ pub fn start_client_with_policy(random: Random, take config: ClientConfig, polic
     let share = offer_client(group, random, mut public)?
     let mut log = transcript()
     let psk = match session {
-        Some(saved) if policy.profile != BridgeHybrid1 => offered_psk(config, saved, policy, group,
-            now, early && !strict(policy.profile))?,
+        Some(
+            saved,
+        ) if policy.profile
+            != BridgeHybrid1 => offered_psk(
+            config,
+            saved,
+            policy,
+            group,
+            now,
+            early && !strict(policy.profile),
+        )?,
         _ => None,
     }
-    let initial = client_hello(policy, client_random, group, public, config.name, config.protocols,
-        parameters, None, psk, log)?
+    let initial = client_hello(
+        policy,
+        client_random,
+        group,
+        public,
+        config.name,
+        config.protocols,
+        parameters,
+        None,
+        psk,
+        log,
+    )?
     record(mut log, initial)
     let early_keys = match psk {
         Some(p) if p.early_data => Some(early_schedule(p.early, Client, log, p.suite)?),
         _ => None,
     }
     let name: Bytes = clone(config.name)
-    let h = Handshake(stage: AwaitServerHello, side: Client, suite: Aes128GcmSha256, group: group,
-        policy: clone(policy), leaf_signature: NoPeerCertificate,
-        issuer_signature: NoIssuerCertificate, name_verified: false, client: Some(take config),
-        client_signatures: None, pins: list.new(), random: random,
-        client_random: take client_random, retried: false, share: Some(take share),
-        public: take public, keys: None, log: take log, peer_key: Unset, pin: None, alpn: b"",
-        peer_parameters: None, local_parameters: None, name: take name, master: None, ticket: None,
-        resume: take session, psk: take psk, resumed: false, early_data: false,
-        early: take early_keys, ticket_enabled: true)
+    let h = Handshake(
+        stage: AwaitServerHello,
+        side: Client,
+        suite: Aes128GcmSha256,
+        group: group,
+        policy: clone(policy),
+        leaf_signature: NoPeerCertificate,
+        issuer_signature: NoIssuerCertificate,
+        name_verified: false,
+        client: Some(take config),
+        client_signatures: None,
+        pins: list.new(),
+        random: random,
+        client_random: take client_random,
+        retried: false,
+        share: Some(take share),
+        public: take public,
+        keys: None,
+        log: take log,
+        peer_key: Unset,
+        pin: None,
+        alpn: b"",
+        peer_parameters: None,
+        local_parameters: None,
+        name: take name,
+        master: None,
+        ticket: None,
+        resume: take session,
+        psk: take psk,
+        resumed: false,
+        early_data: false,
+        early: take early_keys,
+        ticket_enabled: true,
+    )
     Ok((take h, Flight(initial: take initial, encrypted: b"")))
 }
 
-fn choose_suite(policy: TlsPolicy, preferences: List[schedule.Suite13], offered: List[u16]) ->
-    Result[schedule.Suite13, Error] {
-    if policy.profile == PublicWeb1 && has_code(offered, 0x1302) && offers_suite(preferences,
-        0x1302) {
+fn choose_suite(
+    policy: TlsPolicy,
+    preferences: List[schedule.Suite13],
+    offered: List[u16],
+) -> Result[schedule.Suite13, Error] {
+    if policy.profile == PublicWeb1
+        && has_code(offered, 0x1302)
+        && offers_suite(preferences, 0x1302) {
         return Ok(Aes256GcmSha384)
     }
     for suite in preferences {
@@ -189,23 +249,49 @@ pub fn read_offer(wire: Bytes) -> Result[ClientOffer, Error] {
 /// Start a server from a complete Initial ClientHello and its parsed `offer`.
 /// `config.protocol` is the protocol the caller selected from `offer.alpn`. The server
 /// uses an offered share.
-pub fn accept_client(random: Random, config: ServerConfig, ids: PeerConnectionIds, wire: Bytes,
-    offer: ClientOffer) -> Result[(Handshake, Flight), Error] {
+pub fn accept_client(
+    random: Random,
+    config: ServerConfig,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+    offer: ClientOffer,
+) -> Result[(Handshake, Flight), Error] {
     let mut tickets: Option[TicketServer] = None
     accept_client_with_tickets(random, config, ids, wire, offer, mut tickets, false)
 }
 
 /// Start a server with a ticket key set and issuer-local replay state.
-pub fn accept_client_with_tickets(random: Random, config: ServerConfig, ids: PeerConnectionIds,
-    wire: Bytes, offer: ClientOffer, mut tickets: Option[TicketServer], permit_early: bool) ->
-    Result[(Handshake, Flight), Error] {
-    accept_client_with_policy(random, config, compatibility(), ids, wire, offer, mut tickets,
-        permit_early)
+pub fn accept_client_with_tickets(
+    random: Random,
+    config: ServerConfig,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+    offer: ClientOffer,
+    mut tickets: Option[TicketServer],
+    permit_early: bool,
+) -> Result[(Handshake, Flight), Error] {
+    accept_client_with_policy(
+        random,
+        config,
+        compatibility(),
+        ids,
+        wire,
+        offer,
+        mut tickets,
+        permit_early,
+    )
 }
 
-pub fn accept_client_with_policy(random: Random, config: ServerConfig, policy: TlsPolicy,
-    ids: PeerConnectionIds, wire: Bytes, offer: ClientOffer, mut tickets: Option[TicketServer],
-    permit_early: bool) -> Result[(Handshake, Flight), Error] {
+pub fn accept_client_with_policy(
+    random: Random,
+    config: ServerConfig,
+    policy: TlsPolicy,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+    offer: ClientOffer,
+    mut tickets: Option[TicketServer],
+    permit_early: bool,
+) -> Result[(Handshake, Flight), Error] {
     let (group, peer) = choose_share(policy, offer)?
     if let Some(psk) = offer.psk {
         if strict(policy.profile) && !psk.dhe {
@@ -227,8 +313,15 @@ pub fn accept_client_with_policy(random: Random, config: ServerConfig, policy: T
     }
     let psk = if ticket_enabled {
         if let Some(mut s) = tickets {
-            accept_psk(mut s, config, wire, offer, policy, group,
-                permit_early && !strict(policy.profile))?
+            accept_psk(
+                mut s,
+                config,
+                wire,
+                offer,
+                policy,
+                group,
+                permit_early && !strict(policy.profile),
+            )?
         } else {
             None
         }
@@ -283,8 +376,12 @@ pub fn accept_client_with_policy(random: Random, config: ServerConfig, policy: T
     }
     if selected == None {
         send(mut log, mut encrypted, certificate_message(chain)?)
-        let verify = certificate_verify(config.identity, random, Server,
-            transcript_hash(log, suite))?
+        let verify = certificate_verify(
+            config.identity,
+            random,
+            Server,
+            transcript_hash(log, suite),
+        )?
         send(mut log, mut encrypted, verify)
     }
     let proof = finished(keys, Server, log, suite)?
@@ -296,20 +393,49 @@ pub fn accept_client_with_policy(random: Random, config: ServerConfig, policy: T
         Some(n) => clone(n),
         None => b"",
     }
-    let h = Handshake(stage: stage, side: Server, suite: suite, group: group, policy: clone(policy),
-        leaf_signature: NoPeerCertificate, issuer_signature: NoIssuerCertificate,
-        name_verified: false, client: None, client_signatures: None, pins: take pins,
-        random: random, client_random: b"", retried: false, share: None, public: b"",
-        keys: Some(take keys), log: take log, peer_key: Unset, pin: None, alpn: take alpn,
+    let h = Handshake(
+        stage: stage,
+        side: Server,
+        suite: suite,
+        group: group,
+        policy: clone(policy),
+        leaf_signature: NoPeerCertificate,
+        issuer_signature: NoIssuerCertificate,
+        name_verified: false,
+        client: None,
+        client_signatures: None,
+        pins: take pins,
+        random: random,
+        client_random: b"",
+        retried: false,
+        share: None,
+        public: b"",
+        keys: Some(take keys),
+        log: take log,
+        peer_key: Unset,
+        pin: None,
+        alpn: take alpn,
         peer_parameters: Some(take peer_parameters),
-        local_parameters: Some(clone(config.parameters)), name: take name, master: None,
-        ticket: None, resume: None, psk: None, resumed: selected != None, early_data: early_data,
-        early: take early, ticket_enabled: ticket_enabled)
+        local_parameters: Some(clone(config.parameters)),
+        name: take name,
+        master: None,
+        ticket: None,
+        resume: None,
+        psk: None,
+        resumed: selected != None,
+        early_data: early_data,
+        early: take early,
+        ticket_enabled: ticket_enabled,
+    )
     Ok((take h, Flight(initial: take initial, encrypted: take encrypted)))
 }
 
-fn receive_hello(mut h: Handshake, message: Message, wire: Bytes, mut flight: Flight) -> Result[(),
-    Error] {
+fn receive_hello(
+    mut h: Handshake,
+    message: Message,
+    wire: Bytes,
+    mut flight: Flight,
+) -> Result[(), Error] {
     let hello = read_server_hello(message.body)?
     if !permits_suite(h.policy, hello.suite) {
         return Error(IllegalParameter)
@@ -340,8 +466,18 @@ fn receive_hello(mut h: Handshake, message: Message, wire: Bytes, mut flight: Fl
         if let Some(mut p) = h.psk {
             p.early_data = false
         }
-        let initial = client_hello(h.policy, h.client_random, h.group, h.public, c.name,
-            c.protocols, parameters, hello.cookie, h.psk, h.log)?
+        let initial = client_hello(
+            h.policy,
+            h.client_random,
+            h.group,
+            h.public,
+            c.name,
+            c.protocols,
+            parameters,
+            hello.cookie,
+            h.psk,
+            h.log,
+        )?
         record(mut h.log, initial)
         flight.initial = take initial
         h.retried = true
@@ -387,8 +523,12 @@ fn receive_hello(mut h: Handshake, message: Message, wire: Bytes, mut flight: Fl
     Ok(())
 }
 
-fn receive_extensions(mut h: Handshake, message: Message, wire: Bytes, ids: PeerConnectionIds) ->
-    Result[(), Error] {
+fn receive_extensions(
+    mut h: Handshake,
+    message: Message,
+    wire: Bytes,
+    ids: PeerConnectionIds,
+) -> Result[(), Error] {
     let c = match h.client {
         Some(config) => config,
         None => return Error(LocalFailure),
@@ -397,8 +537,11 @@ fn receive_extensions(mut h: Handshake, message: Message, wire: Bytes, ids: Peer
         Some(p) => p.early_data && h.resumed && suite_code(p.suite) == suite_code(h.suite),
         None => false,
     }
-    let (alpn, params, accepted) = read_encrypted_extensions(message.body, c.protocols,
-        list.len(c.name) != 0, ids, offered)?
+    let (
+        alpn,
+        params,
+        accepted,
+    ) = read_encrypted_extensions(message.body, c.protocols, list.len(c.name) != 0, ids, offered)?
     if let Some(saved) = h.resume {
         if h.resumed && alpn != saved.alpn {
             return Error(IllegalParameter)
@@ -444,8 +587,11 @@ fn receive_certificate(mut h: Handshake, message: Message, wire: Bytes) -> Resul
     Ok(())
 }
 
-fn client_authentication(mut h: Handshake, mut out: Bytes, signatures: List[u16]) -> Result[(),
-    Error] {
+fn client_authentication(
+    mut h: Handshake,
+    mut out: Bytes,
+    signatures: List[u16],
+) -> Result[(), Error] {
     let config = match h.client {
         Some(config) => config,
         None => return Error(LocalFailure),
@@ -465,8 +611,12 @@ fn client_authentication(mut h: Handshake, mut out: Bytes, signatures: List[u16]
     Ok(())
 }
 
-fn receive_finished(mut h: Handshake, message: Message, wire: Bytes, mut flight: Flight) -> Result[
-    (), Error] {
+fn receive_finished(
+    mut h: Handshake,
+    message: Message,
+    wire: Bytes,
+    mut flight: Flight,
+) -> Result[(), Error] {
     let of: schedule.Side = match h.side {
         Client => Server,
         Server => Client,
@@ -489,8 +639,11 @@ fn receive_finished(mut h: Handshake, message: Message, wire: Bytes, mut flight:
         send(mut h.log, mut flight.encrypted, proof)
     }
     if h.ticket_enabled {
-        h.master = Some(tls.resumption_master_secret(mut keys, transcript_hash(h.log,
-            h.suite)) ?=> |_| LocalFailure)
+        h
+            .master = Some(
+            tls.resumption_master_secret(mut keys, transcript_hash(h.log, h.suite))
+                ?=> |_| LocalFailure,
+        )
     }
     h.resume = None
     h.psk = None
@@ -499,8 +652,14 @@ fn receive_finished(mut h: Handshake, message: Message, wire: Bytes, mut flight:
     Ok(())
 }
 
-fn advance(mut h: Handshake, space: packet.Space, ids: PeerConnectionIds, wire: Bytes,
-    mut flight: Flight, now: u64) -> Result[(), Error] {
+fn advance(
+    mut h: Handshake,
+    space: packet.Space,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+    mut flight: Flight,
+    now: u64,
+) -> Result[(), Error] {
     let message = only_message(wire)?
     let expected: packet.Space = match h.stage {
         AwaitServerHello => Initial,
@@ -514,10 +673,10 @@ fn advance(mut h: Handshake, space: packet.Space, ids: PeerConnectionIds, wire: 
         _ => return Error(UnexpectedMessage),
     }
     match h.stage {
-        AwaitServerHello if message.kind == SERVER_HELLO => receive_hello(mut h, message, wire,
-            mut flight),
-        AwaitExtensions if message.kind == ENCRYPTED_EXTENSIONS => receive_extensions(mut h,
-            message, wire, ids),
+        AwaitServerHello if message.kind
+            == SERVER_HELLO => receive_hello(mut h, message, wire, mut flight),
+        AwaitExtensions if message.kind
+            == ENCRYPTED_EXTENSIONS => receive_extensions(mut h, message, wire, ids),
         AwaitRequestOrCertificate if message.kind == CERTIFICATE_REQUEST => {
             let signatures = read_certificate_request(message.body)?
             h.client_signatures = Some(take signatures)
@@ -525,15 +684,19 @@ fn advance(mut h: Handshake, space: packet.Space, ids: PeerConnectionIds, wire: 
             h.stage = AwaitCertificate
             Ok(())
         },
-        _ if (h.stage == AwaitRequestOrCertificate || h.stage == AwaitCertificate) &&
-            message.kind == CERTIFICATE => receive_certificate(mut h, message, wire),
+        _ if (h.stage == AwaitRequestOrCertificate || h.stage == AwaitCertificate)
+            && message.kind == CERTIFICATE => receive_certificate(mut h, message, wire),
         AwaitVerify if message.kind == CERTIFICATE_VERIFY => {
             let of: schedule.Side = match h.side {
                 Client => Server,
                 Server => Client,
             }
-            let scheme = read_certificate_verify(h.peer_key, of, transcript_hash(h.log, h.suite),
-                message.body)?
+            let scheme = read_certificate_verify(
+                h.peer_key,
+                of,
+                transcript_hash(h.log, h.suite),
+                message.body,
+            )?
             if !permits_pinned_signature(h.policy.profile, scheme) {
                 return Error(HandshakeFailure)
             }
@@ -542,8 +705,8 @@ fn advance(mut h: Handshake, space: packet.Space, ids: PeerConnectionIds, wire: 
             h.stage = AwaitFinished
             Ok(())
         },
-        AwaitFinished if message.kind == FINISHED => receive_finished(mut h, message, wire,
-            mut flight),
+        AwaitFinished if message.kind
+            == FINISHED => receive_finished(mut h, message, wire, mut flight),
         Complete if message.kind == NEW_SESSION_TICKET => {
             match h.side {
                 Client => receive_ticket(mut h, message.body, now),
@@ -555,14 +718,23 @@ fn advance(mut h: Handshake, space: packet.Space, ids: PeerConnectionIds, wire: 
 }
 
 /// Feed one complete message in order. A refusal permanently ends the handshake.
-pub fn receive(mut h: Handshake, space: packet.Space, ids: PeerConnectionIds, wire: Bytes) ->
-    Result[Flight, Error] {
+pub fn receive(
+    mut h: Handshake,
+    space: packet.Space,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+) -> Result[Flight, Error] {
     receive_at(mut h, space, ids, wire, 0)
 }
 
 /// Feed one complete message, recording the monotonic receive time of any ticket.
-pub fn receive_at(mut h: Handshake, space: packet.Space, ids: PeerConnectionIds, wire: Bytes,
-    now: u64) -> Result[Flight, Error] {
+pub fn receive_at(
+    mut h: Handshake,
+    space: packet.Space,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+    now: u64,
+) -> Result[Flight, Error] {
     let mut flight = Flight(initial: b"", encrypted: b"")
     match advance(mut h, space, ids, wire, mut flight, now) {
         Ok(()) => Ok(take flight),
@@ -607,16 +779,21 @@ pub fn handshake_opener(h: Handshake) -> Result[packet.Opener, schedule.Schedule
     }
 }
 
-pub fn handshake_sealer(mut h: Handshake, domain: u64, floor: u64) -> Result[packet.Sealer,
-    schedule.ScheduleError] {
+pub fn handshake_sealer(
+    mut h: Handshake,
+    domain: u64,
+    floor: u64,
+) -> Result[packet.Sealer, schedule.ScheduleError] {
     match h.keys {
         Some(mut k) => schedule.sealer(mut k, Handshake, domain, floor),
         None => Error(Invalid),
     }
 }
 
-pub fn handshake_mask(h: Handshake, local: bool) -> Result[packet.HeaderMask,
-    schedule.ScheduleError] {
+pub fn handshake_mask(
+    h: Handshake,
+    local: bool,
+) -> Result[packet.HeaderMask, schedule.ScheduleError] {
     match h.keys {
         Some(k) => schedule.header_mask(k, Handshake, local),
         None => Error(Invalid),
@@ -648,12 +825,25 @@ fn receive_ticket(mut h: Handshake, body: Bytes, now: u64) -> Result[(), Error] 
         None => return Error(LocalFailure),
     }
     let psk = tls.ticket_psk(master, ticket_body.nonce) ?=> |_| LocalFailure
-    h.ticket = Some(ClientSession(psk: take psk, ticket: clone(ticket_body.ticket),
-        age_add: ticket_body.age_add, received: now, lifetime: ticket_body.lifetime, suite: h.suite,
-        name: clone(h.name), alpn: clone(h.alpn), group: h.group, policy: clone(h.policy),
-        leaf_signature: h.leaf_signature, issuer_signature: clone(h.issuer_signature),
-        name_verified: h.name_verified, pin: clone(pin),
-        parameters: remembered_parameters(parameters), early_data: ticket_body.early_data))
+    h
+        .ticket = Some(ClientSession(
+        psk: take psk,
+        ticket: clone(ticket_body.ticket),
+        age_add: ticket_body.age_add,
+        received: now,
+        lifetime: ticket_body.lifetime,
+        suite: h.suite,
+        name: clone(h.name),
+        alpn: clone(h.alpn),
+        group: h.group,
+        policy: clone(h.policy),
+        leaf_signature: h.leaf_signature,
+        issuer_signature: clone(h.issuer_signature),
+        name_verified: h.name_verified,
+        pin: clone(pin),
+        parameters: remembered_parameters(parameters),
+        early_data: ticket_body.early_data,
+    ))
     Ok(())
 }
 

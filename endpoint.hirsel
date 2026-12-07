@@ -8,8 +8,15 @@ type Stateless {
 type Staged =
     StatelessReply
     | CloseReply(record: u64, serial: u64)
-    | Packet(slot: u64, handle: ConnectionHandle, kind: codec.PacketKind, to: Addr, mtu_epoch: u64,
-        joined: bool, packet: StagedPacket)
+    | Packet(
+        slot: u64,
+        handle: ConnectionHandle,
+        kind: codec.PacketKind,
+        to: Addr,
+        mtu_epoch: u64,
+        joined: bool,
+        packet: StagedPacket,
+    )
 
 const NO_SLOT: u64 = 0xffffffffffffffff
 
@@ -227,9 +234,17 @@ fn listeners(profiles: List[ListenerProfile]) -> Result[List[Listener], QuicErro
             Some(id) => Some(share_identity(id)),
             None => None,
         }
-        list.push(mut out, Listener(policy: handshake.compatibility(), alpn: take alpn,
-            default_identity: take identity, identities: map.new(), transport: clone(p.transport),
-            receive_pages: pages))
+        list.push(
+            mut out,
+            Listener(
+                policy: handshake.compatibility(),
+                alpn: take alpn,
+                default_identity: take identity,
+                identities: map.new(),
+                transport: clone(p.transport),
+                receive_pages: pages,
+            ),
+        )
     }
     Ok(take out)
 }
@@ -258,8 +273,11 @@ fn profile_at(e: Endpoint, alpn: String) -> Result[u64, QuicError] {
 
 /// An endpoint that listens with `profiles`, one per ALPN protocol ID, or only connects
 /// out when `profiles` is empty.
-pub fn endpoint(r: Random, take c: EndpointConfig, take profiles: List[ListenerProfile]) -> Result[
-    Endpoint, QuicError] {
+pub fn endpoint(
+    r: Random,
+    take c: EndpointConfig,
+    take profiles: List[ListenerProfile],
+) -> Result[Endpoint, QuicError] {
     if c.members == 0 || c.member >= c.members || c.max_mtu < 1200 || c.max_mtu > 65527 {
         return Error(Config)
     }
@@ -283,20 +301,55 @@ pub fn endpoint(r: Random, take c: EndpointConfig, take profiles: List[ListenerP
         map.try_reserve(mut closing_initial, int.widen(c.limits.unvalidated)) ?=> Capacity
     }
     let issuer = cid_issuer(r, c.cid.cid_len)?
-    Ok(Endpoint(random: r, issuer: take issuer, config: take c, address_token_life: None,
-        tickets: None, profiles: take served, listen_idle_ms: idle, connections: list.new(),
-        handle_slots: map.new(), free_slots: list.new(), ready_head: NO_SLOT, ready_tail: NO_SLOT,
-        ready_len: 0, ready_prev: list.new(), ready_next: list.new(), in_ready: list.new(),
-        timeout_heap: new_heap(), wake_heap: new_heap(), due_slots: list.with_capacity(DRIVE_BATCH),
-        limit_closed: list.new(), cids: take cids, initial_cids: take initial_cids,
-        closing: list.new(), closing_free: list.new(), closing_cids: take closing_cids,
-        closing_initial: take closing_initial, closing_heap: new_heap(), closing_owed: list.new(),
-        closing_cursor: 0, closing_serial: 0, next_handle: 0, unconfirmed: 0, live: 0,
-        stateless: list.new(), staged: list.with_capacity(DRIVE_BATCH),
-        staged_frames: list.with_capacity(DRIVE_BATCH * 4), drops: map.new(),
-        plain: list.with_capacity(65527), tail: list.with_capacity(16), reset_peers: map.new(),
-        datagram_room: 0, drive_out: b"", drive_tx: list.new(), drive_udp: list.new(),
-        drive_in: b"", drive_packets: list.new(), slot_visits: 0))
+    Ok(Endpoint(
+        random: r,
+        issuer: take issuer,
+        config: take c,
+        address_token_life: None,
+        tickets: None,
+        profiles: take served,
+        listen_idle_ms: idle,
+        connections: list.new(),
+        handle_slots: map.new(),
+        free_slots: list.new(),
+        ready_head: NO_SLOT,
+        ready_tail: NO_SLOT,
+        ready_len: 0,
+        ready_prev: list.new(),
+        ready_next: list.new(),
+        in_ready: list.new(),
+        timeout_heap: new_heap(),
+        wake_heap: new_heap(),
+        due_slots: list.with_capacity(DRIVE_BATCH),
+        limit_closed: list.new(),
+        cids: take cids,
+        initial_cids: take initial_cids,
+        closing: list.new(),
+        closing_free: list.new(),
+        closing_cids: take closing_cids,
+        closing_initial: take closing_initial,
+        closing_heap: new_heap(),
+        closing_owed: list.new(),
+        closing_cursor: 0,
+        closing_serial: 0,
+        next_handle: 0,
+        unconfirmed: 0,
+        live: 0,
+        stateless: list.new(),
+        staged: list.with_capacity(DRIVE_BATCH),
+        staged_frames: list.with_capacity(DRIVE_BATCH * 4),
+        drops: map.new(),
+        plain: list.with_capacity(65527),
+        tail: list.with_capacity(16),
+        reset_peers: map.new(),
+        datagram_room: 0,
+        drive_out: b"",
+        drive_tx: list.new(),
+        drive_udp: list.new(),
+        drive_in: b"",
+        drive_packets: list.new(),
+        slot_visits: 0,
+    ))
 }
 
 /// Total connection-slot visits performed by endpoint scheduling, lookup and timer scans.
@@ -512,47 +565,119 @@ fn add_connection(mut e: Endpoint, take c: Connection) -> u64 {
     slot
 }
 
-pub fn connect(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
-    handshake.Pin], take identity: Option[handshake.Identity], take t: TransportConfig) -> Result[
-    ConnectionHandle, QuicError] {
+pub fn connect(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    take name: String,
+    take pins: List[handshake.Pin],
+    take identity: Option[handshake.Identity],
+    take t: TransportConfig,
+) -> Result[ConnectionHandle, QuicError] {
     connect_with_address_token(mut e, now, to, take name, take pins, take identity, take t, None)
 }
 
 /// Start a connection with an optional token previously issued by the same server.
 /// A token for a different destination or server name is refused before sending.
-pub fn connect_with_address_token(mut e: Endpoint, now: u64, to: Addr, take name: String,
-    take pins: List[handshake.Pin], take identity: Option[handshake.Identity],
-    take t: TransportConfig, take token: Option[AddressToken]) -> Result[ConnectionHandle,
-    QuicError] {
-    dial(mut e, now, to, take name, take pins, take identity, take t, take token, None, false,
-        handshake.compatibility())
+pub fn connect_with_address_token(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    take name: String,
+    take pins: List[handshake.Pin],
+    take identity: Option[handshake.Identity],
+    take t: TransportConfig,
+    take token: Option[AddressToken],
+) -> Result[ConnectionHandle, QuicError] {
+    dial(
+        mut e,
+        now,
+        to,
+        take name,
+        take pins,
+        take identity,
+        take t,
+        take token,
+        None,
+        false,
+        handshake.compatibility(),
+    )
 }
 
 /// Consume a scoped ticket. The caller opts in before sending any early stream data.
-pub fn connect_resuming(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
-    handshake.Pin], take identity: Option[handshake.Identity], take t: TransportConfig,
-    take token: Option[AddressToken], take ticket: handshake.ClientSession, early_data: bool) ->
-    Result[ConnectionHandle, QuicError] {
-    dial(mut e, now, to, take name, take pins, take identity, take t, take token, Some(take ticket),
-        early_data, handshake.compatibility())
+pub fn connect_resuming(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    take name: String,
+    take pins: List[handshake.Pin],
+    take identity: Option[handshake.Identity],
+    take t: TransportConfig,
+    take token: Option[AddressToken],
+    take ticket: handshake.ClientSession,
+    early_data: bool,
+) -> Result[ConnectionHandle, QuicError] {
+    dial(
+        mut e,
+        now,
+        to,
+        take name,
+        take pins,
+        take identity,
+        take t,
+        take token,
+        Some(take ticket),
+        early_data,
+        handshake.compatibility(),
+    )
 }
 
 /// Select the TLS policy for this dial, including optional address and session tokens.
-pub fn connect_with_policy(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
-    handshake.Pin], take identity: Option[handshake.Identity], take t: TransportConfig,
-    take token: Option[AddressToken], take ticket: Option[handshake.ClientSession],
-    early_data: bool, policy: handshake.TlsPolicy) -> Result[ConnectionHandle, QuicError] {
-    dial(mut e, now, to, take name, take pins, take identity, take t, take token, take ticket,
-        early_data, policy)
+pub fn connect_with_policy(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    take name: String,
+    take pins: List[handshake.Pin],
+    take identity: Option[handshake.Identity],
+    take t: TransportConfig,
+    take token: Option[AddressToken],
+    take ticket: Option[handshake.ClientSession],
+    early_data: bool,
+    policy: handshake.TlsPolicy,
+) -> Result[ConnectionHandle, QuicError] {
+    dial(
+        mut e,
+        now,
+        to,
+        take name,
+        take pins,
+        take identity,
+        take t,
+        take token,
+        take ticket,
+        early_data,
+        policy,
+    )
 }
 
-fn dial(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[handshake.Pin],
-    take identity: Option[handshake.Identity], take t: TransportConfig, take token: Option[
-    AddressToken], take ticket: Option[handshake.ClientSession], early_data: bool,
-    policy: handshake.TlsPolicy) -> Result[ConnectionHandle, QuicError] {
+fn dial(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    take name: String,
+    take pins: List[handshake.Pin],
+    take identity: Option[handshake.Identity],
+    take t: TransportConfig,
+    take token: Option[AddressToken],
+    take ticket: Option[handshake.ClientSession],
+    early_data: bool,
+    policy: handshake.TlsPolicy,
+) -> Result[ConnectionHandle, QuicError] {
     let incoming_token = match take token {
-        Some(AddressToken(peer, name: origin, wire: take wire)) if peer == to && origin == name =>
-            take wire,
+        Some(
+            AddressToken(peer, name: origin, wire: take wire),
+        ) if peer == to && origin == name => take wire,
         Some(_) => return Error(Config),
         None => b"",
     }
@@ -560,9 +685,20 @@ fn dial(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
     let handle = reserve_handle(e)?
     let pages = receive_pages(t)?
     let original = random_id(e.random, 8)
-    let mut c = new_connection(handle, Client, to, next_local_id(e.issuer, e.config.member),
-        clone(original), clone(original), take original, take t, e.config.max_mtu, e.config.ack,
-        e.config.path, now)?
+    let mut c = new_connection(
+        handle,
+        Client,
+        to,
+        next_local_id(e.issuer, e.config.member),
+        clone(original),
+        clone(original),
+        take original,
+        take t,
+        e.config.max_mtu,
+        e.config.ack,
+        e.config.path,
+        now,
+    )?
     if payload_room(Initial, c.peer_id, c.local_id, incoming_token, 1200) <= 17 {
         return Error(Config)
     }
@@ -570,16 +706,29 @@ fn dial(mut e: Endpoint, now: u64, to: Addr, take name: String, take pins: List[
     c.server_name = Some(clone(name))
     reserve_cids(mut c.streams, e.config.cid.active_cids) ?=> Capacity
     reserve_pool(mut c.streams, pages) ?=> Capacity
-    start_client(mut c, e.random, e.config.max_mtu, take name, take pins, take identity,
-        take ticket, now, early_data, policy)?
+    start_client(
+        mut c,
+        e.random,
+        e.config.max_mtu,
+        take name,
+        take pins,
+        take identity,
+        take ticket,
+        now,
+        early_data,
+        policy,
+    )?
     let _ = add_connection(mut e, take c)
     Ok(handle)
 }
 
 /// Enable TLS session tickets for this endpoint. Configure once, then replace only
 /// the keys. A fresh endpoint has a fresh issuer identity and replay history.
-pub fn enable_tickets(mut e: Endpoint, clock: Clock, policy: handshake.TicketPolicy) -> Result[(),
-    QuicError] {
+pub fn enable_tickets(
+    mut e: Endpoint,
+    clock: Clock,
+    policy: handshake.TicketPolicy,
+) -> Result[(), QuicError] {
     if let Some(_) = e.tickets {
         return Error(Config)
     }
@@ -588,8 +737,10 @@ pub fn enable_tickets(mut e: Endpoint, clock: Clock, policy: handshake.TicketPol
     Ok(())
 }
 
-pub fn set_ticket_keys(mut e: Endpoint, take keys: List[handshake.TicketKey]) -> Result[(),
-    QuicError] {
+pub fn set_ticket_keys(
+    mut e: Endpoint,
+    take keys: List[handshake.TicketKey],
+) -> Result[(), QuicError] {
     if let Some(mut tickets) = e.tickets {
         handshake.replace_ticket_keys(mut tickets, take keys) ?=> Handshake
         Ok(())
@@ -598,8 +749,10 @@ pub fn set_ticket_keys(mut e: Endpoint, take keys: List[handshake.TicketKey]) ->
     }
 }
 
-pub fn take_session_ticket(mut e: Endpoint, id: ConnectionHandle) -> Option[
-    handshake.ClientSession] {
+pub fn take_session_ticket(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+) -> Option[handshake.ClientSession] {
     if let Some(i) = slot_at_mut(mut e, id) {
         if let Some(mut c) = e.connections[i] {
             if let Some(mut h) = c.tls {
@@ -649,8 +802,11 @@ fn slot_at(e: Endpoint, id: ConnectionHandle) -> Option[u64] noalloc {
 
 /// Select the policy for new handshakes on this ALPN. Changing its epoch
 /// prevents previously issued tickets from resuming under the new policy.
-pub fn set_tls_policy(mut e: Endpoint, alpn: String, policy: handshake.TlsPolicy) -> Result[(),
-    QuicError] {
+pub fn set_tls_policy(
+    mut e: Endpoint,
+    alpn: String,
+    policy: handshake.TlsPolicy,
+) -> Result[(), QuicError] {
     let i = profile_at(e, alpn)?
     e.profiles[i].policy = clone(policy)
     Ok(())
@@ -666,8 +822,11 @@ fn check_identity(id: Option[handshake.Identity]) -> Result[(), QuicError] {
 }
 
 /// Set or clear the default identity for new handshakes under this ALPN.
-pub fn set_identity(mut e: Endpoint, alpn: String, take id: Option[handshake.Identity]) -> Result[
-    (), QuicError] {
+pub fn set_identity(
+    mut e: Endpoint,
+    alpn: String,
+    take id: Option[handshake.Identity],
+) -> Result[(), QuicError] {
     let i = profile_at(e, alpn)?
     check_identity(id)?
     e.profiles[i].default_identity = take id
@@ -677,8 +836,12 @@ pub fn set_identity(mut e: Endpoint, alpn: String, take id: Option[handshake.Ide
 /// Install or replace the identity for an ASCII DNS name, or pass None to remove it.
 /// A leading "*." covers one label. Names are case-insensitive and omit the final dot.
 /// Config means the ALPN or name is invalid. The update applies to new handshakes.
-pub fn set_sni_identity(mut e: Endpoint, alpn: String, name: String, take id: Option[
-    handshake.Identity]) -> Result[(), QuicError] {
+pub fn set_sni_identity(
+    mut e: Endpoint,
+    alpn: String,
+    name: String,
+    take id: Option[handshake.Identity],
+) -> Result[(), QuicError] {
     let i = profile_at(e, alpn)?
     check_identity(id)?
     let host = match std.string.strip_prefix(name, "*.") {
@@ -703,8 +866,11 @@ pub fn set_sni_identity(mut e: Endpoint, alpn: String, name: String, take id: Op
 }
 
 /// Replace the client pins of the profile `alpn` selects. `Config` if no profile has it.
-pub fn set_client_pins(mut e: Endpoint, alpn: String, take pins: Option[List[handshake.Pin]]) ->
-    Result[(), QuicError] {
+pub fn set_client_pins(
+    mut e: Endpoint,
+    alpn: String,
+    take pins: Option[List[handshake.Pin]],
+) -> Result[(), QuicError] {
     let i = profile_at(e, alpn)?
     e.profiles[i].transport.client_pins = take pins
     Ok(())
@@ -757,9 +923,14 @@ pub fn peer_params(e: Endpoint, id: ConnectionHandle) -> Option[PeerParams] {
     let Some(p) = c.params else {
         return None
     }
-    Some(PeerParams(max_idle_ms: p.max_idle_ms, max_udp_payload: p.max_udp_payload,
-        max_ack_delay_ms: p.max_ack_delay_ms, max_datagram_frame: p.max_datagram_frame,
-        reset_stream_at: p.reset_stream_at, active_cid_limit: p.active_cid_limit))
+    Some(PeerParams(
+        max_idle_ms: p.max_idle_ms,
+        max_udp_payload: p.max_udp_payload,
+        max_ack_delay_ms: p.max_ack_delay_ms,
+        max_datagram_frame: p.max_datagram_frame,
+        reset_stream_at: p.reset_stream_at,
+        active_cid_limit: p.active_cid_limit,
+    ))
 }
 
 /// RFC 9002 §6.2.1's PTO, max_ack_delay included and without backoff.
@@ -781,8 +952,13 @@ pub fn close(mut e: Endpoint, id: ConnectionHandle, code: u64, take reason: Byte
         return
     }
     if let Some(mut c) = e.connections[i] {
-        c.life = Closing(CloseFrame(code: order.min(code, MAX_NUMBER), frame: 0, application: true,
-            reason: take reason))
+        c
+            .life = Closing(CloseFrame(
+            code: order.min(code, MAX_NUMBER),
+            frame: 0,
+            application: true,
+            reason: take reason,
+        ))
         c.deadline = None
     }
     let _ = retire_closed(mut e, i, 0)

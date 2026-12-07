@@ -68,9 +68,13 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
     push_path_frame(mut c.application.challenge_out, 0x1a, challenge)
     c.application.hold_data = true
     let pto = recovery.pto(c.recovery)
-    c.probe = Some(PathProbe(challenge: take challenge, prior: prior,
+    c
+        .probe = Some(PathProbe(
+        challenge: take challenge,
+        prior: prior,
         resend_at: deadline_after(now, pto),
-        deadline: deadline_after(now, order.max(int.saturating_mul(3, pto), SIX_INITIAL_RTT))))
+        deadline: deadline_after(now, order.max(int.saturating_mul(3, pto), SIX_INITIAL_RTT)),
+    ))
 }
 
 /// The current address is validated: stream data flows again.
@@ -159,8 +163,16 @@ fn has_path_reply(c: Connection, current_room: u64) -> bool {
 
 /// Returns padded in-flight bytes, the remaining current-path budget, and whether the
 /// output batch ran out of space. The queue is consumed by commit, never by polling.
-fn stage_path_replies(mut staged: List[Staged], mut c: Connection, slot: u64, now: u64, ecn: u8,
-    room: u64, mut out: Bytes, mut tx: List[Output]) -> (u64, u64, bool) {
+fn stage_path_replies(
+    mut staged: List[Staged],
+    mut c: Connection,
+    slot: u64,
+    now: u64,
+    ecn: u8,
+    room: u64,
+    mut out: Bytes,
+    mut tx: List[Output],
+) -> (u64, u64, bool) {
     let mut sent = 0u64
     let mut current_room = room
     if let None = c.application.send {
@@ -191,15 +203,47 @@ fn stage_path_replies(mut staged: List[Staged], mut c: Connection, slot: u64, no
         list.clear(mut c.tx_payload)
         push_path_frame(mut c.tx_payload, 0x1b, reply.data)
         let at = c.application.crypto_committed
-        let Some(number) = seal_packet(mut c.application, OneRtt, c.peer_id, c.local_id,
-            c.tx_payload, size, mut out) else {
+        let Some(
+            number,
+        ) = seal_packet(
+            mut c.application,
+            OneRtt,
+            c.peer_id,
+            c.local_id,
+            c.tx_payload,
+            size,
+            mut out,
+        ) else {
             return (sent, current_room, false)
         }
-        let p = StagedPacket(number: number, size: size, crypto_at: at, crypto_end: at,
-            resent: false, ack: false, done: false, eliciting: true, challenge: false,
-            path_reply: Some(i), mtu_probe: false, stream: false, frame_start: 0, frame_len: 0)
-        list.push(mut staged, Packet(slot: slot, handle: c.handle, kind: OneRtt, to: reply.to,
-            mtu_epoch: recovery.mtu_epoch(c.recovery), joined: false, packet: p))
+        let p = StagedPacket(
+            number: number,
+            size: size,
+            crypto_at: at,
+            crypto_end: at,
+            resent: false,
+            ack: false,
+            done: false,
+            eliciting: true,
+            challenge: false,
+            path_reply: Some(i),
+            mtu_probe: false,
+            stream: false,
+            frame_start: 0,
+            frame_len: 0,
+        )
+        list.push(
+            mut staged,
+            Packet(
+                slot: slot,
+                handle: c.handle,
+                kind: OneRtt,
+                to: reply.to,
+                mtu_epoch: recovery.mtu_epoch(c.recovery),
+                joined: false,
+                packet: p,
+            ),
+        )
         list.push(mut tx, Transmit(to: reply.to, at: start, len: size, ecn: ecn, send_at: now))
         if reply.to == c.peer {
             current_room -= order.min(current_room, size)

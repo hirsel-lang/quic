@@ -72,8 +72,12 @@ fn offer_client(group: Group, random: Random, mut out: Bytes) -> Result[ClientEx
     Ok(ClientExchange(group: group, key: take key))
 }
 
-fn answer_server(group: Group, take peer: Bytes, random: Random, mut out: Bytes) -> Result[
-    HandshakeInput, Error] {
+fn answer_server(
+    group: Group,
+    take peer: Bytes,
+    random: Random,
+    mut out: Bytes,
+) -> Result[HandshakeInput, Error] {
     if !valid_share(group, Client, peer) {
         return Error(IllegalParameter)
     }

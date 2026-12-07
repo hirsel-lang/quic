@@ -55,15 +55,26 @@ type Cids {
 }
 
 fn no_cids() -> Cids {
-    Cids(limit: 0, retire_limit: 0, exhausted: false, issued: list.new(), next_seq: 0,
-        released: list.new(), peer: list.new(), peer_seq: 0, retire_prior: 0,
-        retire_out: list.new())
+    Cids(
+        limit: 0,
+        retire_limit: 0,
+        exhausted: false,
+        issued: list.new(),
+        next_seq: 0,
+        released: list.new(),
+        peer: list.new(),
+        peer_seq: 0,
+        retire_prior: 0,
+        retire_out: list.new(),
+    )
 }
 
 /// Seq 0, the CID the handshake used, issued with the connection.
 fn first_cid(mut cids: Cids, id: CidKey) {
-    list.push(mut cids.issued,
-        IssuedCid(seq: 0, id: id, frame: [0; 47], frame_len: 0, pending: false))
+    list.push(
+        mut cids.issued,
+        IssuedCid(seq: 0, id: id, frame: [0; 47], frame_len: 0, pending: false),
+    )
     cids.next_seq = 1
 }
 
@@ -77,8 +88,10 @@ fn top_up_cids(mut e: Endpoint, slot: u64, require_confirmed: bool) {
     if let Some(c) = e.connections[slot] {
         if let Some(p) = c.params {
             if let Some(_) = c.application.send {
-                if open_life(c) && c.streams.ready && (!require_confirmed || recovery.confirmed(
-                    c.recovery)) && !c.streams.cids.exhausted {
+                if open_life(c)
+                    && c.streams.ready
+                    && (!require_confirmed || recovery.confirmed(c.recovery))
+                    && !c.streams.cids.exhausted {
                     let limit = order.min(p.active_cid_limit, c.streams.cids.limit)
                     seq = c.streams.cids.next_seq
                     want = limit - order.min(limit, list.len(c.streams.cids.issued))
@@ -110,8 +123,16 @@ fn top_up_cids(mut e: Endpoint, slot: u64, require_confirmed: bool) {
         consume_cid(mut e.issuer)
         if let Some(mut c) = e.connections[slot] {
             c.streams.cids.next_seq = seq + 1
-            list.push(mut c.streams.cids.issued, IssuedCid(seq: seq, id: key, frame: frame,
-                frame_len: int.narrow(list.len(encoded)), pending: true))
+            list.push(
+                mut c.streams.cids.issued,
+                IssuedCid(
+                    seq: seq,
+                    id: key,
+                    frame: frame,
+                    frame_len: int.narrow(list.len(encoded)),
+                    pending: true,
+                ),
+            )
             seq += 1
         }
     }
@@ -143,8 +164,13 @@ fn unmap_released(mut e: Endpoint, slot: u64, released: List[CidKey]) {
 
 /// NEW_CONNECTION_ID for each issued CID not yet sent (only once the handshake is
 /// confirmed, RFC 9001 §5.1.1), then RETIRE_CONNECTION_ID for each peer CID retired.
-fn cid_frames(mut st: Streams, is_confirmed: bool, cap: u64, mut payload: Bytes, mut frames: List[
-    SentFrame]) {
+fn cid_frames(
+    mut st: Streams,
+    is_confirmed: bool,
+    cap: u64,
+    mut payload: Bytes,
+    mut frames: List[SentFrame],
+) {
     if is_confirmed {
         for i in 0u64 .. list.len(st.cids.issued) {
             if !st.cids.issued[i].pending {
@@ -284,8 +310,13 @@ fn switch_peer_cid(mut c: Connection) -> Result[bool, ConnectionFailure] {
 /// arrived late or was retired), is retired at once; raising retire_prior_to retires every
 /// CID below it, the one in use included; more than our limit active is
 /// CONNECTION_ID_LIMIT_ERROR.
-fn new_connection_id(mut c: Connection, seq: u64, prior: u64, id: Bytes, token: Bytes) -> Result[(),
-    ConnectionFailure] {
+fn new_connection_id(
+    mut c: Connection,
+    seq: u64,
+    prior: u64,
+    id: Bytes,
+    token: Bytes,
+) -> Result[(), ConnectionFailure] {
     if list.len(c.peer_id) == 0 {
         return Error(Wire(0x0a, 0x18))
     }

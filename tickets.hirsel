@@ -24,8 +24,12 @@ pub type TicketPolicy {
 }
 
 pub fn ticket_defaults() -> TicketPolicy {
-    TicketPolicy(encrypt_ms: 43200000, decrypt_ms: 86400000, replay_ns: 10000000000,
-        replay_entries: 4096)
+    TicketPolicy(
+        encrypt_ms: 43200000,
+        decrypt_ms: 86400000,
+        replay_ns: 10000000000,
+        replay_entries: 4096,
+    )
 }
 
 pub opaque type TicketServer {
@@ -43,26 +47,41 @@ type TicketUse {
     issued: u64
 }
 
-pub fn ticket_server(random: Random, clock: Clock, policy: TicketPolicy) -> Result[TicketServer,
-    Error] {
-    if policy.encrypt_ms == 0 || policy.encrypt_ms > policy.decrypt_ms || policy.decrypt_ms >
-        MAX_TICKET_LIFETIME * 1000 || policy.replay_ns > policy.decrypt_ms * 1000000 {
+pub fn ticket_server(
+    random: Random,
+    clock: Clock,
+    policy: TicketPolicy,
+) -> Result[TicketServer, Error] {
+    if policy.encrypt_ms == 0
+        || policy.encrypt_ms > policy.decrypt_ms
+        || policy.decrypt_ms > MAX_TICKET_LIFETIME * 1000
+        || policy.replay_ns > policy.decrypt_ms * 1000000 {
         return Error(IllegalParameter)
     }
     let mut used: Map[Inline[u8, 32], u64] = map.new()
     map.try_reserve(mut used, policy.replay_entries) ?=> |_| LocalFailure
     let mut expiry: List[TicketUse] = list.new()
     list.try_reserve(mut expiry, policy.replay_entries) ?=> |_| LocalFailure
-    Ok(TicketServer(clock: clock, issuer: draw_random(random), policy: policy, keys: list.new(),
-        used: take used, expiry: take expiry, expire_at: 0xffffffffffffffff))
+    Ok(TicketServer(
+        clock: clock,
+        issuer: draw_random(random),
+        policy: policy,
+        keys: list.new(),
+        used: take used,
+        expiry: take expiry,
+        expire_at: 0xffffffffffffffff,
+    ))
 }
 
 /// Replace the entire set. The replay history belongs to the issuer across rotations.
 pub fn replace_ticket_keys(mut s: TicketServer, take keys: List[TicketKey]) -> Result[(), Error] {
     let mut ordered = take keys
-    list.sort(mut ordered, fn(a: TicketKey, b: TicketKey) -> Order {
-        order.compare(b.issued_at, a.issued_at)
-    })
+    list.sort(
+        mut ordered,
+        fn(a: TicketKey, b: TicketKey) -> Order {
+            order.compare(b.issued_at, a.issued_at)
+        },
+    )
     for i in 1u64 .. list.len(ordered) {
         if ordered[i - 1].issued_at == ordered[i].issued_at {
             return Error(IllegalParameter)
@@ -117,24 +136,39 @@ fn has_pin(pins: List[Pin], pin: Pin) -> bool noalloc {
     false
 }
 
-fn offered_psk(c: ClientConfig, saved: ClientSession, policy: TlsPolicy, group: Group, now: u64,
-    early: bool) -> Result[Option[ClientPsk], Error] {
-    if saved.group != group || saved.policy.profile != policy.profile || saved.policy.epoch !=
-        policy.epoch || saved.policy.public_classical != policy.public_classical || !permits_suite(
-        policy, saved.suite) {
+fn offered_psk(
+    c: ClientConfig,
+    saved: ClientSession,
+    policy: TlsPolicy,
+    group: Group,
+    now: u64,
+    early: bool,
+) -> Result[Option[ClientPsk], Error] {
+    if saved.group != group
+        || saved.policy.profile != policy.profile
+        || saved.policy.epoch != policy.epoch
+        || saved.policy.public_classical != policy.public_classical
+        || !permits_suite(policy, saved.suite) {
         return Ok(None)
     }
     if now < saved.received || (now - saved.received) / 1000000000 >= saved.lifetime {
         return Ok(None)
     }
-    if c.name != saved.name || list.len(c.protocols) == 0 || c.protocols[0] != saved.alpn ||
-        !has_pin(c.pins, saved.pin) {
+    if c.name != saved.name
+        || list.len(c.protocols) == 0
+        || c.protocols[0] != saved.alpn
+        || !has_pin(c.pins, saved.pin) {
         return Error(IllegalParameter)
     }
     let age = ((now - saved.received) / 1000000 + saved.age_add) & 0xffffffff
     let key = tls.early_secret(saved.suite, saved.psk) ?=> |_| LocalFailure
-    Ok(Some(ClientPsk(early: take key, suite: saved.suite, ticket: clone(saved.ticket), age: age,
-        early_data: early && saved.early_data)))
+    Ok(Some(ClientPsk(
+        early: take key,
+        suite: saved.suite,
+        ticket: clone(saved.ticket),
+        age: age,
+        early_data: early && saved.early_data,
+    )))
 }
 
 // RFC 9000 §7.4.1. Connection IDs, ACK settings and reset tokens do not carry over.
@@ -151,14 +185,22 @@ fn remembered_parameters(p: TransportParameters) -> TransportParameters {
 }
 
 fn early_limits(p: TransportParameters) -> Inline[u64, 10] noalloc {
-    [p.active_cid_limit, p.initial_max_data, p.initial_max_stream_data_bidi_local,
-        p.initial_max_stream_data_bidi_remote, p.initial_max_stream_data_uni,
-        p.initial_max_streams_bidi, p.initial_max_streams_uni, p.max_udp_payload,
-        p.max_datagram_frame, if p.reset_stream_at {
-        1u64
-    } else {
-        0u64
-    }]
+    [
+        p.active_cid_limit,
+        p.initial_max_data,
+        p.initial_max_stream_data_bidi_local,
+        p.initial_max_stream_data_bidi_remote,
+        p.initial_max_stream_data_uni,
+        p.initial_max_streams_bidi,
+        p.initial_max_streams_uni,
+        p.max_udp_payload,
+        p.max_datagram_frame,
+        if p.reset_stream_at {
+            1u64
+        } else {
+            0u64
+        },
+    ]
 }
 
 fn supports_early(p: TransportParameters, remembered: Inline[u64, 10]) -> bool noalloc {
@@ -175,11 +217,14 @@ fn ticket_scope(name: Bytes, alpn: Bytes, policy: TlsPolicy) -> Result[Bytes, Er
     let mut out: Bytes = clone(b"hirsel quic v1 resumption v2\x00")
     push_uint(mut out, profile_code(policy.profile), 1)
     push_uint(mut out, policy.epoch, 8)
-    list.push(mut out, if policy.public_classical {
-        1u8
-    } else {
-        0u8
-    })
+    list.push(
+        mut out,
+        if policy.public_classical {
+            1u8
+        } else {
+            0u8
+        },
+    )
     push_vector(mut out, name, 2)?
     push_vector(mut out, alpn, 1)?
     Ok(take out)
@@ -217,8 +262,9 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
     let ticket_nonce = bytes_at(random, Reader(at: 0, end: 16))
     let mut suffix = Reader(at: 16, end: 20)
     let age_add = read_uint(random, mut suffix, 4)?
-    let early_data = !strict(h.policy.profile) && s.policy.replay_ns != 0 &&
-        s.policy.replay_entries != 0
+    let early_data = !strict(h.policy.profile)
+        && s.policy.replay_ns != 0
+        && s.policy.replay_entries != 0
     let mut metadata: Bytes = list.with_capacity(TICKET_METADATA_BYTES)
     list.append(mut metadata, s.issuer)
     push_uint(mut metadata, host.mono_ns(s.clock), 8)
@@ -228,11 +274,15 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
     push_uint(mut metadata, age_add, 4)
     push_uint(mut metadata, int.widen(group_code(h.group)), 2)
     push_uint(mut metadata, int.widen(suite_code(h.suite)), 2)
-    push_uint(mut metadata, if early_data {
-        1u64
-    } else {
-        0u64
-    }, 1)
+    push_uint(
+        mut metadata,
+        if early_data {
+            1u64
+        } else {
+            0u64
+        },
+        1,
+    )
     let parameters = match h.local_parameters {
         Some(value) => value,
         None => return Error(LocalFailure),
@@ -243,10 +293,15 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
     let psk = tls.ticket_psk(master, ticket_nonce) ?=> |_| LocalFailure
     let scope = ticket_scope(h.name, h.alpn, h.policy)?
     let mut ticket: Bytes = list.with_capacity(TICKET_METADATA_BYTES + TICKET_SEAL_OVERHEAD)
-    let _ = secret.ticket_seal(selected_key.protector.key, psk, scope, metadata,
-        mut ticket) ?=> |_| LocalFailure
-    session_ticket(SessionTicket(lifetime: lifetime, age_add: age_add, nonce: take ticket_nonce,
-        ticket: take ticket, early_data: early_data))
+    let _ = secret.ticket_seal(selected_key.protector.key, psk, scope, metadata, mut ticket)
+        ?=> |_| LocalFailure
+    session_ticket(SessionTicket(
+        lifetime: lifetime,
+        age_add: age_add,
+        nonce: take ticket_nonce,
+        ticket: take ticket,
+        early_data: early_data,
+    ))
 }
 
 type OpenTicket {
@@ -278,8 +333,12 @@ fn open_ticket(s: TicketServer, ticket: Bytes, scope: Bytes, wall: u64) -> Optio
     None
 }
 
-fn read_open_ticket(key_issued_at: u64, take psk: Secret, metadata: Bytes, wall: u64) -> Result[
-    OpenTicket, Error] {
+fn read_open_ticket(
+    key_issued_at: u64,
+    take psk: Secret,
+    metadata: Bytes,
+    wall: u64,
+) -> Result[OpenTicket, Error] {
     if list.len(metadata) != TICKET_METADATA_BYTES {
         return Error(DecodeError)
     }
@@ -293,16 +352,28 @@ fn read_open_ticket(key_issued_at: u64, take psk: Secret, metadata: Bytes, wall:
     let group = wire_group(read_uint(metadata, mut r, 2)?)?
     let suite = suite_from(int.narrow(read_uint(metadata, mut r, 2)?))?
     let early = read_uint(metadata, mut r, 1)?
-    if key_issued != key_issued_at || issued_wall < key_issued || issued_wall > wall || (wall -
-        issued_wall) / 1000 >= lifetime || early > 1 {
+    if key_issued != key_issued_at
+        || issued_wall < key_issued
+        || issued_wall > wall
+        || (wall - issued_wall) / 1000 >= lifetime
+        || early > 1 {
         return Error(IllegalParameter)
     }
     let mut limits: Inline[u64, 10] = [0u64, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for i in 0u64 .. 10u64 {
         limits[i] = read_uint(metadata, mut r, 8)?
     }
-    Ok(OpenTicket(group: group, psk: take psk, suite: suite, issuer: take issuer, issued: issued,
-        wall_age: wall - issued_wall, age_add: age_add, early_data: early != 0, limits: limits))
+    Ok(OpenTicket(
+        group: group,
+        psk: take psk,
+        suite: suite,
+        issuer: take issuer,
+        issued: issued,
+        wall_age: wall - issued_wall,
+        age_add: age_add,
+        early_data: early != 0,
+        limits: limits,
+    ))
 }
 
 fn admit_early(mut s: TicketServer, ticket: Bytes, now: u64, issued: u64) -> bool {
@@ -341,8 +412,15 @@ fn admit_early(mut s: TicketServer, ticket: Bytes, now: u64, issued: u64) -> boo
     true
 }
 
-fn accept_psk(mut s: TicketServer, c: ServerConfig, wire: Bytes, offer: ClientOffer,
-    policy: TlsPolicy, group: Group, permit_early: bool) -> Result[Option[AcceptedPsk], Error] {
+fn accept_psk(
+    mut s: TicketServer,
+    c: ServerConfig,
+    wire: Bytes,
+    offer: ClientOffer,
+    policy: TlsPolicy,
+    group: Group,
+    permit_early: bool,
+) -> Result[Option[AcceptedPsk], Error] {
     let psk = match offer.psk {
         Some(value) => value,
         None => return Ok(None),
@@ -362,8 +440,10 @@ fn accept_psk(mut s: TicketServer, c: ServerConfig, wire: Bytes, offer: ClientOf
             continue
         }
         let suite = suite_code(ticket.suite)
-        if ticket.group != group || !permits_suite(policy, ticket.suite) || !has_code(offer.suites,
-            suite) || !offers_suite(c.suites, suite) {
+        if ticket.group != group
+            || !permits_suite(policy, ticket.suite)
+            || !has_code(offer.suites, suite)
+            || !offers_suite(c.suites, suite) {
             continue
         }
         let early = tls.early_secret(ticket.suite, ticket.psk) ?=> |_| LocalFailure
@@ -376,12 +456,20 @@ fn accept_psk(mut s: TicketServer, c: ServerConfig, wire: Bytes, offer: ClientOf
         }
         let age = (id.age + 0x100000000 - ticket.age_add) & 0xffffffff
         let age_delta = order.max(age, ticket.wall_age) - order.min(age, ticket.wall_age)
-        let accepted = permit_early && offer.early_data && ticket.early_data && i == 0 &&
-            ticket.issuer == s.issuer && age_delta <= s.policy.replay_ns / 1000000 &&
-            supports_early(c.parameters, ticket.limits) && admit_early(mut s, id.ticket,
-            host.mono_ns(s.clock), ticket.issued)
-        return Ok(Some(
-            AcceptedPsk(index: i, early: take early, suite: ticket.suite, early_data: accepted)))
+        let accepted = permit_early
+            && offer.early_data
+            && ticket.early_data
+            && i == 0
+            && ticket.issuer == s.issuer
+            && age_delta <= s.policy.replay_ns / 1000000
+            && supports_early(c.parameters, ticket.limits)
+            && admit_early(mut s, id.ticket, host.mono_ns(s.clock), ticket.issued)
+        return Ok(Some(AcceptedPsk(
+            index: i,
+            early: take early,
+            suite: ticket.suite,
+            early_data: accepted,
+        )))
     }
     Ok(None)
 }
@@ -395,10 +483,14 @@ fn offers_suite(suites: List[schedule.Suite13], code: u16) -> bool {
     false
 }
 
-fn early_schedule(early: tls.EarlySecret, side: schedule.Side, log: Transcript,
-    suite: schedule.Suite13) -> Result[schedule.Schedule, Error] {
-    let traffic = tls.client_early_traffic_secret(early, side, transcript_hash(log,
-        suite)) ?=> |_| LocalFailure
+fn early_schedule(
+    early: tls.EarlySecret,
+    side: schedule.Side,
+    log: Transcript,
+    suite: schedule.Suite13,
+) -> Result[schedule.Schedule, Error] {
+    let traffic = tls.client_early_traffic_secret(early, side, transcript_hash(log, suite))
+        ?=> |_| LocalFailure
     let keys = tls.quic_early_keys(take traffic) ?=> |_| LocalFailure
     Ok(take keys)
 }

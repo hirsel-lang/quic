@@ -59,10 +59,18 @@ fn steer_config(member: u64) -> quic.EndpointConfig {
 fn steer_client(take plan: SteerEnd) -> SteerClient waits {
     let SteerEnd(clock, socket: take given, index) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(
-        quic.endpoint(provide.random(40 + index), endpoint_config(), list.new()))
-    let _ = result.unwrap(quic.connect(mut e, 0, SIM_SERVER, "server", cert_pin(old_digest()), None,
-        steer_transport()))
+    let mut e = result
+        .unwrap(quic.endpoint(provide.random(40 + index), endpoint_config(), list.new()))
+    let _ = result
+        .unwrap(quic.connect(
+        mut e,
+        0,
+        SIM_SERVER,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        steer_transport(),
+    ))
     let mut data = pattern(STEER_BYTES, 30 + index)
     data[0] = int.narrow(index)
     let mut stream: Option[(quic.ConnectionHandle, quic.StreamId)] = None
@@ -78,8 +86,8 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
         }
         if let Some((c, id)) = stream {
             if written < STEER_BYTES {
-                written += result.unwrap(
-                    quic.write(mut e, c, id, list.slice(data, written, STEER_BYTES), false))
+                written += result
+                    .unwrap(quic.write(mut e, c, id, list.slice(data, written, STEER_BYTES), false))
             } else if !fin_sent {
                 let _ = result.unwrap(quic.write(mut e, c, id, b"", true))
                 fin_sent = true
@@ -126,8 +134,12 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
 fn steer_server(take plan: SteerEnd) -> SteerServer waits {
     let SteerEnd(clock, socket: take given, index: member) = take plan
     let mut socket = take given
-    let mut e = result.unwrap(quic.endpoint(provide.random(17 + member), steer_config(member),
-        serving(p256_identity(false), steer_transport())))
+    let mut e = result
+        .unwrap(quic.endpoint(
+        provide.random(17 + member),
+        steer_config(member),
+        serving(p256_identity(false), steer_transport()),
+    ))
     let mut echoes: List[Echo] = list.new()
     let mut trace = SteerServer(member: member, served: list.new(), unknown: 0, moved: 0)
     let mut events: List[quic.Event] = list.new()
@@ -148,8 +160,12 @@ fn steer_server(take plan: SteerEnd) -> SteerServer waits {
             echoes[i].got_fin = echoes[i].got_fin || fin
             if list.len(echoes[i].pending) > 0 {
                 if let Ok(n) = quic.write(mut e, c, s, echoes[i].pending, false) {
-                    echoes[i].pending = clone(
-                        list.slice(echoes[i].pending, n, list.len(echoes[i].pending)))
+                    echoes[i]
+                        .pending = clone(list.slice(
+                        echoes[i].pending,
+                        n,
+                        list.len(echoes[i].pending),
+                    ))
                 }
             }
             if echoes[i].got_fin && list.len(echoes[i].pending) == 0 && !echoes[i].fin_sent {
@@ -176,8 +192,19 @@ fn steer_server(take plan: SteerEnd) -> SteerServer waits {
         }
         for event in events {
             if let Opened(c: c, s: s, ..) = event {
-                list.push(mut echoes, Echo(c: c, s: s, pending: list.new(), named: false,
-                    got_fin: false, fin_sent: false, peer: None, moved: false))
+                list.push(
+                    mut echoes,
+                    Echo(
+                        c: c,
+                        s: s,
+                        pending: list.new(),
+                        named: false,
+                        got_fin: false,
+                        fin_sent: false,
+                        peer: None,
+                        moved: false,
+                    ),
+                )
             }
         }
         list.clear(mut events)
@@ -203,32 +230,53 @@ fn cid_member(id: Bytes) -> u64 {
 /// owning member, big-endian); RFC 9000 §5.1.
 @test
 fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
-    let script = std.sim.world.Script(tail_seed: 23, streams: list.new())
+    let script = std.sim.world.Script(tail: Some(23), streams: list.new())
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 5 * MS
     config.rebind = 20000
     let (vnet, take port) = provide.net(bytes 1048576)
     let (take world, clock) = std.sim.world.new(1, 0, 0)
-    let sim = std.sim.udp.Server(config, plan: std.sim.world.plan_from(script, 0),
-        world: take world, clock, tasks, port: take port, captures: list.new())
+    let sim = std.sim.udp.Server(
+        config,
+        plan: std.sim.world.plan_from(script, 0),
+        world: take world,
+        clock,
+        tasks,
+        port: take port,
+        captures: list.new(),
+    )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let mut members: List[UdpSocket] = list.with_capacity(int.widen(STEER_MEMBERS))
-    let _ = result.unwrap(
-        host.udp_bind_group(vnet, SIM_SERVER, SIM_SOCKET, STEER_MEMBERS, Quic, mut members))
+    let _ = result
+        .unwrap(host.udp_bind_group(vnet, SIM_SERVER, SIM_SOCKET, STEER_MEMBERS, Quic, mut members))
     let mut server_tasks: List[Task[SteerServer]] = list.new()
     let mut member: u64 = int.widen(STEER_MEMBERS)
     while member > 0 {
         member -= 1
         if let Some(take socket) = list.pop(mut members) {
-            list.push(mut server_tasks, task.spawn(tasks, bytes 4194304,
-                SteerEnd(clock, socket: take socket, index: member), steer_server))
+            list.push(
+                mut server_tasks,
+                task.spawn(
+                    tasks,
+                    bytes 4194304,
+                    SteerEnd(clock, socket: take socket, index: member),
+                    steer_server,
+                ),
+            )
         }
     }
     let mut client_tasks: List[Task[SteerClient]] = list.new()
     for index in 0u64 .. STEER_CLIENTS {
         let socket = result.unwrap(host.udp_open(vnet, false, SIM_SOCKET))
-        list.push(mut client_tasks, task.spawn(tasks, bytes 4194304,
-            SteerEnd(clock, socket: take socket, index: index), steer_client))
+        list.push(
+            mut client_tasks,
+            task.spawn(
+                tasks,
+                bytes 4194304,
+                SteerEnd(clock, socket: take socket, index: index),
+                steer_client,
+            ),
+        )
     }
     let mut clients: List[SteerClient] = list.new()
     while let Some(take t) = list.pop(mut client_tasks) {
@@ -293,8 +341,12 @@ fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
 fn retired_cids_exhaust_member_space() -> Result[(), ()] {
     let mut config = endpoint_config()
     config.cid.cid_len = 3
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), take config,
-        serving(p256_identity(false), transport_config(None))))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        take config,
+        serving(p256_identity(false), transport_config(None)),
+    ))
     let mut client = qs3_client()
     let (c, _) = handshake_pair(mut client, mut server, transport_config(None))
     let mut seen: Map[Bytes, bool] = map.new()
@@ -317,12 +369,22 @@ fn retired_cids_exhaust_member_space() -> Result[(), ()] {
     if quic.drop_count(server, CidExhausted) != 1 {
         fail("the first refused replacement must count once")
     }
-    if let Error(CidExhausted) = quic.connect(mut server, 300, CLIENT_ADDR, "client", list.new(),
-        None, transport_config(None)) {} else {
+    if let Error(
+        CidExhausted,
+    ) = quic.connect(
+        mut server,
+        300,
+        CLIENT_ADDR,
+        "client",
+        list.new(),
+        None,
+        transport_config(None),
+    ) {} else {
         fail("a new handshake must refuse the exhausted member space")
     }
-    if quic.drop_count(server, CidExhausted) != 2 || quic.live_connections(server) != 1 || list.len(
-        drain(mut server, 301)) != 0 {
+    if quic.drop_count(server, CidExhausted) != 2
+        || quic.live_connections(server) != 1
+        || list.len(drain(mut server, 301)) != 0 {
         fail("the refused handshake published work or lost its refusal")
     }
     Ok(())

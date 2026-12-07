@@ -40,8 +40,12 @@ fn connection_id(mut c: bitpack.Cursor) -> Result[Span, CodecError] noalloc {
 /// Walk a datagram using its absolute end. The Long Header Length bounds each protected
 /// long packet. A short, Retry, VN or unsupported-version packet consumes the remainder.
 /// When a packet boundary is available, advance past it even on a header refusal.
-pub fn read_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8) -> Result[Header,
-    CodecError] noalloc {
+pub fn read_header(
+    input: Bytes,
+    mut at: u64,
+    end: u64,
+    short_cid_len: u8,
+) -> Result[Header, CodecError] noalloc {
     let start = at
     let mut c = cursor(input, at, end)?
     let first: u8 = bitpack.take_be(mut c) ?=> |_| Truncated
@@ -106,15 +110,28 @@ pub fn read_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8) -> Re
             return Error(ConnectionIdLength)
         }
     }
-    Ok(Header(kind: kind, version: version, first: first, packet: Span(at: start, len: at - start),
-        destination: destination, source: source, token: token, body: body))
+    Ok(Header(
+        kind: kind,
+        version: version,
+        first: first,
+        packet: Span(at: start, len: at - start),
+        destination: destination,
+        source: source,
+        token: token,
+        body: body,
+    ))
 }
 
 /// The stateless part of the first-packet classifier. A server can send VN for
 /// OtherVersion. Whether to accept VN or a small Initial depends on the role of the
 /// connection the packet routes to, which one endpoint can hold in both roles.
-pub fn read_first_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8, server: bool) ->
-    Result[Header, CodecError] noalloc {
+pub fn read_first_header(
+    input: Bytes,
+    mut at: u64,
+    end: u64,
+    short_cid_len: u8,
+    server: bool,
+) -> Result[Header, CodecError] noalloc {
     let _ = cursor(input, at, end)?
     let len = end - at
     if len < 21 {
@@ -130,8 +147,13 @@ pub fn read_first_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8,
 
 /// Read a subsequent packet. A coalesced packet with another destination is ignored
 /// (RFC 9000 §12.2). As in read_header, a known boundary advances the cursor.
-pub fn read_coalesced_header(input: Bytes, mut at: u64, end: u64, short_cid_len: u8,
-    first_destination: Span) -> Result[Header, CodecError] noalloc {
+pub fn read_coalesced_header(
+    input: Bytes,
+    mut at: u64,
+    end: u64,
+    short_cid_len: u8,
+    first_destination: Span,
+) -> Result[Header, CodecError] noalloc {
     let mut first = cursor(input, first_destination.at, at)?
     let original = take_span(mut first, first_destination.len)?
     let h = read_header(input, mut at, end, short_cid_len)?
@@ -139,8 +161,12 @@ pub fn read_coalesced_header(input: Bytes, mut at: u64, end: u64, short_cid_len:
         return Error(CoalescedUnnumbered)
     }
     let id = h.destination
-    if id.len != original.len || list.compare_bytes(list.slice(input, id.at, id.at + id.len),
-        list.slice(input, original.at, bitpack.position(first))) != Equal {
+    if id.len != original.len
+        || list.compare_bytes(
+            list.slice(input, id.at, id.at + id.len),
+            list.slice(input, original.at, bitpack.position(first)),
+        )
+            != Equal {
         return Error(CoalescedDestination)
     }
     Ok(h)
@@ -168,8 +194,9 @@ pub fn read_open_header(input: Bytes, h: Header) -> Result[OpenHeader, CodecErro
     if !numbered(h.kind) {
         return Error(NoPacketNumber)
     }
-    if h.packet.at >= h.body.at || h.body.at > list.len(input) || h.body.len > list.len(input) -
-        h.body.at {
+    if h.packet.at >= h.body.at
+        || h.body.at > list.len(input)
+        || h.body.len > list.len(input) - h.body.at {
         return Error(Bounds)
     }
     let first = input[h.packet.at]
@@ -193,10 +220,13 @@ pub fn read_open_header(input: Bytes, h: Header) -> Result[OpenHeader, CodecErro
     }
     let payload_at = bitpack.position(c)
     let short = h.kind == OneRtt
-    Ok(OpenHeader(number: Number(truncated: n, size: size),
+    Ok(OpenHeader(
+        number: Number(truncated: n, size: size),
         aad: Span(at: h.packet.at, len: payload_at - h.packet.at),
-        payload: Span(at: payload_at, len: end - payload_at), spin: short && (first & 0x20) != 0,
-        key_phase: short && (first & 0x04) != 0))
+        payload: Span(at: payload_at, len: end - payload_at),
+        spin: short && (first & 0x20) != 0,
+        key_phase: short && (first & 0x04) != 0,
+    ))
 }
 
 /// Reserved bits are a connection error only after packet authentication (RFC 9000 §17).
@@ -236,8 +266,15 @@ fn write_long(first: u8, version: u32, destination: Bytes, source: Bytes, mut ou
 }
 
 /// Writes through the packet number. payload_len includes the AEAD tag that will follow.
-pub fn write_long_header(mut out: Bytes, kind: PacketKind, destination: Bytes, source: Bytes,
-    token: Bytes, n: Number, payload_len: u64) -> Result[(), CodecError] {
+pub fn write_long_header(
+    mut out: Bytes,
+    kind: PacketKind,
+    destination: Bytes,
+    source: Bytes,
+    token: Bytes,
+    n: Number,
+    payload_len: u64,
+) -> Result[(), CodecError] {
     let bits = match kind {
         Initial => 0xc0u8,
         ZeroRtt => 0xd0u8,
@@ -260,8 +297,15 @@ pub fn write_long_header(mut out: Bytes, kind: PacketKind, destination: Bytes, s
     } else {
         0
     }
-    reserve(mut out, 7 + list.len(destination) + list.len(source) + token_field + varint_len(
-        payload_len + len) + len)?
+    reserve(
+        mut out,
+        7
+            + list.len(destination)
+            + list.len(source)
+            + token_field
+            + varint_len(payload_len + len)
+            + len,
+    )?
     write_long(bits | (n.size - 1), 1, destination, source, mut out)
     if kind == Initial {
         write_varint(mut out, token_len)?
@@ -272,8 +316,13 @@ pub fn write_long_header(mut out: Bytes, kind: PacketKind, destination: Bytes, s
     Ok(())
 }
 
-pub fn write_short_header(mut out: Bytes, destination: Bytes, spin: bool, key_phase: bool,
-    n: Number) -> Result[(), CodecError] {
+pub fn write_short_header(
+    mut out: Bytes,
+    destination: Bytes,
+    spin: bool,
+    key_phase: bool,
+    n: Number,
+) -> Result[(), CodecError] {
     if list.len(destination) > 20 {
         return Error(ConnectionIdLength)
     }
@@ -296,8 +345,12 @@ pub fn write_short_header(mut out: Bytes, destination: Bytes, spin: bool, key_ph
 }
 
 /// Writes the Retry packet before the integrity tag. The caller supplies the tag (RFC 9001 §5.8).
-pub fn write_retry_prefix(mut out: Bytes, destination: Bytes, source: Bytes, token: Bytes) ->
-    Result[(), CodecError] {
+pub fn write_retry_prefix(
+    mut out: Bytes,
+    destination: Bytes,
+    source: Bytes,
+    token: Bytes,
+) -> Result[(), CodecError] {
     if list.len(destination) > 20 || list.len(source) > 20 {
         return Error(ConnectionIdLength)
     }
@@ -310,8 +363,12 @@ pub fn write_retry_prefix(mut out: Bytes, destination: Bytes, source: Bytes, tok
     Ok(())
 }
 
-pub fn write_negotiation(mut out: Bytes, destination: Bytes, source: Bytes, versions: List[u32]) ->
-    Result[(), CodecError] {
+pub fn write_negotiation(
+    mut out: Bytes,
+    destination: Bytes,
+    source: Bytes,
+    versions: List[u32],
+) -> Result[(), CodecError] {
     if list.len(destination) > 255 || list.len(source) > 255 {
         return Error(ConnectionIdLength)
     }

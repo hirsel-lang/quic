@@ -52,8 +52,14 @@ fn qns_impair(mut l: QnsLink, corrupt: bool, take data: Bytes) -> Option[Bytes] 
     Some(take d)
 }
 
-fn qns_send(mut e: quic.Endpoint, now: u64, server: bool, corrupt: bool, mut link: QnsLink,
-    mut path: List[QnsFlight]) -> u64 {
+fn qns_send(
+    mut e: quic.Endpoint,
+    now: u64,
+    server: bool,
+    corrupt: bool,
+    mut link: QnsLink,
+    mut path: List[QnsFlight],
+) -> u64 {
     let mut wake = SIM_NONE
     for _ in 0u64 .. 64 {
         let mut out: Bytes = list.with_capacity(16 * 1500)
@@ -66,8 +72,9 @@ fn qns_send(mut e: quic.Endpoint, now: u64, server: bool, corrupt: bool, mut lin
         for o in outputs {
             if let Transmit(at: at, len: len, ..) = o {
                 count += 1
-                if let Some(d) = qns_impair(mut link, corrupt, clone(list.slice(out, at, at +
-                    len))) {
+                if let Some(
+                    d,
+                ) = qns_impair(mut link, corrupt, clone(list.slice(out, at, at + len))) {
                     list.push(mut path, QnsFlight(at: now + 15 * MS, to_server: !server, data: d))
                 }
             }
@@ -91,21 +98,34 @@ fn qns_config() -> quic.EndpointConfig {
 fn qns_transport(server: bool) -> quic.TransportConfig {
     let mut alpn: List[String] = list.with_capacity(1)
     list.push(mut alpn, "h3")
-    quic.TransportConfig(max_idle_ms: 30000, initial_max_data: 65536,
-        initial_max_stream_data: 65536, max_streams_bidi: if server {
-        256
-    } else {
-        0
-    }, max_streams_uni: 0, max_datagram_frame: 0, send_bytes: 1048576, flow: quic.flow_defaults(),
-        alpn: take alpn, client_pins: None)
+    quic.TransportConfig(
+        max_idle_ms: 30000,
+        initial_max_data: 65536,
+        initial_max_stream_data: 65536,
+        max_streams_bidi: if server {
+            256
+        } else {
+            0
+        },
+        max_streams_uni: 0,
+        max_datagram_frame: 0,
+        send_bytes: 1048576,
+        flow: quic.flow_defaults(),
+        alpn: take alpn,
+        client_pins: None,
+    )
 }
 
 /// One seed of the runner's multiconnect cases: `conns` connections in turn, each fetching
 /// one file over a link that loses or corrupts 30% of datagrams. "" when every connection
 /// fetched its file.
 fn qns_run(seed: u64, corrupt: bool, conns: u64) -> String {
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), qns_config(),
-        serving(p256_identity(false), qns_transport(true))))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        qns_config(),
+        serving(p256_identity(false), qns_transport(true)),
+    ))
     let mut client = result.unwrap(quic.endpoint(provide.random(39), qns_config(), list.new()))
     let mut up = QnsLink(rng: seed * 2 + 1, in_a_row: 0)
     let mut down = QnsLink(rng: seed * 2 + 2, in_a_row: 0)
@@ -116,8 +136,16 @@ fn qns_run(seed: u64, corrupt: bool, conns: u64) -> String {
     let body = pattern(1024, 5)
     let mut buf: Bytes = list.with_capacity(4096)
     for k in 0u64 .. conns {
-        let ch = result.unwrap(quic.connect(mut client, now, SERVER_ADDR, "server",
-            cert_pin(old_digest()), None, qns_transport(false)))
+        let ch = result
+            .unwrap(quic.connect(
+            mut client,
+            now,
+            SERVER_ADDR,
+            "server",
+            cert_pin(old_digest()),
+            None,
+            qns_transport(false),
+        ))
         let mut got: Bytes = list.new()
         let mut done = false
         let mut refused = false
@@ -207,11 +235,27 @@ fn qns_run(seed: u64, corrupt: bool, conns: u64) -> String {
                     let mut wire: Bytes = clone(d.data)
                     let len = list.len(wire)
                     if d.to_server {
-                        quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0,
-                            mut wire, 0, len)
+                        quic.receive_datagram(
+                            mut server,
+                            mut at_server,
+                            now,
+                            CLIENT_ADDR,
+                            0,
+                            mut wire,
+                            0,
+                            len,
+                        )
                     } else {
-                        quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0,
-                            mut wire, 0, len)
+                        quic.receive_datagram(
+                            mut client,
+                            mut at_client,
+                            now,
+                            SERVER_ADDR,
+                            0,
+                            mut wire,
+                            0,
+                            len,
+                        )
                     }
                 } else {
                     list.push(mut later, clone(d))
@@ -309,11 +353,23 @@ fn script_poll(mut e: quic.Endpoint, now: u64, mut sent: List[Bytes]) -> u64 {
 /// the budget; the client is Connected by the third copy with no second datagram of its own.
 @test
 fn blocked_server_completes_its_flight_on_its_third_copy() -> Result[(), ()] {
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), qns_config(),
-        serving(p256_identity(false), qns_transport(true))))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        qns_config(),
+        serving(p256_identity(false), qns_transport(true)),
+    ))
     let mut client = result.unwrap(quic.endpoint(provide.random(39), qns_config(), list.new()))
-    let _ = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(old_digest()),
-        None, qns_transport(false)))
+    let _ = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        qns_transport(false),
+    ))
     let mut path: List[QnsFlight] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
@@ -357,11 +413,27 @@ fn blocked_server_completes_its_flight_on_its_third_copy() -> Result[(), ()] {
                 let mut wire: Bytes = clone(d.data)
                 let len = list.len(wire)
                 if d.to_server {
-                    quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire,
-                        0, len)
+                    quic.receive_datagram(
+                        mut server,
+                        mut at_server,
+                        now,
+                        CLIENT_ADDR,
+                        0,
+                        mut wire,
+                        0,
+                        len,
+                    )
                 } else {
-                    quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0, mut wire,
-                        0, len)
+                    quic.receive_datagram(
+                        mut client,
+                        mut at_client,
+                        now,
+                        SERVER_ADDR,
+                        0,
+                        mut wire,
+                        0,
+                        len,
+                    )
                 }
             } else {
                 list.push(mut later, clone(d))
@@ -400,11 +472,23 @@ fn short_start(d: Bytes) -> u64 {
 /// client sends after it.
 @test
 fn server_serves_a_request_that_overtook_the_clients_finished() -> Result[(), ()] {
-    let mut server = result.unwrap(quic.endpoint(provide.random(17), qns_config(),
-        serving(p256_identity(false), qns_transport(true))))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        qns_config(),
+        serving(p256_identity(false), qns_transport(true)),
+    ))
     let mut client = result.unwrap(quic.endpoint(provide.random(39), qns_config(), list.new()))
-    let ch = result.unwrap(quic.connect(mut client, 0, SERVER_ADDR, "server", cert_pin(
-        old_digest()), None, qns_transport(false)))
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        qns_transport(false),
+    ))
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64

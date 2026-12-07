@@ -27,8 +27,11 @@ fn transcript_hash(log: Transcript, suite: schedule.Suite13) -> Bytes {
     take out
 }
 
-fn retry_transcript(mut log: Transcript, suite: schedule.Suite13, message: Bytes) -> Result[(),
-    Error] {
+fn retry_transcript(
+    mut log: Transcript,
+    suite: schedule.Suite13,
+    message: Bytes,
+) -> Result[(), Error] {
     // RFC 8446 §4.4.1 replaces ClientHello1 with synthetic message_hash.
     let first = encode_message(MESSAGE_HASH, transcript_hash(log, suite))?
     log = transcript()
@@ -37,8 +40,12 @@ fn retry_transcript(mut log: Transcript, suite: schedule.Suite13, message: Bytes
     Ok(())
 }
 
-fn derive_keys(suite: schedule.Suite13, side: schedule.Side, take input: HandshakeInput,
-    log: Transcript) -> Result[schedule.Schedule, Error] {
+fn derive_keys(
+    suite: schedule.Suite13,
+    side: schedule.Side,
+    take input: HandshakeInput,
+    log: Transcript,
+) -> Result[schedule.Schedule, Error] {
     let HandshakeInput(key: take key, peer: public) = take input
     match schedule.tls13(Quic(suite), side, take key, public, transcript_hash(log, suite)) {
         Ok(take s) => Ok(take s),
@@ -52,8 +59,12 @@ fn derive_keys(suite: schedule.Suite13, side: schedule.Side, take input: Handsha
     }
 }
 
-fn finished(s: schedule.Schedule, of: schedule.Side, log: Transcript, suite: schedule.Suite13) ->
-    Result[Bytes, Error] {
+fn finished(
+    s: schedule.Schedule,
+    of: schedule.Side,
+    log: Transcript,
+    suite: schedule.Suite13,
+) -> Result[Bytes, Error] {
     let hash = transcript_hash(log, suite)
     let mut proof: Bytes = list.with_capacity(list.len(hash))
     if let Error(_) = schedule.finished(s, of, hash, mut proof) {
@@ -62,8 +73,13 @@ fn finished(s: schedule.Schedule, of: schedule.Side, log: Transcript, suite: sch
     encode_message(FINISHED, proof)
 }
 
-fn verify_finished(s: schedule.Schedule, of: schedule.Side, log: Transcript,
-    suite: schedule.Suite13, proof: Bytes) -> Result[(), Error] {
+fn verify_finished(
+    s: schedule.Schedule,
+    of: schedule.Side,
+    log: Transcript,
+    suite: schedule.Suite13,
+    proof: Bytes,
+) -> Result[(), Error] {
     let hash = transcript_hash(log, suite)
     if list.len(proof) != list.len(hash) {
         return Error(DecodeError)
@@ -75,11 +91,22 @@ fn verify_finished(s: schedule.Schedule, of: schedule.Side, log: Transcript,
     }
 }
 
-fn derive_psk_keys(suite: schedule.Suite13, early: tls.EarlySecret, side: schedule.Side,
-    take input: HandshakeInput, log: Transcript) -> Result[schedule.Schedule, Error] {
+fn derive_psk_keys(
+    suite: schedule.Suite13,
+    early: tls.EarlySecret,
+    side: schedule.Side,
+    take input: HandshakeInput,
+    log: Transcript,
+) -> Result[schedule.Schedule, Error] {
     let HandshakeInput(key: take key, peer: public) = take input
-    match tls.handshake_psk(Quic(suite), early, side, take key, public, transcript_hash(log,
-        suite)) {
+    match tls.handshake_psk(
+        Quic(suite),
+        early,
+        side,
+        take key,
+        public,
+        transcript_hash(log, suite),
+    ) {
         Ok(take s) => Ok(take s),
         Error((error, take returned)) => {
             drop(take returned)

@@ -18,16 +18,20 @@ pub fn cid_defaults() -> CidPolicy {
     CidPolicy(active_cids: 8, cid_len: 8)
 }
 
-pub fn read_cid_settings(input: Bytes, limits: std.data.Limits) -> Result[CidSettings,
-    std.data.Report] {
+pub fn read_cid_settings(
+    input: Bytes,
+    limits: std.data.Limits,
+) -> Result[CidSettings, std.data.Report] {
     let witness: std.data.Witness[CidSettings] = std.data.witness("quic")
     std.data.decode(witness, input, limits)
 }
 
 pub fn bind_cids(settings: CidSettings, connections: u32) -> Result[CidPolicy, CidError] {
     let defaults = cid_defaults()
-    let cid = CidPolicy(active_cids: setting_default(settings.active_cids, defaults.active_cids),
-        cid_len: setting_default(settings.cid_len, defaults.cid_len))
+    let cid = CidPolicy(
+        active_cids: setting_default(settings.active_cids, defaults.active_cids),
+        cid_len: setting_default(settings.cid_len, defaults.cid_len),
+    )
     let _ = cid_routes(cid, connections)?
     Ok(cid)
 }
@@ -69,17 +73,23 @@ pub fn flow_defaults() -> FlowPolicy {
     FlowPolicy(max_gaps: 32, congestion_controller: Cubic)
 }
 
-pub fn read_flow_settings(input: Bytes, limits: std.data.Limits) -> Result[FlowSettings,
-    std.data.Report] {
+pub fn read_flow_settings(
+    input: Bytes,
+    limits: std.data.Limits,
+) -> Result[FlowSettings, std.data.Report] {
     let witness: std.data.Witness[FlowSettings] = std.data.witness("quic")
     std.data.decode(witness, input, limits)
 }
 
 pub fn bind_flow(settings: FlowSettings) -> FlowPolicy {
     let defaults = flow_defaults()
-    FlowPolicy(max_gaps: setting_default(settings.max_gaps, defaults.max_gaps),
-        congestion_controller: setting_default(settings.congestion_controller,
-        defaults.congestion_controller))
+    FlowPolicy(
+        max_gaps: setting_default(settings.max_gaps, defaults.max_gaps),
+        congestion_controller: setting_default(
+            settings.congestion_controller,
+            defaults.congestion_controller,
+        ),
+    )
 }
 
 /// The free octets form two equal strings of nibbles, even at the 3-byte routing floor.
@@ -152,14 +162,20 @@ fn receive_pages(t: TransportConfig) -> Result[u64, QuicError] noalloc {
 }
 
 /// Price the receive pool and page index for a proposed transport window.
-pub fn receive_backing_bytes(window: u64, stream_window: u64, flow: FlowPolicy) -> Result[u64,
-    QuicError] noalloc {
+pub fn receive_backing_bytes(
+    window: u64,
+    stream_window: u64,
+    flow: FlowPolicy,
+) -> Result[u64, QuicError] noalloc {
     let pages = receive_page_count(window, stream_window, flow)?
     Ok(pages * PAGE + ((pages * bytes[u32] + 7) & 0xfffffffffffffff8))
 }
 
-fn receive_page_count(data: u64, stream_data: u64, flow: FlowPolicy) -> Result[u64,
-    QuicError] noalloc {
+fn receive_page_count(
+    data: u64,
+    stream_data: u64,
+    flow: FlowPolicy,
+) -> Result[u64, QuicError] noalloc {
     if data > MAX_NUMBER || stream_data > MAX_NUMBER {
         return Error(ReceiveWindow)
     }

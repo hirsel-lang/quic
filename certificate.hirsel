@@ -81,8 +81,8 @@ fn rsae_key(certificate: Bytes) -> Result[VerifyKey, Error] {
     let mut spki = der_field(certificate, mut outer, 0x30)?
     exact(outer)?
     let alg = der_field(certificate, mut spki, 0x30)?
-    if list.slice(certificate, alg.at, alg.end) !=
-        b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00" {
+    if list.slice(certificate, alg.at, alg.end)
+        != b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00" {
         return Error(BadCertificate)
     }
     let mut bits = der_field(certificate, mut spki, 0x03)?
@@ -98,8 +98,11 @@ fn rsae_key(certificate: Bytes) -> Result[VerifyKey, Error] {
     Ok(Rsae(rsa_integer(certificate, modulus)?, rsa_integer(certificate, exponent)?))
 }
 
-fn authenticate_leaf(leaf: Option[Bytes], pins: List[Pin], of: schedule.Side) -> Result[(VerifyKey,
-    Pin), Error] {
+fn authenticate_leaf(
+    leaf: Option[Bytes],
+    pins: List[Pin],
+    of: schedule.Side,
+) -> Result[(VerifyKey, Pin), Error] {
     let certificate = match leaf {
         Some(der) => der,
         None => {
@@ -210,8 +213,12 @@ fn verify_content(of: schedule.Side, digest: Bytes) -> Bytes {
     take msg
 }
 
-fn certificate_verify(id: Identity, random: Random, of: schedule.Side, hash: Bytes) -> Result[Bytes,
-    Error] {
+fn certificate_verify(
+    id: Identity,
+    random: Random,
+    of: schedule.Side,
+    hash: Bytes,
+) -> Result[Bytes, Error] {
     let (key, alg) = match id {
         Identity(key: key, alg: alg, ..) => (key, alg),
     }
@@ -240,15 +247,23 @@ fn certificate_verify(id: Identity, random: Random, of: schedule.Side, hash: Byt
     encode_message(CERTIFICATE_VERIFY, body)
 }
 
-fn verify_signature(key: VerifyKey, scheme: u16, message: Bytes, signature: Bytes) -> Result[(),
-    Error] {
+fn verify_signature(
+    key: VerifyKey,
+    scheme: u16,
+    message: Bytes,
+    signature: Bytes,
+) -> Result[(), Error] {
     let valid = match key {
-        Elliptic(P256(point)) if scheme == ECDSA_P256_CODE => p256.verify_der(point, message,
-            signature),
-        Elliptic(Ed25519(point)) if scheme == ED25519_CODE => ed25519.verify(point, message,
-            signature),
-        Rsae(n, e) if scheme == RSA_PSS_RSAE_SHA256_CODE => rsa.verify_pss_sha256(n, e, message,
-            signature),
+        Elliptic(
+            P256(point),
+        ) if scheme == ECDSA_P256_CODE => p256.verify_der(point, message, signature),
+        Elliptic(
+            Ed25519(point),
+        ) if scheme == ED25519_CODE => ed25519.verify(point, message, signature),
+        Rsae(
+            n,
+            e,
+        ) if scheme == RSA_PSS_RSAE_SHA256_CODE => rsa.verify_pss_sha256(n, e, message, signature),
         _ => false,
     }
     if !valid {
@@ -257,8 +272,12 @@ fn verify_signature(key: VerifyKey, scheme: u16, message: Bytes, signature: Byte
     Ok(())
 }
 
-fn read_certificate_verify(key: VerifyKey, of: schedule.Side, hash: Bytes, data: Bytes) -> Result[
-    u16, Error] {
+fn read_certificate_verify(
+    key: VerifyKey,
+    of: schedule.Side,
+    hash: Bytes,
+    data: Bytes,
+) -> Result[u16, Error] {
     let mut r = reader(data)
     let scheme: u16 = int.narrow(read_uint(data, mut r, 2)?)
     let signature = read_vector(data, mut r, 2)?

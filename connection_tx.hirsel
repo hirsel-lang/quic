@@ -42,10 +42,27 @@ type Filled {
 /// 1,200 bytes leaves that padding to a Handshake packet coalesced after it, when one can
 /// follow; the second result is the bytes that packet owes. A packet given `pad` is such
 /// a follower: it fills at least `pad` bytes and is sent even with no frame but PADDING.
-fn tx_space(mut s: Space, mut st: Streams, fill: bool, is_confirmed: bool, server: bool,
-    kind: codec.PacketKind, dest: Bytes, source: Bytes, done: bool, closing: Option[CloseFrame],
-    limit: u64, now: u64, send: bool, probe: bool, defer: bool, pad: u64, mut payload: Bytes,
-    mut staged_frames: List[SentFrame], mut out: Bytes) -> Option[(StagedPacket, u64)] {
+fn tx_space(
+    mut s: Space,
+    mut st: Streams,
+    fill: bool,
+    is_confirmed: bool,
+    server: bool,
+    kind: codec.PacketKind,
+    dest: Bytes,
+    source: Bytes,
+    done: bool,
+    closing: Option[CloseFrame],
+    limit: u64,
+    now: u64,
+    send: bool,
+    probe: bool,
+    defer: bool,
+    pad: u64,
+    mut payload: Bytes,
+    mut staged_frames: List[SentFrame],
+    mut out: Bytes,
+) -> Option[(StagedPacket, u64)] {
     if let None = s.send {
         return None
     }
@@ -63,29 +80,70 @@ fn tx_space(mut s: Space, mut st: Streams, fill: bool, is_confirmed: bool, serve
         if s.next > MAX_NUMBER || list.capacity(out) - start < limit {
             return None
         }
-        let Ok(()) = begin_packet(mut out, kind, dest, source, s.token, s.key_phase, s.next,
-            0) else {
+        let Ok(
+            (),
+        ) = begin_packet(mut out, kind, dest, source, s.token, s.key_phase, s.next, 0) else {
             list.truncate(mut out, start)
             return None
         }
         let body = list.len(out)
         let room = gate_room(st, now)
-        filled = fill_packet(mut s, mut st, fill, room != 0, is_confirmed, server, kind, done,
-            closing, limit, now, send, probe, pad, cap, body, mut out, mut staged_frames)
+        filled = fill_packet(
+            mut s,
+            mut st,
+            fill,
+            room != 0,
+            is_confirmed,
+            server,
+            kind,
+            done,
+            closing,
+            limit,
+            now,
+            send,
+            probe,
+            pad,
+            cap,
+            body,
+            mut out,
+            mut staged_frames,
+        )
         if room != UNGATED {
             if let Some(f) = filled {
                 stream = carries_stream(staged_frames, frame_start)
                 if stream && order.max(list.len(out) - start + PACKET_TAG_BYTES, f.padding) > room {
                     // QUIC-10: a packet larger than the unspent grant waits whole. Its
                     // frames go back and the exempt ones are packed without stream data.
-                    requeue_range(mut st, staged_frames, frame_start, list.len(staged_frames) -
-                        frame_start, true)
+                    requeue_range(
+                        mut st,
+                        staged_frames,
+                        frame_start,
+                        list.len(staged_frames) - frame_start,
+                        true,
+                    )
                     list.truncate(mut staged_frames, frame_start)
                     list.truncate(mut out, body)
                     stream = false
-                    filled = fill_packet(mut s, mut st, fill, false, is_confirmed, server, kind,
-                        done, closing, limit, now, send, probe, pad, cap, body, mut out,
-                        mut staged_frames)
+                    filled = fill_packet(
+                        mut s,
+                        mut st,
+                        fill,
+                        false,
+                        is_confirmed,
+                        server,
+                        kind,
+                        done,
+                        closing,
+                        limit,
+                        now,
+                        send,
+                        probe,
+                        pad,
+                        cap,
+                        body,
+                        mut out,
+                        mut staged_frames,
+                    )
                 }
             }
         }
@@ -105,33 +163,78 @@ fn tx_space(mut s: Space, mut st: Streams, fill: bool, is_confirmed: bool, serve
         } else {
             UNGATED
         }
-        filled = fill_packet(mut s, mut st, fill, room != 0, is_confirmed, server, kind, done,
-            closing, limit, now, send, probe, pad, cap, 0, mut payload, mut staged_frames)
+        filled = fill_packet(
+            mut s,
+            mut st,
+            fill,
+            room != 0,
+            is_confirmed,
+            server,
+            kind,
+            done,
+            closing,
+            limit,
+            now,
+            send,
+            probe,
+            pad,
+            cap,
+            0,
+            mut payload,
+            mut staged_frames,
+        )
         if room != UNGATED {
             if let Some(f) = filled {
                 stream = carries_stream(staged_frames, frame_start)
-                let size = list.len(payload) + header_size(kind, dest, source, s.token, limit) +
-                    PACKET_TAG_BYTES
+                let size = list.len(payload)
+                    + header_size(kind, dest, source, s.token, limit)
+                    + PACKET_TAG_BYTES
                 if stream && order.max(size, f.padding) > room {
-                    requeue_range(mut st, staged_frames, frame_start, list.len(staged_frames) -
-                        frame_start, true)
+                    requeue_range(
+                        mut st,
+                        staged_frames,
+                        frame_start,
+                        list.len(staged_frames) - frame_start,
+                        true,
+                    )
                     list.truncate(mut staged_frames, frame_start)
                     list.clear(mut payload)
                     stream = false
-                    filled = fill_packet(mut s, mut st, fill, false, is_confirmed, server, kind,
-                        done, closing, limit, now, send, probe, pad, cap, 0, mut payload,
-                        mut staged_frames)
+                    filled = fill_packet(
+                        mut s,
+                        mut st,
+                        fill,
+                        false,
+                        is_confirmed,
+                        server,
+                        kind,
+                        done,
+                        closing,
+                        limit,
+                        now,
+                        send,
+                        probe,
+                        pad,
+                        cap,
+                        0,
+                        mut payload,
+                        mut staged_frames,
+                    )
                 }
             }
         }
         if let Some(f) = filled {
             // The follower needs room for its header, tag and one PADDING byte.
-            let follower = header_size(Handshake, dest, source, b"", f.padding) + PACKET_TAG_BYTES +
-                1
-            let alone = header_size(kind, dest, source, s.token, limit) + list.len(payload) +
-                PACKET_TAG_BYTES
-            let deferred = defer && kind == Initial && alone + follower <= f.padding &&
-                list.capacity(out) - start >= f.padding
+            let follower = header_size(Handshake, dest, source, b"", f.padding)
+                + PACKET_TAG_BYTES
+                + 1
+            let alone = header_size(kind, dest, source, s.token, limit)
+                + list.len(payload)
+                + PACKET_TAG_BYTES
+            let deferred = defer
+                && kind == Initial
+                && alone + follower <= f.padding
+                && list.capacity(out) - start >= f.padding
             let min_size = if deferred {
                 0u64
             } else {
@@ -163,19 +266,50 @@ fn tx_space(mut s: Space, mut st: Streams, fill: bool, is_confirmed: bool, serve
     if stream {
         gate_stage(mut st, size)
     }
-    Some((StagedPacket(number: n, size: size, crypto_at: f.crypto_at, crypto_end: f.crypto_end,
-        resent: f.resent, ack: f.ack, done: f.done, eliciting: f.eliciting, challenge: f.challenge,
-        path_reply: None, mtu_probe: false, stream: stream, frame_start: frame_start,
-        frame_len: frame_len), owed))
+    Some((
+        StagedPacket(
+            number: n,
+            size: size,
+            crypto_at: f.crypto_at,
+            crypto_end: f.crypto_end,
+            resent: f.resent,
+            ack: f.ack,
+            done: f.done,
+            eliciting: f.eliciting,
+            challenge: f.challenge,
+            path_reply: None,
+            mtu_probe: false,
+            stream: stream,
+            frame_start: frame_start,
+            frame_len: frame_len,
+        ),
+        owed,
+    ))
 }
 
 /// Write one packet's frames into `buf` after `base`, within `cap` bytes; None when the
 /// packet should not be sent (no frames, or only a piggybacked ACK), unless it owes `pad`
 /// bytes of its datagram's padding. Without `data` the packet takes no STREAM frame.
-fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirmed: bool,
-    server: bool, kind: codec.PacketKind, done: bool, closing: Option[CloseFrame], limit: u64,
-    now: u64, send: bool, probe: bool, pad: u64, cap: u64, base: u64, mut buf: Bytes,
-    mut staged_frames: List[SentFrame]) -> Option[Filled] {
+fn fill_packet(
+    mut s: Space,
+    mut st: Streams,
+    fill: bool,
+    data: bool,
+    is_confirmed: bool,
+    server: bool,
+    kind: codec.PacketKind,
+    done: bool,
+    closing: Option[CloseFrame],
+    limit: u64,
+    now: u64,
+    send: bool,
+    probe: bool,
+    pad: u64,
+    cap: u64,
+    base: u64,
+    mut buf: Bytes,
+    mut staged_frames: List[SentFrame],
+) -> Option[Filled] {
     // RFC 9000 §14.1: clients pad every Initial datagram to 1200 bytes; servers pad only
     // ack-eliciting Initial datagrams. RFC 9000 §8.2.1: PATH_CHALLENGE/PATH_RESPONSE
     // datagrams are expanded to 1200 bytes when the anti-amplification limit allows.
@@ -217,11 +351,15 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
             // Use an already scheduled data packet instead of a separate delayed ACK.
             s.ack_due != None
         } else {
-            (cap > 32 && (list.len(s.resend) != 0 || list.len(s.crypto_out) >
-                s.crypto_committed)) || (probe && cap > 16)
+            (cap > 32 && (list.len(s.resend) != 0 || list.len(s.crypto_out) > s.crypto_committed))
+                || (probe && cap > 16)
         }
-        let piggyback_ack = !ack_owed && !s.ack_staged && list.len(s.received) > 0 && (send ||
-            probe) && can_elicit && want_piggyback
+        let piggyback_ack = !ack_owed
+            && !s.ack_staged
+            && list.len(s.received) > 0
+            && (send || probe)
+            && can_elicit
+            && want_piggyback
         if kind != ZeroRtt && (ack_owed || piggyback_ack) {
             // RFC 9000 §13.2.5: the delay since the largest packet arrived, in units of
             // 2^ack_delay_exponent microseconds, in every space: an Initial or Handshake
@@ -239,8 +377,15 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
             }
             let mut count = list.len(s.received)
             while count > 0 {
-                if let Ok(()) = codec.write_ack_ranges(mut buf, delay,
-                    list.slice(s.received, 0, count), ecn, end - list.len(buf)) {
+                if let Ok(
+                    (),
+                ) = codec.write_ack_ranges(
+                    mut buf,
+                    delay,
+                    list.slice(s.received, 0, count),
+                    ecn,
+                    end - list.len(buf),
+                ) {
                     ack = true
                     break
                 }
@@ -272,8 +417,10 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
                 }
             } else if list.len(s.crypto_out) > s.crypto_committed && room > 0 {
                 let len = order.min(list.len(s.crypto_out) - s.crypto_committed, room)
-                let frame: codec.Frame = Crypto(offset: s.crypto_committed,
-                    data: codec.Span(at: s.crypto_committed, len: len))
+                let frame: codec.Frame = Crypto(
+                    offset: s.crypto_committed,
+                    data: codec.Span(at: s.crypto_committed, len: len),
+                )
                 if let Ok(()) = codec.write_frame(mut buf, frame, s.crypto_out) {
                     crypto_end += len
                     eliciting = true
@@ -303,8 +450,16 @@ fn fill_packet(mut s: Space, mut st: Streams, fill: bool, data: bool, is_confirm
     if list.len(buf) == base && pad == 0 {
         return None
     }
-    Some(Filled(crypto_at: crypto_at, crypto_end: crypto_end, resent: resent, ack: ack,
-        done: done_sent, eliciting: eliciting, challenge: challenge, padding: padding))
+    Some(Filled(
+        crypto_at: crypto_at,
+        crypto_end: crypto_end,
+        resent: resent,
+        ack: ack,
+        done: done_sent,
+        eliciting: eliciting,
+        challenge: challenge,
+        padding: padding,
+    ))
 }
 
 fn commit_space(mut s: Space, p: StagedPacket) {
@@ -321,8 +476,15 @@ fn commit_space(mut s: Space, p: StagedPacket) {
     }
     if p.eliciting {
         if p.crypto_end > p.crypto_at || p.done {
-            list.push(mut s.flights, Flight(number: p.number, crypto_at: p.crypto_at,
-                crypto_end: p.crypto_end, done: p.done))
+            list.push(
+                mut s.flights,
+                Flight(
+                    number: p.number,
+                    crypto_at: p.crypto_at,
+                    crypto_end: p.crypto_end,
+                    done: p.done,
+                ),
+            )
         }
         if s.probes > 0 && p.path_reply == None {
             s.probes -= 1

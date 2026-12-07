@@ -22,8 +22,11 @@ fn priority_key(p: Priority) -> Result[PriorityKey, QuicError] noalloc {
     if p.urgency > 7 || p.then_high > 1 {
         return Error(Config)
     }
-    Ok(PriorityKey(urgency_and_then_high: (p.urgency << 1) | p.then_high, order: p.order,
-        then: p.then))
+    Ok(PriorityKey(
+        urgency_and_then_high: (p.urgency << 1) | p.then_high,
+        order: p.order,
+        then: p.then,
+    ))
 }
 
 // Received bytes live in fixed pages of one per-connection pool (QUIC-9): the pool holds
@@ -236,22 +239,70 @@ type Gate {
 }
 
 fn no_streams(tie_order: StreamTieOrder) -> Streams {
-    Streams(receiving_early: false, ready: false, side_server: false, list: list.new(),
-        stream_index: map.new(), active_send: list.new(), control_pending: list.new(),
-        waiting_writers: list.new(), retire_candidates: list.new(),
-        pool: Pool(data: b"", free: list.new()), max_gaps: 0, window: 0, stream_window: 0,
-        max_data: 0, consumed: 0, released: 0, max_data_pending: false, bidi_limit: 0, uni_limit: 0,
-        bidi_opened: 0, uni_opened: 0, bidi_closed: 0, uni_closed: 0, bidi_limit_pending: false,
-        uni_limit_pending: false, retired_credit: list.new(), peer_max_data: 0, written_data: 0,
-        writers_due: false, data_blocked_at: None, held: 0, send_bytes: 0, reset_stream_at: false,
-        local_bidi_limit: 0, local_uni_limit: 0, local_bidi_opened: 0, local_uni_opened: 0,
-        local_bidi_notice: NoNotice, local_uni_notice: NoNotice, credit_bidi_local: 0,
-        credit_bidi_remote: 0, credit_uni: 0, turn: 0, tie_order: tie_order, inflight: list.new(),
-        inflight_frames: list.new(), seam: b"", datagrams: list.new(), staged_datagrams: list.new(),
-        datagram_seq: 0, peer_datagram: 0, datagrams_sent: 0, datagrams_late: 0,
-        datagrams_late_total: 0, datagram_room: 0, datagrams_refused: 0, payload_copied: 0,
-        cids: no_cids(), address_token: b"", address_token_pending: false, gate: None,
-        stream_visits: 0)
+    Streams(
+        receiving_early: false,
+        ready: false,
+        side_server: false,
+        list: list.new(),
+        stream_index: map.new(),
+        active_send: list.new(),
+        control_pending: list.new(),
+        waiting_writers: list.new(),
+        retire_candidates: list.new(),
+        pool: Pool(data: b"", free: list.new()),
+        max_gaps: 0,
+        window: 0,
+        stream_window: 0,
+        max_data: 0,
+        consumed: 0,
+        released: 0,
+        max_data_pending: false,
+        bidi_limit: 0,
+        uni_limit: 0,
+        bidi_opened: 0,
+        uni_opened: 0,
+        bidi_closed: 0,
+        uni_closed: 0,
+        bidi_limit_pending: false,
+        uni_limit_pending: false,
+        retired_credit: list.new(),
+        peer_max_data: 0,
+        written_data: 0,
+        writers_due: false,
+        data_blocked_at: None,
+        held: 0,
+        send_bytes: 0,
+        reset_stream_at: false,
+        local_bidi_limit: 0,
+        local_uni_limit: 0,
+        local_bidi_opened: 0,
+        local_uni_opened: 0,
+        local_bidi_notice: NoNotice,
+        local_uni_notice: NoNotice,
+        credit_bidi_local: 0,
+        credit_bidi_remote: 0,
+        credit_uni: 0,
+        turn: 0,
+        tie_order: tie_order,
+        inflight: list.new(),
+        inflight_frames: list.new(),
+        seam: b"",
+        datagrams: list.new(),
+        staged_datagrams: list.new(),
+        datagram_seq: 0,
+        peer_datagram: 0,
+        datagrams_sent: 0,
+        datagrams_late: 0,
+        datagrams_late_total: 0,
+        datagram_room: 0,
+        datagrams_refused: 0,
+        payload_copied: 0,
+        cids: no_cids(),
+        address_token: b"",
+        address_token_pending: false,
+        gate: None,
+        stream_visits: 0,
+    )
 }
 
 fn page_count(window: u64) -> u64 noalloc {
@@ -263,8 +314,12 @@ fn stream_pages(window: u64) -> u64 {
     page_count(window) + 2
 }
 
-fn start_streams(mut st: Streams, t: TransportConfig, p: handshake.TransportParameters,
-    server: bool) {
+fn start_streams(
+    mut st: Streams,
+    t: TransportConfig,
+    p: handshake.TransportParameters,
+    server: bool,
+) {
     st.ready = true
     st.side_server = server
     st.max_gaps = int.widen(t.flow.max_gaps)
@@ -337,20 +392,50 @@ fn mark_waiting_writer(mut st: Streams, i: u64) {
 fn new_recv(st: Streams) -> Recv {
     let mut pages: List[u32] = list.with_capacity(stream_pages(st.stream_window))
     list.fill(mut pages, stream_pages(st.stream_window), NO_PAGE)
-    Recv(early_data: false, base: 0, pages: take pages, read: 0, runs: list.new(), highest: 0,
-        limit: st.stream_window, final_size: None, reset: None, stop: None, stop_pending: false,
-        limit_pending: false)
+    Recv(
+        early_data: false,
+        base: 0,
+        pages: take pages,
+        read: 0,
+        runs: list.new(),
+        highest: 0,
+        limit: st.stream_window,
+        final_size: None,
+        reset: None,
+        stop: None,
+        stop_pending: false,
+        limit_pending: false,
+    )
 }
 
 fn new_send(credit: u64, send_bytes: u64) -> Send {
     let piece_cap = order.min(order.max((send_bytes + 65535) / 65536, 8), 128)
     let initial_priority = PriorityKey(urgency_and_then_high: 3u8 << 1, order: 0, then: 0)
-    Send(pieces: list.with_capacity(piece_cap), head: 0, written: 0, next: 0, sent: 0,
-        staged_end: 0, resend: list.with_capacity(16), acked: list.with_capacity(16), floor: 0,
-        credit: credit, fin: false, fin_pending: false, fin_acked: false, reset: None,
-        reset_pending: false, reset_acked: false, want_writable: false, in_active_send: false,
-        in_waiting_writers: false, acked_reported: false, blocked_at: None,
-        priority: initial_priority, turn: 0)
+    Send(
+        pieces: list.with_capacity(piece_cap),
+        head: 0,
+        written: 0,
+        next: 0,
+        sent: 0,
+        staged_end: 0,
+        resend: list.with_capacity(16),
+        acked: list.with_capacity(16),
+        floor: 0,
+        credit: credit,
+        fin: false,
+        fin_pending: false,
+        fin_acked: false,
+        reset: None,
+        reset_pending: false,
+        reset_acked: false,
+        want_writable: false,
+        in_active_send: false,
+        in_waiting_writers: false,
+        acked_reported: false,
+        blocked_at: None,
+        priority: initial_priority,
+        turn: 0,
+    )
 }
 
 /// Create a stream record. Locally opened bidi streams take the peer's bidi_remote credit,
@@ -372,8 +457,16 @@ fn add_stream(mut st: Streams, id: u64) {
         Some(new_send(st.credit_bidi_local, st.send_bytes))
     }
     let idx = list.len(st.list)
-    list.push(mut st.list, Stream(id: id, in_control_pending: false, credit_held: false,
-        recv: take recv, send: take send))
+    list.push(
+        mut st.list,
+        Stream(
+            id: id,
+            in_control_pending: false,
+            credit_held: false,
+            recv: take recv,
+            send: take send,
+        ),
+    )
     map.insert(mut st.stream_index, id, idx)
 }
 
@@ -517,8 +610,11 @@ fn store(mut pool: Pool, mut r: Recv, start: u64, data: Bytes) {
         let within = (at - r.base) % PAGE
         let n = order.min(PAGE - within, end - at)
         let page: u64 = int.widen(r.pages[p])
-        list.copy_from_slice(mut pool.data, page * PAGE + within, list.slice(data, at - start, at -
-            start + n))
+        list.copy_from_slice(
+            mut pool.data,
+            page * PAGE + within,
+            list.slice(data, at - start, at - start + n),
+        )
         at += n
     }
 }
@@ -560,8 +656,8 @@ fn release_all(mut pool: Pool, mut r: Recv) {
 /// ReceiveWindow rule); never without a read.
 fn release_data(mut st: Streams, n: u64) {
     st.released += n
-    if st.released + st.window - st.max_data >= st.window / 2 && st.released + st.window >
-        st.max_data {
+    if st.released + st.window - st.max_data >= st.window / 2
+        && st.released + st.window > st.max_data {
         st.max_data = st.released + st.window
         st.max_data_pending = true
     }

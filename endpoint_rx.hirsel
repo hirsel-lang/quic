@@ -30,8 +30,14 @@ fn can_queue_reply(e: Endpoint) -> bool {
     list.len(e.stateless) < order.max(1u64, int.widen(e.config.limits.connections))
 }
 
-fn negotiation(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Bytes,
-    mut events: List[Event]) {
+fn negotiation(
+    mut e: Endpoint,
+    now: u64,
+    from: Addr,
+    h: codec.Header,
+    wire: Bytes,
+    mut events: List[Event],
+) {
     if h.kind == OtherVersion {
         if can_queue_reply(e) {
             let dest = span(wire, h.source)
@@ -57,8 +63,9 @@ fn negotiation(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byt
             dropped(mut e.drops, VersionNegotiation)
             return
         }
-        if c.peer != from || c.authenticated || list.slice(wire, h.source.at, h.source.at +
-            h.source.len) != c.original_id {
+        if c.peer != from
+            || c.authenticated
+            || list.slice(wire, h.source.at, h.source.at + h.source.len) != c.original_id {
             dropped(mut e.drops, VersionNegotiation)
             return
         }
@@ -79,10 +86,22 @@ fn negotiation(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byt
     }
 }
 
-fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut credit: u64,
-    h: codec.Header, mut wire: Bytes, mut plain: Bytes, profiles: List[Listener], random: Random,
-    mtu: u16, ecn: u8, mut tickets: Option[handshake.TicketServer], mut events: List[Event]) ->
-    Result[(), DropReason] {
+fn receive_known(
+    mut c: Connection,
+    now: u64,
+    from: Addr,
+    datagram_len: u64,
+    mut credit: u64,
+    h: codec.Header,
+    mut wire: Bytes,
+    mut plain: Bytes,
+    profiles: List[Listener],
+    random: Random,
+    mtu: u16,
+    ecn: u8,
+    mut tickets: Option[handshake.TicketServer],
+    mut events: List[Event],
+) -> Result[(), DropReason] {
     let moved = from != c.peer
     if moved && !may_migrate(c, h.kind) {
         return Error(WrongPath)
@@ -91,8 +110,9 @@ fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut
         c.path_received = int.saturating_add(c.path_received, credit)
         credit = 0
     }
-    if h.kind != OneRtt && c.authenticated && list.slice(wire, h.source.at, h.source.at +
-        h.source.len) != c.peer_id {
+    if h.kind != OneRtt
+        && c.authenticated
+        && list.slice(wire, h.source.at, h.source.at + h.source.len) != c.peer_id {
         return Error(UnknownConnection)
     }
     if now >= c.keys.previous_until {
@@ -104,8 +124,22 @@ fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut
         commit_receive_update(mut c, now, opened.number)
     }
     let number = opened.number
-    accept_packet(mut c, now, h, opened, wire, plain, from, datagram_len, profiles, random, mtu,
-        ecn, mut tickets, mut events)?
+    accept_packet(
+        mut c,
+        now,
+        h,
+        opened,
+        wire,
+        plain,
+        from,
+        datagram_len,
+        profiles,
+        random,
+        mtu,
+        ecn,
+        mut tickets,
+        mut events,
+    )?
     let newest = match largest {
         Some(l) => number > l,
         None => true,
@@ -117,8 +151,18 @@ fn receive_known(mut c: Connection, now: u64, from: Addr, datagram_len: u64, mut
     Ok(())
 }
 
-fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, datagram_len: u64,
-    mut credit: u64, h: codec.Header, mut wire: Bytes, mut events: List[Event]) {
+fn receive_existing(
+    mut e: Endpoint,
+    i: u64,
+    now: u64,
+    from: Addr,
+    ecn: u8,
+    datagram_len: u64,
+    mut credit: u64,
+    h: codec.Header,
+    mut wire: Bytes,
+    mut events: List[Event],
+) {
     let mut failed: Option[DropReason] = None
     let mut reset_peer: Option[Addr] = None
     let mut newly_established = false
@@ -133,8 +177,22 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
             Client => false,
         }
         c.streams.datagram_room = e.datagram_room
-        let outcome = receive_known(mut c, now, from, datagram_len, mut credit, h, mut wire,
-            mut e.plain, e.profiles, e.random, e.config.max_mtu, ecn, mut e.tickets, mut events)
+        let outcome = receive_known(
+            mut c,
+            now,
+            from,
+            datagram_len,
+            mut credit,
+            h,
+            mut wire,
+            mut e.plain,
+            e.profiles,
+            e.random,
+            e.config.max_mtu,
+            ecn,
+            mut e.tickets,
+            mut events,
+        )
         report_mtu_change(c, mtu_before, int.widen(e.config.max_mtu), mut events)
         e.datagram_room = c.streams.datagram_room
         dropped_many(mut e.drops, DatagramBuffer, replace(mut c.streams.datagrams_refused, 0))
@@ -143,8 +201,15 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
         if finished {
             e.unconfirmed -= 1
             if let Some(_) = e.address_token_life {
-                let address_wire = seal_token(e.random, e.config.token_key, TOKEN_ADDRESS, c.peer,
-                    b"", b"", now)
+                let address_wire = seal_token(
+                    e.random,
+                    e.config.token_key,
+                    TOKEN_ADDRESS,
+                    c.peer,
+                    b"",
+                    b"",
+                    now,
+                )
                 if list.len(address_wire) > 0 {
                     c.streams.address_token = take address_wire
                     c.streams.address_token_pending = true
@@ -165,8 +230,11 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
             if reason == KeysUnavailable && h.kind != Initial && early_initial_resend(mut c) {
                 wake_slot = true
             }
-            if !(reason == KeysUnavailable && h.kind == OneRtt && hold_early(mut c, from, ecn,
-                datagram_len, h, wire)) {
+            if !(
+                reason == KeysUnavailable
+                    && h.kind == OneRtt
+                    && hold_early(mut c, from, ecn, datagram_len, h, wire)
+            ) {
                 failed = Some(reason)
             }
         } else {
@@ -208,8 +276,14 @@ fn receive_existing(mut e: Endpoint, i: u64, now: u64, from: Addr, ecn: u8, data
 /// one, while its handshake runs, and process it once the handshake completes; otherwise a
 /// request that overtook the client's Finished is lost until the client notices. At most
 /// HELD_PACKETS per connection, each copy reserved fallibly. False when it is not kept.
-fn hold_early(mut c: Connection, from: Addr, ecn: u8, datagram_len: u64, h: codec.Header,
-    wire: Bytes) -> bool {
+fn hold_early(
+    mut c: Connection,
+    from: Addr,
+    ecn: u8,
+    datagram_len: u64,
+    h: codec.Header,
+    wire: Bytes,
+) -> bool {
     if let Client = c.side {
         return false
     }
@@ -227,8 +301,10 @@ fn hold_early(mut c: Connection, from: Addr, ecn: u8, datagram_len: u64, h: code
         return false
     }
     list.append(mut kept, list.slice(wire, h.packet.at, h.packet.at + h.packet.len))
-    list.push(mut c.held,
-        HeldPacket(from: from, ecn: ecn, datagram_len: datagram_len, wire: take kept))
+    list.push(
+        mut c.held,
+        HeldPacket(from: from, ecn: ecn, datagram_len: datagram_len, wire: take kept),
+    )
     true
 }
 
@@ -259,8 +335,18 @@ fn replay_held(mut e: Endpoint, i: u64, now: u64, mut events: List[Event]) {
             list.append(mut e.tail, list.slice(wire, len - 16, len))
         }
         let mut credit = 0u64
-        receive_existing(mut e, i, now, p.from, p.ecn, p.datagram_len, mut credit, h, mut wire,
-            mut events)
+        receive_existing(
+            mut e,
+            i,
+            now,
+            p.from,
+            p.ecn,
+            p.datagram_len,
+            mut credit,
+            h,
+            mut wire,
+            mut events,
+        )
     }
 }
 
@@ -294,16 +380,44 @@ fn refuse_initial(mut e: Endpoint, mut c: Connection, code: u64) {
     }
     let mut wire: Bytes = list.with_capacity(1200)
     let mut no_frames: List[SentFrame] = list.new()
-    if let Some(_) = tx_space(mut c.initial, mut c.streams, false, false, true, Initial, c.peer_id,
-        c.local_id, false, Some(transport_close(code, 0)), 1200, 0, false, false, false, 0,
-        mut c.tx_payload, mut no_frames, mut wire) {
+    if let Some(
+        _,
+    ) = tx_space(
+        mut c.initial,
+        mut c.streams,
+        false,
+        false,
+        true,
+        Initial,
+        c.peer_id,
+        c.local_id,
+        false,
+        Some(transport_close(code, 0)),
+        1200,
+        0,
+        false,
+        false,
+        false,
+        0,
+        mut c.tx_payload,
+        mut no_frames,
+        mut wire,
+    ) {
         consume_cid(mut e.issuer)
         list.push(mut e.stateless, Stateless(peer: c.peer, wire: take wire))
     }
 }
 
-fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: codec.Header,
-    mut wire: Bytes, mut events: List[Event]) {
+fn admit(
+    mut e: Endpoint,
+    now: u64,
+    from: Addr,
+    ecn: u8,
+    mut credit: u64,
+    h: codec.Header,
+    mut wire: Bytes,
+    mut events: List[Event],
+) {
     if let Error(_) = check_cid_space(mut e) {
         return
     }
@@ -330,8 +444,10 @@ fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: cod
         dropped(mut e.drops, MalformedHeader)
         return
     }
-    let admission: Result[ConnectionHandle, QuicError] = if e.unconfirmed >= int.widen(
-        e.config.limits.unvalidated) {
+    let admission: Result[
+        ConnectionHandle,
+        QuicError,
+    ] = if e.unconfirmed >= int.widen(e.config.limits.unvalidated) {
         Error(Limit)
     } else {
         reserve_handle(e)
@@ -342,9 +458,20 @@ fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: cod
             return
         }
     }
-    let mut c = match new_connection(ConnectionHandle(0), Server, from, b"", clone(dcid),
-        take original, span(wire, h.source), unselected(e.listen_idle_ms), e.config.max_mtu,
-        e.config.ack, e.config.path, now) {
+    let mut c = match new_connection(
+        ConnectionHandle(0),
+        Server,
+        from,
+        b"",
+        clone(dcid),
+        take original,
+        span(wire, h.source),
+        unselected(e.listen_idle_ms),
+        e.config.max_mtu,
+        e.config.ack,
+        e.config.path,
+        now,
+    ) {
         Ok(take c) => take c,
         Error(Capacity(_)) => {
             dropped(mut e.drops, ReceiveBuffer)
@@ -377,9 +504,24 @@ fn admit(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut credit: u64, h: cod
             c.path_received = credit
             credit = 0
             // A selected profile whose receive pool cannot be funded publishes nothing.
-            if let Error(ReceiveBuffer) = accept_packet(mut c, now, h, opened, wire, e.plain, from,
-                h.packet.len, e.profiles, e.random, e.config.max_mtu, ecn, mut e.tickets,
-                mut events) {
+            if let Error(
+                ReceiveBuffer,
+            ) = accept_packet(
+                mut c,
+                now,
+                h,
+                opened,
+                wire,
+                e.plain,
+                from,
+                h.packet.len,
+                e.profiles,
+                e.random,
+                e.config.max_mtu,
+                ecn,
+                mut e.tickets,
+                mut events,
+            ) {
                 dropped(mut e.drops, ReceiveBuffer)
                 return
             }
@@ -407,8 +549,17 @@ fn all_zero(buf: Bytes, at: u64, end: u64) -> bool noalloc {
     true
 }
 
-fn dispatch(mut e: Endpoint, now: u64, from: Addr, ecn: u8, datagram_len: u64, mut credit: u64,
-    h: codec.Header, mut wire: Bytes, mut events: List[Event]) {
+fn dispatch(
+    mut e: Endpoint,
+    now: u64,
+    from: Addr,
+    ecn: u8,
+    datagram_len: u64,
+    mut credit: u64,
+    h: codec.Header,
+    mut wire: Bytes,
+    mut events: List[Event],
+) {
     // RFC 9000 §14.1: a server discards an Initial in a datagram under 1,200 bytes. The
     // floor binds the server role alone: a server's Initial carrying only ACK or
     // CONNECTION_CLOSE is not padded, and an endpoint that listens still dials as a client.
@@ -419,8 +570,18 @@ fn dispatch(mut e: Endpoint, now: u64, from: Addr, ecn: u8, datagram_len: u64, m
                 dropped(mut e.drops, SmallInitial)
                 return
             }
-            receive_existing(mut e, i, now, from, ecn, datagram_len, mut credit, h, mut wire,
-                mut events)
+            receive_existing(
+                mut e,
+                i,
+                now,
+                from,
+                ecn,
+                datagram_len,
+                mut credit,
+                h,
+                mut wire,
+                mut events,
+            )
         } else if let Some(r) = closing_route(e, h, from, wire) {
             if small && closing_serves(e, r) {
                 dropped(mut e.drops, SmallInitial)
@@ -449,8 +610,16 @@ fn dispatch(mut e: Endpoint, now: u64, from: Addr, ecn: u8, datagram_len: u64, m
 
 /// The caller lends a receive buffer. Header protection is removed only in the
 /// addressed packet, and AEAD reads exactly that packet even in a coalesced datagram.
-pub fn receive_datagram(mut e: Endpoint, mut events: List[Event], now: u64, from: Addr, ecn: u8,
-    mut buf: Bytes, at: u64, len: u64) {
+pub fn receive_datagram(
+    mut e: Endpoint,
+    mut events: List[Event],
+    now: u64,
+    from: Addr,
+    ecn: u8,
+    mut buf: Bytes,
+    at: u64,
+    len: u64,
+) {
     e.datagram_room = datagram_room(e, events)
     receive_in(mut e, now, from, ecn, mut buf, at, len, mut events)
 }
@@ -463,8 +632,16 @@ pub fn drop_truncated(mut e: Endpoint) {
 
 /// receive_datagram with `e.datagram_room` already the room `events` leaves: each
 /// admitted datagram takes its length from it, so a batch scans `events` once.
-fn receive_in(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut buf: Bytes, at: u64, len: u64,
-    mut events: List[Event]) {
+fn receive_in(
+    mut e: Endpoint,
+    now: u64,
+    from: Addr,
+    ecn: u8,
+    mut buf: Bytes,
+    at: u64,
+    len: u64,
+    mut events: List[Event],
+) {
     if at > list.len(buf) || len > list.len(buf) - at {
         dropped(mut e.drops, MalformedHeader)
         return
@@ -492,8 +669,13 @@ fn receive_in(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut buf: Bytes, at
             break
         }
         let start = next
-        match codec.read_coalesced_header(buf, mut next, end, e.config.cid.cid_len,
-            first.destination) {
+        match codec.read_coalesced_header(
+            buf,
+            mut next,
+            end,
+            e.config.cid.cid_len,
+            first.destination,
+        ) {
             Ok(h) => dispatch(mut e, now, from, ecn, len, mut credit, h, mut buf, mut events),
             Error(err) => dropped(mut e.drops, header_drop(err)),
         }
@@ -505,7 +687,10 @@ fn receive_in(mut e: Endpoint, now: u64, from: Addr, ecn: u8, mut buf: Bytes, at
 
 fn share_identity(id: handshake.Identity) -> handshake.Identity {
     match id {
-        Identity(chain: chain, key: key, alg: alg) => Identity(chain: clone(chain),
-            key: secret.share(key), alg: alg),
+        Identity(
+            chain: chain,
+            key: key,
+            alg: alg,
+        ) => Identity(chain: clone(chain), key: secret.share(key), alg: alg),
     }
 }
