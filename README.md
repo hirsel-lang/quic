@@ -1,7 +1,8 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). It requires Hirsel 0.4.4.
+(RFC 9001) and loss recovery (RFC 9002). The 1.3.0 package requires Hirsel
+0.5.0 or a source toolchain with the PQ exchange and TLS schedule APIs (`0663d40f` or later).
 
 Create a client or server endpoint with `quic.endpoint`. Applications open
 connections and streams through the endpoint and consume its events. Use
@@ -68,11 +69,13 @@ datagrams and remain subject to the 3× address-validation budget.
 
 Use `quic.connect_with_policy` on a dialer and `quic.set_tls_policy` on a
 listener ALPN. Existing entry points use `Compatibility`. `BridgeHybrid1` and
-`OwnedHybrid1` require X25519MLKEM768 and AES-256-GCM/SHA-384. Both disable
-early data. Bridge also disables tickets. `PublicWeb1` permits classical groups
-and SHA-256 suites only when `public_classical` is set. The current provider
-supports X25519 and P-256. A route requiring hybrid exchange refuses until
-the provider supports it. Tickets bind the group, route policy and epoch.
+`BridgeMlKem1024` require X25519MLKEM768 and pure ML-KEM-1024 respectively,
+with AES-256-GCM/SHA-384 and a pinned Ed25519 or P-256 identity. Neither
+allows tickets or early data. `OwnedHybrid1` still refuses pinned authentication:
+its private PQ PKIX requirement is not implemented. `PublicWeb1` prefers the
+hybrid group; X25519, P-256 and SHA-256 suites require `public_classical`.
+No PQ group can negotiate a SHA-256 suite. PQ exchanges use host Random and
+a fresh KEM, never PSK or 0-RTT. Classical tickets bind group, policy and epoch.
 Advance the epoch across listeners to invalidate a ticket namespace.
 
 After Finished, `quic.peer_evidence` reports the authenticated peer, negotiated

@@ -109,10 +109,10 @@ pub fn start_client_with_policy(
     let client_random = draw_random(random)
     let mut parameters: Bytes = list.new()
     write_parameters(mut parameters, config.parameters, Client)?
-    let group: Group = if permits_group(policy, classical_group(config.group)) {
-        classical_group(config.group)
-    } else {
-        X25519MlKem768
+    let group: Group = match policy.profile {
+        Compatibility => classical_group(config.group),
+        BridgeMlKem1024 => MlKem1024,
+        _ => X25519MlKem768,
     }
     let mut public: Bytes = list.with_capacity(share_size(group, Client))
     let share = offer_client(group, random, mut public)?
@@ -120,15 +120,9 @@ pub fn start_client_with_policy(
     let psk = match session {
         Some(
             saved,
-        ) if policy.profile
-            != BridgeHybrid1 => offered_psk(
-            config,
-            saved,
-            policy,
+        ) if !pq(
             group,
-            now,
-            early && !strict(policy.profile),
-        )?,
+        ) => offered_psk(config, saved, policy, group, now, early && !strict(policy.profile))?,
         _ => None,
     }
     let initial = client_hello(
@@ -188,36 +182,42 @@ pub fn start_client_with_policy(
 
 fn choose_suite(
     policy: TlsPolicy,
+    group: Group,
     preferences: List[schedule.Suite13],
     offered: List[u16],
-) -> Result[schedule.Suite13, Error] {
-    if policy.profile == PublicWeb1
-        && has_code(offered, 0x1302)
-        && offers_suite(preferences, 0x1302) {
-        return Ok(Aes256GcmSha384)
+) -> Option[schedule.Suite13] {
+    if pq(group) || policy.profile == PublicWeb1 {
+        if has_code(offered, 0x1302) && offers_suite(preferences, 0x1302) {
+            return Some(Aes256GcmSha384)
+        }
+        if pq(group) {
+            return None
+        }
     }
     for suite in preferences {
         if permits_suite(policy, suite) && has_code(offered, suite_code(suite)) {
-            return Ok(suite)
+            return Some(suite)
         }
     }
-    Error(HandshakeFailure)
+    None
 }
 
-fn choose_share(policy: TlsPolicy, offer: ClientOffer) -> Result[(Group, Bytes), Error] {
-    let groups: Inline[Group, 3] = [X25519, P256, X25519MlKem768]
-    for group in groups {
+fn choose_share(
+    policy: TlsPolicy,
+    offer: ClientOffer,
+    suites: List[schedule.Suite13],
+) -> Result[(Group, Bytes, schedule.Suite13), Error] {
+    for group in GROUPS {
         if permits_group(policy, group) {
             if let Some(point) = map.get(offer.shares, group_code(group)) {
                 if !valid_share(group, Client, point) {
                     return Error(IllegalParameter)
                 }
-                return Ok((group, clone(point)))
+                if let Some(suite) = choose_suite(policy, group, suites, offer.suites) {
+                    return Ok((group, clone(point), suite))
+                }
             }
         }
-    }
-    if let Some(_) = map.get(offer.shares, group_code(MlKem1024)) {
-        return Error(UnsupportedGroup)
     }
     Error(HandshakeFailure)
 }
@@ -292,7 +292,7 @@ pub fn accept_client_with_policy(
     mut tickets: Option[TicketServer],
     permit_early: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    let (group, peer) = choose_share(policy, offer)?
+    let (group, peer, fresh_suite) = choose_share(policy, offer, config.suites)?
     if let Some(psk) = offer.psk {
         if strict(policy.profile) && !psk.dhe {
             return Error(IllegalParameter)
@@ -300,7 +300,7 @@ pub fn accept_client_with_policy(
     }
     let peer_parameters = read_parameters(offer.parameters, Client, ids)?
     let alpn: Bytes = clone(config.protocol)
-    let ticket_enabled = if policy.profile == BridgeHybrid1 {
+    let ticket_enabled = if pq(group) {
         false
     } else if let None = config.client_pins {
         if let Some(_) = tickets {
@@ -330,7 +330,7 @@ pub fn accept_client_with_policy(
     }
     let (suite, selected, early_data) = match psk {
         Some(p) => (p.suite, Some(p.index), p.early_data),
-        None => (choose_suite(policy, config.suites, offer.suites)?, None, false),
+        None => (fresh_suite, None, false),
     }
     let (chain, alg) = match config.identity {
         Identity(chain: chain, alg: alg, ..) => (chain, alg),
@@ -344,11 +344,11 @@ pub fn accept_client_with_policy(
     if selected == None && !has_code(offer.signatures, signature_code(alg)?) {
         return Error(HandshakeFailure)
     }
-    let mut public: Bytes = list.with_capacity(share_size(group, Server))
-    let input = answer_server(group, take peer, random, mut public)?
     if selected == None && !permits_pinned_signature(policy.profile, signature_code(alg)?) {
         return Error(HandshakeFailure)
     }
+    let mut public: Bytes = list.with_capacity(share_size(group, Server))
+    let input = answer_server(group, take peer, random, mut public)?
     let initial = server_hello(draw_random(random), suite, group, public, selected)?
     let mut log = transcript()
     record(mut log, wire)
@@ -445,8 +445,10 @@ fn receive_hello(
     }
     h.suite = hello.suite
     if hello.retry {
-        if let Some(selected) = hello.group {
-            let group = classical_group(selected)
+        if pq(option.unwrap_or(hello.group, h.group)) && suite_code(hello.suite) != 0x1302 {
+            return Error(IllegalParameter)
+        }
+        if let Some(group) = hello.group {
             if group == h.group || !permits_group(h.policy, group) {
                 return Error(IllegalParameter)
             }
@@ -484,12 +486,13 @@ fn receive_hello(
         return Ok(())
     }
     match hello.group {
-        Some(group) if classical_group(group) == h.group => (),
+        Some(group) if group == h.group => (),
         _ => return Error(IllegalParameter),
     }
     let Some(take share) = replace(mut h.share, None) else {
         return Error(LocalFailure)
     }
+    h.ticket_enabled = !pq(h.group)
     let input = finish_client(take share, clone(hello.public))?
     record(mut h.log, wire)
     let keys = match hello.psk {
@@ -809,7 +812,9 @@ pub fn take_keys(mut h: Handshake) -> Option[schedule.Schedule] {
 
 fn receive_ticket(mut h: Handshake, body: Bytes, now: u64) -> Result[(), Error] {
     let ticket_body = read_session_ticket(body)?
-    if ticket_body.lifetime == 0 || ticket_body.lifetime > MAX_TICKET_LIFETIME {
+    if !h.ticket_enabled
+        || ticket_body.lifetime == 0
+        || ticket_body.lifetime > MAX_TICKET_LIFETIME {
         return Ok(())
     }
     let master = match h.master {

@@ -1,7 +1,7 @@
 // The Hirsel QUIC endpoint interop.py runs against quinn on loopback UDP (law Q4's
 // handshake and transfer halves, and Q16's client pins).
-// Usage: interop server CLIENT_PIN_HEX|none [N [retry]]
-//        interop client SERVER_PORT SERVER_PIN_HEX [N]
+// Usage: interop server CLIENT_PIN_HEX|none [N [retry|hybrid|mlkem1024]]
+//        interop client SERVER_PORT SERVER_PIN_HEX [N [hybrid|mlkem1024]]
 // With `retry`, the server answers every Initial without a token with a Retry.
 // With N > 0, a transfer: the client opens one bidirectional stream and sends N bytes of
 // pattern() with FIN; the server reads them all, then sends N bytes back with FIN; the
@@ -337,6 +337,16 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         Some(v) => result.unwrap(int.parse(string.from(v))),
         None => 0,
     }
+    let mode = match args.get(a, size_arg + 1) {
+        Some(v) => string.from(v),
+        None => "",
+    }
+    let profile: quic.handshake.TlsProfile = match mode {
+        "hybrid" => BridgeHybrid1,
+        "mlkem1024" => BridgeMlKem1024,
+        _ => Compatibility,
+    }
+    let policy = quic.handshake.TlsPolicy(profile: profile, epoch: 0, public_classical: false)
     let transfer = size > 0
     let limit = if transfer {
         120 * SECOND
@@ -360,7 +370,7 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         let port: u16 = result.unwrap(int.parse(argument(a, 1)))
         let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
         let c = result
-            .unwrap(quic.connect(
+            .unwrap(quic.connect_with_policy(
             mut e,
             host.mono_ns(clock),
             std.net.localhost(port),
@@ -368,6 +378,10 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
             pins(argument(a, 2)),
             None,
             transport(None, transfer),
+            None,
+            None,
+            false,
+            policy,
         ))
         if transfer {
             tr.conn = Some(c)
@@ -382,10 +396,6 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         }
         let (id, der) = identity(r)
         say(out, "certificate", digest_bytes(std.sha256.hash(der)))
-        let retry = match args.get(a, 3) {
-            Some(v) => string.from(v) == "retry",
-            None => false,
-        }
         let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
         list.push(
             mut profiles,
@@ -394,7 +404,10 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
                 transport: transport(take client_pins, transfer),
             ),
         )
-        result.unwrap(quic.endpoint(r, endpoint_config(r, retry), take profiles))
+        let mut listener = result
+            .unwrap(quic.endpoint(r, endpoint_config(r, mode == "retry"), take profiles))
+        result.unwrap(quic.set_tls_policy(mut listener, "hq-interop", policy))
+        take listener
     }
     let mut data: Bytes = list.with_capacity(16 * 2048)
     let mut packets: List[UdpPacket] = list.with_capacity(16)

@@ -40,36 +40,49 @@ fn classical_group(group: secret.Group) -> Group noalloc {
     }
 }
 
-fn provider_group(group: Group) -> Result[secret.Group, Error] noalloc {
+type ProviderGroup = Ecdh(secret.Group) | Kem(secret.PqGroup)
+
+fn provider_group(group: Group) -> ProviderGroup noalloc {
     match group {
-        X25519 => Ok(X25519),
-        P256 => Ok(P256),
-        X25519MlKem768 => Error(UnsupportedGroup),
-        MlKem1024 => Error(UnsupportedGroup),
+        X25519 => Ecdh(X25519),
+        P256 => Ecdh(P256),
+        X25519MlKem768 => Kem(X25519MlKem768),
+        MlKem1024 => Kem(MlKem1024),
     }
 }
 
-fn generate_share(group: Group, random: Random, mut out: Bytes) -> Result[secret.KeyShare, Error] {
-    let provider = provider_group(group)?
-    let key = secret.key_share(random, provider, mut out) ?=> |_| LocalFailure
-    Ok(take key)
+fn pq(group: Group) -> bool noalloc {
+    if let Kem(_) = provider_group(group) {
+        true
+    } else {
+        false
+    }
 }
 
-type ClientExchange {
-    group: Group,
-    key: secret.KeyShare
+fn peer_key_error(take e: KeyError) -> Error noalloc {
+    match e {
+        Invalid => IllegalParameter,
+        _ => LocalFailure,
+    }
 }
 
-/// The classical schedule API combines ECDH and HKDF after ServerHello has
-/// entered the transcript. Both inputs stay together until that call.
-type HandshakeInput {
-    key: secret.KeyShare,
-    peer: Bytes
-}
+type ClientExchange = ClassicalOffer(secret.KeyShare) | KemOffer(secret.ClientOffer)
+
+/// ECDH consumes the peer point at schedule creation. KEM consumes it at
+/// answer/finish and retains only the opaque, one-shot IKM until ServerHello.
+type HandshakeInput = Agreement(secret.KeyShare, Bytes) | KemInput(secret.HandshakeIkm)
 
 fn offer_client(group: Group, random: Random, mut out: Bytes) -> Result[ClientExchange, Error] {
-    let key = generate_share(group, random, mut out)?
-    Ok(ClientExchange(group: group, key: take key))
+    match provider_group(group) {
+        Ecdh(g) => {
+            let key = secret.key_share(random, g, mut out) ?=> |_| LocalFailure
+            Ok(ClassicalOffer(take key))
+        },
+        Kem(g) => {
+            let state = secret.offer_client(g, random, mut out) ?=> |_| LocalFailure
+            Ok(KemOffer(take state))
+        },
+    }
 }
 
 fn answer_server(
@@ -81,14 +94,24 @@ fn answer_server(
     if !valid_share(group, Client, peer) {
         return Error(IllegalParameter)
     }
-    let key = generate_share(group, random, mut out)?
-    Ok(HandshakeInput(key: take key, peer: take peer))
+    match provider_group(group) {
+        Ecdh(g) => {
+            let key = secret.key_share(random, g, mut out) ?=> |_| LocalFailure
+            Ok(Agreement(take key, take peer))
+        },
+        Kem(g) => {
+            let ikm = secret.answer_server(g, peer, random, mut out) ?=> peer_key_error
+            Ok(KemInput(take ikm))
+        },
+    }
 }
 
 fn finish_client(take state: ClientExchange, take peer: Bytes) -> Result[HandshakeInput, Error] {
-    if !valid_share(state.group, Server, peer) {
-        return Error(IllegalParameter)
+    match take state {
+        ClassicalOffer(take k) => Ok(Agreement(take k, take peer)),
+        KemOffer(take offer) => {
+            let ikm = secret.finish_client(take offer, peer) ?=> peer_key_error
+            Ok(KemInput(take ikm))
+        },
     }
-    let ClientExchange(key: take key, ..) = take state
-    Ok(HandshakeInput(key: take key, peer: take peer))
 }

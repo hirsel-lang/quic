@@ -100,10 +100,10 @@ def build_quinn(args):
     (crate / 'Cargo.toml').write_text(
         '[package]\nname = "hirsel_interop"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n\n'
         f'[dependencies]\nquinn = {{ path = "{quinn}/quinn" }}\n'
-        f'quinn-proto = {{ path = "{quinn}/quinn-proto", default-features = false, features = ["rustls-ring"] }}\n'
-        'rustls = { version = "0.23.5", default-features = false, features = ["std", "ring"] }\n'
+        f'quinn-proto = {{ path = "{quinn}/quinn-proto", default-features = false, features = ["rustls-ring", "__rustls-post-quantum-test"] }}\n'
+        'rustls = { version = "0.23.5", default-features = false, features = ["std", "ring", "aws_lc_rs"] }\n'
         'ring = "0.17"\ntokio = { version = "1.28.1", features = ["rt", "macros", "time"] }\n\n[workspace]\n')
-    subprocess.run(['cargo', 'build', '-j8', '--quiet'], cwd=crate, check=True,
+    subprocess.run(['cargo', 'build', '-j2', '--quiet'], cwd=crate, check=True,
                    env=os.environ | {'CARGO_TARGET_DIR': str(crate / 'target')})
     return crate / 'target/debug/hirsel_interop'
 
@@ -209,7 +209,9 @@ def run_case(hirsel, quinn, certs, case):
     end = time.monotonic() + (TRANSFER_DEADLINE if size else DEADLINE)
     extra = ['transfer', size] if size else []
     ours_extra = [size] if size else []
-    if case.get('retry'):
+    if 'profile' in case:
+        ours_extra = [size, case['profile']]
+    elif case.get('retry'):
         ours_extra = [size, 'retry']
     started = time.monotonic()
     children = []
@@ -246,6 +248,9 @@ def run_case(hirsel, quinn, certs, case):
         else:
             # quinn's own view: its handshake completed with our ALPN.
             peer.expect(r'^connected$', end)
+            negotiated = peer.expect(r'^negotiated (\w+) (\w+)$', end).groups()
+            if negotiated != (case['group'], case['suite']):
+                raise AssertionError(f'rustls negotiated {negotiated}')
             if (alpn := peer.expect(r'^alpn (.*)$', end)[1]) != ALPN:
                 raise AssertionError(f'quinn negotiated ALPN {alpn!r}')
             if (alpn := ours.expect(r'^connected (.*)$', end)[1]) != ALPN:
@@ -280,6 +285,11 @@ def off_by_one_bit(pin):
 
 
 CASES = [
+    {'name': f'PQ {group}, quinn {role} / hirsel {other}', 'quinn': role,
+     'suite': 'TLS13_AES_256_GCM_SHA384', 'group': group, 'profile': profile}
+    for group, profile in [('X25519MLKEM768', 'hybrid'), ('MLKEM1024', 'mlkem1024')]
+    for role, other in [('client', 'server'), ('server', 'client')]
+] + [
     {'name': 'quinn client / hirsel server, AES-128-GCM, X25519', 'quinn': 'client',
      'suite': 'TLS13_AES_128_GCM_SHA256', 'group': 'X25519'},
     {'name': 'quinn client / hirsel server, AES-256-GCM, P-256', 'quinn': 'client',

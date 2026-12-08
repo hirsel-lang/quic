@@ -1,6 +1,11 @@
 pub type Group: key = X25519 | P256 | X25519MlKem768 | MlKem1024
 
-pub type TlsProfile: key = Compatibility | BridgeHybrid1 | OwnedHybrid1 | PublicWeb1
+pub type TlsProfile: key =
+    Compatibility
+    | BridgeHybrid1
+    | BridgeMlKem1024
+    | OwnedHybrid1
+    | PublicWeb1
 
 /// Route configuration shared by the dialer and listener. The epoch scopes PSKs.
 pub type TlsPolicy {
@@ -15,17 +20,19 @@ pub fn compatibility() -> TlsPolicy {
 }
 
 fn strict(profile: TlsProfile) -> bool noalloc {
-    profile == BridgeHybrid1 || profile == OwnedHybrid1
+    profile == BridgeHybrid1 || profile == BridgeMlKem1024 || profile == OwnedHybrid1
 }
 
+// Ordered for public preference, and filtered for each locally chosen route.
+const GROUPS: Inline[Group, 4] = [X25519MlKem768, MlKem1024, X25519, P256]
+
 fn permits_group(p: TlsPolicy, group: Group) -> bool noalloc {
-    match group {
-        X25519MlKem768 => p.profile != Compatibility,
-        _ if group == X25519
-            || group
-                == P256 => p.profile == Compatibility
-            || (p.profile == PublicWeb1 && p.public_classical),
-        _ => false,
+    match p.profile {
+        Compatibility => !pq(group),
+        BridgeHybrid1 => group == X25519MlKem768,
+        OwnedHybrid1 => group == X25519MlKem768,
+        BridgeMlKem1024 => group == MlKem1024,
+        PublicWeb1 => group == X25519MlKem768 || (p.public_classical && !pq(group)),
     }
 }
 
@@ -35,12 +42,12 @@ fn permits_suite(p: TlsPolicy, suite: schedule.Suite13) -> bool noalloc {
         || (p.profile == PublicWeb1 && p.public_classical)
 }
 
-// OwnedHybrid1 requires private PQ PKIX. A future KEM provider alone cannot
-// authorize the pinned certificate path for that profile.
+// OwnedHybrid1 requires private PQ PKIX; a PQ exchange does not authorize pins.
 fn permits_pinned_signature(p: TlsProfile, scheme: u16) -> bool noalloc {
     match p {
         OwnedHybrid1 => false,
-        BridgeHybrid1 => scheme == ED25519_CODE || scheme == ECDSA_P256_CODE,
+        _ if p == BridgeHybrid1
+            || p == BridgeMlKem1024 => scheme == ED25519_CODE || scheme == ECDSA_P256_CODE,
         _ => true,
     }
 }
@@ -51,6 +58,7 @@ fn profile_code(p: TlsProfile) -> u64 noalloc {
         BridgeHybrid1 => 1,
         OwnedHybrid1 => 2,
         PublicWeb1 => 3,
+        BridgeMlKem1024 => 4,
     }
 }
 

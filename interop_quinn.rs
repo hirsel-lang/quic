@@ -144,7 +144,15 @@ impl ServerCertVerifier for Pinned {
 }
 
 fn provider(suite: &str, group: &str) -> Arc<CryptoProvider> {
-    let mut p = ring::default_provider();
+    let mut p = match group {
+        "X25519MLKEM768" | "MLKEM1024" => {
+            use rustls::crypto::aws_lc_rs;
+            let mut p = aws_lc_rs::default_provider();
+            p.kx_groups = aws_lc_rs::ALL_KX_GROUPS.to_vec();
+            p
+        }
+        _ => ring::default_provider(),
+    };
     p.cipher_suites.retain(|s| format!("{:?}", s.suite()) == suite);
     p.kx_groups.retain(|g| format!("{:?}", g.name()) == group);
     assert!(p.cipher_suites.len() == 1 && p.kx_groups.len() == 1, "unknown suite {suite} or group {group}");
@@ -186,6 +194,8 @@ fn report_connected(conn: &quinn::Connection) {
     println!("connected");
     let data = conn.handshake_data().unwrap().downcast::<HandshakeData>().unwrap();
     println!("alpn {}", String::from_utf8_lossy(&data.protocol.unwrap_or_default()));
+    let suite = data.cipher_suite.unwrap().downcast::<rustls::CipherSuite>().unwrap();
+    println!("negotiated {:?} {suite:?}", data.negotiated_key_exchange_group);
 }
 
 async fn client(args: &[String], transfer: Option<usize>) {

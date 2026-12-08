@@ -46,7 +46,17 @@ fn derive_keys(
     take input: HandshakeInput,
     log: Transcript,
 ) -> Result[schedule.Schedule, Error] {
-    let HandshakeInput(key: take key, peer: public) = take input
+    let (take key, public) = match take input {
+        Agreement(take k, take peer) => (take k, take peer),
+        KemInput(take ikm) => {
+            let keys = schedule.tls13_pq(Quic(suite), side, take ikm, transcript_hash(log, suite))
+                ?=> |e| match e {
+                    Invalid => IllegalParameter,
+                    _ => LocalFailure,
+                }
+            return Ok(take keys)
+        },
+    }
     match schedule.tls13(Quic(suite), side, take key, public, transcript_hash(log, suite)) {
         Ok(take s) => Ok(take s),
         Error((error, take returned)) => {
@@ -98,7 +108,9 @@ fn derive_psk_keys(
     take input: HandshakeInput,
     log: Transcript,
 ) -> Result[schedule.Schedule, Error] {
-    let HandshakeInput(key: take key, peer: public) = take input
+    let Agreement(take key, public) = take input else {
+        return Error(IllegalParameter)
+    }
     match tls.handshake_psk(
         Quic(suite),
         early,

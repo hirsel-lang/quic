@@ -284,11 +284,15 @@ fn client_hello(
     list.append(mut body, b"\x01\x00")
     let mut ext: Bytes = list.new()
     extension(mut ext, SUPPORTED_VERSIONS, b"\x02\x03\x04")?
-    if permits_group(policy, X25519) {
-        extension(mut ext, SUPPORTED_GROUPS, b"\x00\x04\x00\x1d\x00\x17")?
-    } else {
-        extension(mut ext, SUPPORTED_GROUPS, b"\x00\x02\x11\xec")?
+    let mut groups: Bytes = list.new()
+    for g in GROUPS {
+        if permits_group(policy, g) {
+            list.put_word_be(mut groups, group_code(g))
+        }
     }
+    let mut supported: Bytes = list.new()
+    push_vector(mut supported, groups, 2)?
+    extension(mut ext, SUPPORTED_GROUPS, supported)?
     extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
     if list.len(name) > 0 {
         extension(mut ext, SERVER_NAME, name_bytes(name)?)?
@@ -332,7 +336,7 @@ fn client_hello(
 
 pub type ServerHello {
     suite: schedule.Suite13,
-    group: Option[secret.Group],
+    group: Option[Group],
     public: Bytes,
     retry: bool,
     cookie: Option[Bytes],
@@ -406,7 +410,10 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
                 bytes_at(data, point)
             }
             exact(share)?
-            (Some(provider_group(group)?), take key)
+            if pq(group) && suite_code(suite) != 0x1302 {
+                return Error(IllegalParameter)
+            }
+            (Some(group), take key)
         },
         None if retry && cookie != None => (None, b""),
         None => return Error(MissingExtension),

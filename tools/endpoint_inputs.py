@@ -22,7 +22,7 @@ def exported(compiler, package):
                          capture_output=True, text=True)
     if out.returncode:
         raise SystemExit(f'{package}/hirsel.hcfg: {out.stdout}{out.stderr}')
-    description = json.loads(out.stdout)
+    description = json.loads(out.stdout)['result']
     if description['root'] != 'pkg_v1.Package':
         raise SystemExit(f'{package}/hirsel.hcfg: expected a pkg_v1.Package')
     return description['value']

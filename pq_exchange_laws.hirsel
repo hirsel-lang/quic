@@ -1,0 +1,331 @@
+fn pq_routes() -> Inline[(handshake.TlsProfile, handshake.Group), 2] {
+    [(BridgeHybrid1, X25519MlKem768), (BridgeMlKem1024, MlKem1024)]
+}
+
+fn pq_policy(profile: handshake.TlsProfile) -> handshake.TlsPolicy {
+    handshake.TlsPolicy(profile: profile, epoch: 5, public_classical: false)
+}
+
+fn flight_bytes(f: FlightPackets) -> u64 {
+    let mut n = 0u64
+    for output in f.packets {
+        if let Transmit(len: len, ..) = output {
+            assert(len <= 1200)
+            n += len
+        }
+    }
+    n
+}
+
+/// Actual datagrams: hold back client ACKs and Handshake packets after the
+/// multi-packet Initial. The 20 KiB certificate flight cannot fit the 3× credit.
+@test
+fn pq_endpoint_handshakes(random: Random) -> Result[(), ()] {
+    for (profile, group) in pq_routes() {
+        let policy = pq_policy(profile)
+        let mut tr = long_idle()
+        tr.client_pins = Some(cert_pin(rotated_digest()))
+        let mut server = result
+            .unwrap(quic.endpoint(random, endpoint_config(), serving(large_identity(), take tr)))
+        result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
+        let mut client = result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
+        let id = result
+            .unwrap(quic.connect_with_policy(
+            mut client,
+            0,
+            SERVER_ADDR,
+            "server",
+            cert_pin(old_digest()),
+            Some(p256_identity_for(true, "sign(p256)")),
+            long_idle(),
+            None,
+            None,
+            false,
+            policy,
+        ))
+        let mut se: List[quic.Event] = list.new()
+        let mut ce: List[quic.Event] = list.new()
+        let mut received = 0u64
+        for i in 0u64 .. 20 {
+            let flight = ticket_flight(mut client, i * MS)
+            received += flight_bytes(flight)
+            ticket_deliver(flight, mut server, CLIENT_ADDR, i * MS, mut se)
+        }
+        let credit = 3 * received
+        assert(received >= 2400 && credit < 20480)
+        let mut sent = 0u64
+        for i in 20u64 .. 40 {
+            let flight = ticket_flight(mut server, i * MS)
+            sent += flight_bytes(flight)
+            assert(sent <= credit)
+            ticket_deliver(flight, mut client, SERVER_ADDR, i * MS, mut ce)
+        }
+        assert(sent > 1200 && option.is_none(quic.peer_evidence(client, id)))
+        for i in 40u64 .. 240 {
+            let at = i * MS
+            quic.timeout(mut client, mut ce, at)
+            quic.timeout(mut server, mut se, at)
+            pipe(mut client, mut server, CLIENT_ADDR, at, mut se)
+            pipe(mut server, mut client, SERVER_ADDR, at, mut ce)
+        }
+        let client_saw = option.unwrap(quic.peer_evidence(client, id))
+        assert_pq_evidence(client_saw, profile, group)
+        let mut authenticated = false
+        for event in se {
+            if let Connected(c: peer, ..) = event {
+                assert_pq_evidence(option.unwrap(quic.peer_evidence(server, peer)), profile, group)
+                authenticated = true
+            }
+        }
+        assert(authenticated)
+    }
+    Ok(())
+}
+
+fn assert_pq_evidence(
+    e: handshake.PeerEvidence,
+    profile: handshake.TlsProfile,
+    group: handshake.Group,
+) {
+    assert(e.profile == profile && e.group == group && e.tls_version == 0x0304 && e.alpn == b"h3")
+    assert(
+        e.authentication == Pinned
+            && e.validation == PinVerified
+            && e.leaf_signature == Scheme(0x0403),
+    )
+    if let Aes256GcmSha384 = e.suite {} else {
+        fail("PQ suite")
+    }
+    assert(!e.early_data && !e.resumed)
+}
+
+fn hello_hash(wire: Bytes) -> Bytes {
+    let mut hash: Bytes = list.with_capacity(48)
+    for b in std.sha384.hash(wire) {
+        list.push(mut hash, b)
+    }
+    take hash
+}
+
+/// A cookie-only HRR changes no share. The independent peer hashes a flat
+/// RFC 8446 message_hash(CH1) || HRR || CH2, signs CertificateVerify and
+/// verifies the client's Finished. It never uses the client's transcript API.
+fn pq_retry_peer(
+    random: Random,
+    profile: handshake.TlsProfile,
+    g: secret.PqGroup,
+    code: u16,
+    reply_len: u64,
+    alter: bool,
+) {
+    let policy = pq_policy(profile)
+    let (
+        take state,
+        first,
+    ) = result
+        .unwrap(handshake.start_client_with_policy(
+        random,
+        config_client(cert_pin(ed_digest()), None),
+        policy,
+        None,
+        0,
+        false,
+    ))
+    let mut client = take state
+    let retry = hex_bytes(
+        b"020000370303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c00130200000f002b00020304002c00050003687272",
+    )
+    let second = result.unwrap(handshake.receive(mut client, Initial, server_ids(), retry))
+    let original = result.unwrap(handshake.read_offer(first.initial))
+    let offer = result.unwrap(handshake.read_offer(second.initial))
+    let point = option.unwrap(map.get(offer.shares, code))
+    let first_share = option.unwrap(map.get(original.shares, code))
+    assert(point == first_share)
+    let end = list.len(second.initial)
+    assert(list.slice(second.initial, end - 9, end) == b"\x00\x2c\x00\x05\x00\x03hrr")
+    let mut log: Bytes = b"\xfe\x00\x00\x30"
+    list.append(mut log, hello_hash(first.initial))
+    list.append(mut log, retry)
+    list.append(mut log, second.initial)
+    let mut reply: Bytes = list.with_capacity(reply_len)
+    let ikm = result.unwrap(secret.answer_server(g, point, random, mut reply))
+    let mut hello: Bytes = b"\x02"
+    u24(mut hello, 54 + reply_len)
+    list.append(mut hello, list.slice(reference_server_hello(), 4, 39))
+    list.append(mut hello, b"\x13\x02\x00")
+    write_size(mut hello, 14 + reply_len)
+    list.append(mut hello, b"\x00\x2b\x00\x02\x03\x04\x00\x33")
+    write_size(mut hello, 4 + reply_len)
+    list.put_word_be(mut hello, code)
+    write_size(mut hello, reply_len)
+    let ct_at = list.len(hello)
+    list.append(mut hello, reply)
+    list.append(mut log, hello)
+    let keys = result
+        .unwrap(schedule.tls13_pq(Quic(Aes256GcmSha384), Server, take ikm, hello_hash(log)))
+    if alter {
+        hello[ct_at] ^= 1
+    }
+    let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), hello))
+    let fixture = reference_ed_flight()
+    let mut at = 0u64
+    for _ in 0u64 .. 2 {
+        let start = at
+        let _ = result.unwrap(handshake.read_message(fixture, mut at))
+        let _ = result
+            .unwrap(handshake.receive(
+            mut client,
+            Handshake,
+            server_ids(),
+            list.slice(fixture, start, at),
+        ))
+    }
+    list.append(mut log, list.slice(fixture, 0, at))
+    let Identity(key: key, ..) = ed25519_identity("tls_serve")
+    let mut cv: Bytes = list.with_capacity(72)
+    list.append(mut cv, b"\x0f\x00\x00\x44\x08\x07\x00\x40")
+    let _ = result
+        .unwrap(secret.sign_tls_server_verify(key, Ed25519, random, hello_hash(log), mut cv))
+    let verified = handshake.receive(mut client, Handshake, server_ids(), cv)
+    if alter {
+        if let Error(DecryptError) = verified {} else {
+            fail("altered KEM ciphertext authenticated")
+        }
+        assert(
+            option.is_none(handshake.peer_evidence(client))
+                && option.is_none(handshake.take_keys(mut client)),
+        )
+        return
+    }
+    let _ = result.unwrap(take verified)
+    list.append(mut log, cv)
+    let mut finished: Bytes = list.with_capacity(52)
+    list.append(mut finished, b"\x14\x00\x00\x30")
+    let _ = result.unwrap(schedule.finished(keys, Server, hello_hash(log), mut finished))
+    let ack = result.unwrap(handshake.receive(mut client, Handshake, server_ids(), finished))
+    list.append(mut log, finished)
+    assert(list.len(ack.encrypted) == 52 && handshake.connected(client))
+    assert(result
+        .unwrap(schedule.verify_finished(
+        keys,
+        Client,
+        hello_hash(log),
+        list.slice(ack.encrypted, 4, 52),
+    )))
+}
+
+@test
+fn pq_retry_and_transcript_tamper(random: Random) -> Result[(), ()] {
+    for alter in [false, true] {
+        pq_retry_peer(random, BridgeHybrid1, X25519MlKem768, 0x11ec, 1120, alter)
+        pq_retry_peer(random, BridgeMlKem1024, MlKem1024, 0x0202, 1568, alter)
+    }
+    Ok(())
+}
+
+@test
+fn pq_downgrade_refusals(random: Random) -> Result[(), ()] {
+    for (profile, group) in pq_routes() {
+        let policy = pq_policy(profile)
+        let (
+            take pending,
+            first,
+        ) = result
+            .unwrap(handshake.start_client_with_policy(
+            random,
+            config_client(cert_pin(old_digest()), None),
+            policy,
+            None,
+            0,
+            false,
+        ))
+        let mut client = take pending
+        if let Error(
+            IllegalParameter,
+        ) = handshake.receive(mut client, Initial, server_ids(), reference_retry()) {} else {
+            fail("classical retry on strict route")
+        }
+        assert(option.is_none(handshake.peer_evidence(client)))
+        let mut tickets: Option[handshake.TicketServer] = None
+        let mut config = config_server(false, None)
+        list.push(mut config.suites, ChaCha20Poly1305Sha256)
+        let offer = result.unwrap(handshake.read_offer(first.initial))
+        assert(list.len(offer.groups) == 1 && offer.groups[0] == handshake.group_code(group))
+        assert(list.len(offer.suites) == 1 && offer.suites[0] == 0x1302)
+        if let Error(
+            HandshakeFailure,
+        ) = handshake.accept_client_with_policy(
+            random,
+            config,
+            policy,
+            client_ids(),
+            first.initial,
+            offer,
+            mut tickets,
+            false,
+        ) {} else {
+            fail("no common PQ cipher")
+        }
+    }
+    // Public policy can authorize SHA-256 with classical groups, never with KEM.
+    let public = handshake.TlsPolicy(profile: PublicWeb1, epoch: 0, public_classical: true)
+    for code in [0x01u8, 0x03u8] {
+        let (
+            take pending,
+            first,
+        ) = result
+            .unwrap(handshake.start_client_with_policy(
+            random,
+            config_client(cert_pin(old_digest()), None),
+            public,
+            None,
+            0,
+            false,
+        ))
+        let mut client = take pending
+        let mut config = config_server(false, None)
+        let mut tickets: Option[handshake.TicketServer] = None
+        let offer = result.unwrap(handshake.read_offer(first.initial))
+        if let Error(
+            HandshakeFailure,
+        ) = handshake.accept_client_with_policy(
+            random,
+            config,
+            public,
+            client_ids(),
+            first.initial,
+            offer,
+            mut tickets,
+            false,
+        ) {} else {
+            fail("public server paired its SHA-256 cipher with the only offered share, a KEM")
+        }
+        list.push(mut config.suites, Aes256GcmSha384)
+        let (
+            _,
+            flight,
+        ) = result
+            .unwrap(handshake.accept_client_with_policy(
+            random,
+            config,
+            public,
+            client_ids(),
+            first.initial,
+            offer,
+            mut tickets,
+            false,
+        ))
+        let mut bad = clone(flight.initial)
+        bad[40] = code
+        if let Error(
+            IllegalParameter,
+        ) = handshake.receive(mut client, Initial, server_ids(), bad) {} else {
+            fail("PQ negotiated SHA-256")
+        }
+        if let Ok(_) = handshake.handshake_opener(client) {
+            fail("refused client installed handshake keys")
+        }
+        assert(option.is_none(handshake.peer_evidence(client)))
+    }
+    Ok(())
+}

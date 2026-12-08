@@ -194,7 +194,10 @@ fn certificate_chain_admission() -> Result[(), ()] {
 
 @test
 fn strict_routes_refuse_classical_handshakes() -> Result[(), ()] {
-    let profiles: Inline[handshake.TlsProfile, 3] = [BridgeHybrid1, OwnedHybrid1, PublicWeb1]
+    let profiles: Inline[
+        handshake.TlsProfile,
+        4,
+    ] = [BridgeHybrid1, BridgeMlKem1024, OwnedHybrid1, PublicWeb1]
     for profile in profiles {
         let policy = handshake.TlsPolicy(profile: profile, epoch: 5, public_classical: false)
         let mut client = qs3_client()
@@ -216,23 +219,6 @@ fn strict_routes_refuse_classical_handshakes() -> Result[(), ()] {
             ) {} else {
                 fail("owned dial permitted early data")
             }
-        }
-        if let Error(
-            Handshake(UnsupportedGroup),
-        ) = quic.connect_with_policy(
-            mut client,
-            0,
-            SERVER_ADDR,
-            "server",
-            cert_pin(old_digest()),
-            None,
-            long_idle(),
-            None,
-            None,
-            false,
-            policy,
-        ) {} else {
-            fail("PQ route emitted an unavailable key share")
         }
         let mut server = qs3_server(None)
         result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
@@ -415,9 +401,9 @@ fn role_specific_key_shares() -> Result[(), ()] {
         assert(list.len(share) == size && share[size - 1] == 73)
     }
     // RFC 8446 ServerHello body through compression, then supported_versions
-    // and a replacement key_share. Decode validates the server width before
-    // reporting the missing runtime provider.
-    let server = reference_server_hello()
+    // and a replacement key_share. The decoder uses the server's width.
+    let mut server = reference_server_hello()
+    server[40] = 2
     let replies: Inline[(u16, u64), 3] = [(0x11ec, 1120), (0x0202, 1568), (0x11ec, 1216)]
     for (code, size) in replies {
         let mut body: Bytes = clone(list.slice(server, 4, 42))
@@ -428,9 +414,14 @@ fn role_specific_key_shares() -> Result[(), ()] {
         write_size(mut body, size)
         list.fill(mut body, size, 73)
         match handshake.read_server_hello(body) {
-            Error(UnsupportedGroup) if size != 1216 => (),
+            Ok(
+                h,
+            ) if size
+                != 1216 => assert(
+                handshake.group_code(option.unwrap(h.group)) == code && list.len(h.public) == size,
+            ),
             Error(IllegalParameter) if size == 1216 => (),
-            _ => fail("server key share used the wrong role or provider"),
+            _ => fail("server key share used the wrong group or width"),
         }
     }
     let policy = handshake.TlsPolicy(profile: OwnedHybrid1, epoch: 0, public_classical: false)
@@ -458,7 +449,7 @@ fn role_specific_key_shares() -> Result[(), ()] {
             mut tickets,
             true,
         ) {
-            Error(UnsupportedGroup) if i == 0 => (),
+            Error(HandshakeFailure) if i == 0 => (),
             Error(IllegalParameter) if i != 0 => (),
             _ => fail("KEM role, PSK mode or provider refusal changed"),
         }
