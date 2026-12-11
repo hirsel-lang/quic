@@ -106,7 +106,7 @@ fn amp_end(take plan: AmpEnd) -> AmpTrace waits {
         }
         let at = host.mono_ns(clock)
         for p in packets {
-            let UdpPacket(peer, at: start, len, truncated, ecn) = p
+            let UdpPacket(peer, at: start, len, truncated, ecn, ..) = p
             if !client && !truncated {
                 list.push(mut trace.steps, len)
                 quic.receive_datagram(mut e, mut events, at, peer, ecn, mut data, start, len)

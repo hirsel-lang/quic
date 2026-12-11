@@ -439,7 +439,7 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         }
         let at = host.mono_ns(clock)
         for p in packets {
-            let UdpPacket(peer, at: start, len, truncated, ecn) = p
+            let UdpPacket(peer, at: start, len, truncated, ecn, ..) = p
             if !truncated {
                 quic.receive_datagram(mut e, mut events, at, peer, ecn, mut data, start, len)
             }

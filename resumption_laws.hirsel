@@ -477,7 +477,7 @@ fn receive_sim_flight(
     let n = result.unwrap(host.udp_recv(mut socket, mut wire, mut packets, At(clock, 200 * MS)))
     assert(n > 0)
     for p in packets {
-        let UdpPacket(peer, at, len, truncated, ecn) = p
+        let UdpPacket(peer, at, len, truncated, ecn, ..) = p
         assert(!truncated)
         quic.receive_datagram(mut e, mut events, host.mono_ns(clock), peer, ecn, mut wire, at, len)
     }

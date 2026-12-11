@@ -63,7 +63,7 @@ fn bbr_relay(take plan: BbrTestEnd) -> u64 waits {
         }
         let at = host.mono_ns(clock)
         for packet in packets {
-            let UdpPacket(peer, at: start, len, truncated, ecn) = packet
+            let UdpPacket(peer, at: start, len, truncated, ecn, ..) = packet
             if truncated {
                 fail("bottleneck datagram was truncated")
             }

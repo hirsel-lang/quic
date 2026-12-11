@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/quic",
-    version: "1.3.1",
+    version: "1.3.2",
     min_hirsel: "0.5.0",
     description: Some("QUIC v1 (RFC 9000) transport with TLS 1.3 packet protection, loss recovery, and BBRv2."),
     topics: Some(["quic", "tls", "transport", "networking", "rfc9000"]),

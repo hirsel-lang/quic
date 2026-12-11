@@ -120,7 +120,7 @@ fn receive_batch(
 ) {
     e.datagram_room = datagram_room(e, events)
     for p in packets {
-        let UdpPacket(peer, at: start, len, truncated, ecn) = p
+        let UdpPacket(peer, at: start, len, truncated, ecn, ..) = p
         if truncated {
             drop_truncated(mut e)
         } else {
