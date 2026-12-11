@@ -1,3 +1,5 @@
+//! QUIC v1 client and server endpoints, connection management, streams, and datagrams.
+
 pub type CidPolicy: cross {
     active_cids: u64,
     cid_len: u8,

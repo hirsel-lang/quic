@@ -1,3 +1,5 @@
+//! QUIC v1 packet header, frame, transport parameter, and varint wire codecs.
+
 pub type AckRange: key {
     smallest: u64,
     largest: u64

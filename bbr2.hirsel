@@ -1,3 +1,5 @@
+//! QUIC loss detection, RTT estimation, pacing, and congestion control (RFC 9002 and BBRv2).
+
 // draft-cardwell-iccrg-bbr-congestion-control-02. Bytes and monotonic
 // nanoseconds at the recovery boundary, bytes per second in the path model.
 const BBR_SECOND: u64 = 1000000000
