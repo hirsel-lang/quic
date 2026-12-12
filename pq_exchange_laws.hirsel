@@ -329,3 +329,167 @@ fn pq_downgrade_refusals(random: Random) -> Result[(), ()] {
     }
     Ok(())
 }
+
+// A KEM ClientHello spans paced Initial datagrams. Advance the clock
+// through the handshake and any post-handshake ticket flight.
+fn finish_pq_dial(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    now: u64,
+    c: quic.ConnectionHandle,
+    profile: handshake.TlsProfile,
+    group: handshake.Group,
+) -> quic.ConnectionHandle {
+    let mut se: List[quic.Event] = list.new()
+    let mut ce: List[quic.Event] = list.new()
+    for i in 0u64 .. 20 {
+        run_at(mut client, mut server, now + i * MS, mut se, mut ce)
+    }
+    assert(list.len(se) == 1 && list.len(ce) == 1)
+    assert(connected_peer(ce[0]) == c)
+    assert_pq_evidence(option.unwrap(quic.peer_evidence(client, c)), profile, group)
+    assert(option.is_none(quic.take_session_ticket(mut client, c)))
+    connected_peer(se[0])
+}
+
+/// Exercise the same acknowledged key phases and exact stream payloads as Q13,
+/// with a host-random KEM and SHA-384 application traffic secrets.
+@test
+fn pq_key_updates_both_directions(random: Random) -> Result[(), ()] {
+    for (profile, group) in pq_routes() {
+        let policy = pq_policy(profile)
+        let mut server = result
+            .unwrap(quic.endpoint(
+            random,
+            endpoint_config(),
+            serving(p256_identity(false), key_transport()),
+        ))
+        result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
+        let mut client = ticket_client(random)
+        let c = result
+            .unwrap(quic.connect_with_policy(
+            mut client,
+            0,
+            SERVER_ADDR,
+            "server",
+            cert_pin(old_digest()),
+            None,
+            key_transport(),
+            None,
+            None,
+            false,
+            policy,
+        ))
+        let s = finish_pq_dial(mut client, mut server, 0, c, profile, group)
+        updates_both_ways(mut client, mut server, c, s, 20 * MS)
+    }
+    Ok(())
+}
+
+/// A usable classical ticket, the same leaf, name, ALPN and issuer keys
+/// must still lead to fresh pinned authentication on either bridge.
+@test
+fn pq_reconnect_requires_fresh_exchange(random: Random) -> Result[(), ()] {
+    let key = result.unwrap(secret.ticket_key(random))
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut issuer = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+    let saved = initial_ticket(mut issuer, random, 0)
+    for (profile, group) in pq_routes() {
+        let policy = pq_policy(profile)
+        let mut server = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+        result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
+        let mut client = ticket_client(random)
+        let now = 40 * MS
+        for early in [true, false] {
+            let dial = quic.connect_with_policy(
+                mut client,
+                now,
+                SERVER_ADDR,
+                "server",
+                cert_pin(old_digest()),
+                None,
+                ticket_transport("h3"),
+                None,
+                Some(handshake.share_session_for_law(saved)),
+                early,
+                policy,
+            )
+            if early {
+                if let Error(Handshake(EarlyDataForbidden)) = dial {} else {
+                    fail("strict PQ reconnect accepted 0-RTT")
+                }
+                assert(list.len(ticket_flight(mut client, now).wire) == 0)
+                continue
+            }
+            let c = result.unwrap(dial)
+            if let Error(StreamState) = quic.open(mut client, c, true) {} else {
+                fail("classical ticket enabled an early PQ stream")
+            }
+            let _ = finish_pq_dial(mut client, mut server, now, c, profile, group)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn pq_forbids_psk_selection(random: Random) -> Result[(), ()] {
+    for (profile, _) in pq_routes() {
+        let policy = pq_policy(profile)
+        let (
+            take pending,
+            first,
+        ) = result
+            .unwrap(handshake.start_client_with_policy(
+            random,
+            config_client(cert_pin(old_digest()), None),
+            policy,
+            None,
+            0,
+            false,
+        ))
+        let offer = result.unwrap(handshake.read_offer(first.initial))
+        assert(option.is_none(offer.psk) && !offer.early_data)
+        let mut config = config_server(false, None)
+        list.push(mut config.suites, Aes256GcmSha384)
+        let mut tickets: Option[handshake.TicketServer] = None
+        let (
+            _,
+            flight,
+        ) = result
+            .unwrap(handshake.accept_client_with_policy(
+            random,
+            config,
+            policy,
+            client_ids(),
+            first.initial,
+            offer,
+            mut tickets,
+            true,
+        ))
+        // Keep the genuine ServerHello through compression, then extend the
+        // extensions vector with pre_shared_key selecting identity zero.
+        let end = list.len(flight.initial)
+        let mut wire: Bytes = b"\x02"
+        u24(mut wire, end - 4 + 6)
+        list.append(mut wire, list.slice(flight.initial, 4, 42))
+        write_size(mut wire, end - 44 + 6)
+        list.append(mut wire, list.slice(flight.initial, 44, end))
+        list.append(mut wire, b"\x00\x29\x00\x02\x00\x00")
+        if let Error(
+            IllegalParameter,
+        ) = handshake.read_server_hello(list.slice(wire, 4, end + 6)) {} else {
+            fail("PQ ServerHello accepted a PSK")
+        }
+        let mut client = take pending
+        if let Error(
+            IllegalParameter,
+        ) = handshake.receive(mut client, Initial, server_ids(), wire) {} else {
+            fail("PQ client accepted a PSK")
+        }
+        assert(option.is_none(handshake.peer_evidence(client)))
+        if let Ok(_) = handshake.handshake_opener(client) {
+            fail("PQ client installed PSK handshake keys")
+        }
+    }
+    Ok(())
+}

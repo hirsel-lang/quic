@@ -532,9 +532,7 @@ fn quic_wire_gen() -> std.prop.Gen[Bytes] {
                 take out
             },
             fn(b: Bytes, mut out: String) {
-                string.push(mut out, "quic_frame_wire(len=")
-                string.push_u64(mut out, list.len(b))
-                string.push(mut out, ")")
+                string.push(mut out, "quic_frame_wire(len=\(list.len(b)))")
             },
         ),
     )
@@ -583,9 +581,7 @@ fn quic_wire_gen() -> std.prop.Gen[Bytes] {
                 take out
             },
             fn(b: Bytes, mut out: String) {
-                string.push(mut out, "quic_header_wire(len=")
-                string.push_u64(mut out, list.len(b))
-                string.push(mut out, ")")
+                string.push(mut out, "quic_header_wire(len=\(list.len(b)))")
             },
         ),
     )

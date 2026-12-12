@@ -165,9 +165,9 @@ fn bbr2_fills_simulated_bottleneck(tasks: Tasks) -> Result[(), ()] waits {
         captures: list.new(),
     )
     let network = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let (take relay_socket, _) = result.unwrap(host.udp_bind(vnet, BBR_RELAY, SIM_SOCKET))
-    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let (take relay_socket, _) = result.unwrap(host.udp_bind(vnet, BBR_RELAY, net.udp_defaults()))
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, net.udp_defaults()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, net.udp_defaults()))
     let relay = task.spawn(
         tasks,
         bytes 4194304,

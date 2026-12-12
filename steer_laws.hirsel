@@ -248,7 +248,14 @@ fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let mut members: List[UdpSocket] = list.with_capacity(int.widen(STEER_MEMBERS))
     let _ = result
-        .unwrap(host.udp_bind_group(vnet, SIM_SERVER, SIM_SOCKET, STEER_MEMBERS, Quic, mut members))
+        .unwrap(host.udp_bind_group(
+        vnet,
+        SIM_SERVER,
+        net.udp_defaults(),
+        STEER_MEMBERS,
+        Quic,
+        mut members,
+    ))
     let mut server_tasks: List[Task[SteerServer]] = list.new()
     let mut member: u64 = int.widen(STEER_MEMBERS)
     while member > 0 {
@@ -267,7 +274,7 @@ fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
     }
     let mut client_tasks: List[Task[SteerClient]] = list.new()
     for index in 0u64 .. STEER_CLIENTS {
-        let socket = result.unwrap(host.udp_open(vnet, false, SIM_SOCKET))
+        let socket = result.unwrap(host.udp_open(vnet, false, net.udp_defaults()))
         list.push(
             mut client_tasks,
             task.spawn(

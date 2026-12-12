@@ -117,13 +117,16 @@ pub fn start_client_with_policy(
     let mut public: Bytes = list.with_capacity(share_size(group, Client))
     let share = offer_client(group, random, mut public)?
     let mut log = transcript()
-    let psk = match session {
-        Some(
-            saved,
-        ) if !pq(
-            group,
-        ) => offered_psk(config, saved, policy, group, now, early && !strict(policy.profile))?,
-        _ => None,
+    // A Phase 0 KEM always starts a fresh schedule. Drop an ineligible
+    // session here so its PSK is never retained in the pending handshake.
+    let resume = if pq(group) {
+        None
+    } else {
+        take session
+    }
+    let psk = match resume {
+        Some(saved) => offered_psk(config, saved, policy, group, now, early)?,
+        None => None,
     }
     let initial = client_hello(
         policy,
@@ -170,12 +173,12 @@ pub fn start_client_with_policy(
         name: take name,
         master: None,
         ticket: None,
-        resume: take session,
+        resume: take resume,
         psk: take psk,
         resumed: false,
         early_data: false,
         early: take early_keys,
-        ticket_enabled: true,
+        ticket_enabled: false,
     )
     Ok((take h, Flight(initial: take initial, encrypted: b"")))
 }

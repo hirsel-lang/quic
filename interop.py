@@ -6,7 +6,9 @@ transfer halves (datagrams are QS7), and the live part of Q16 `pin_mismatch_refu
 Builds interop.hirsel with the given released compiler, builds interop_quinn.rs against
 quinn at QUINN_COMMIT (a clone outside the repo, /tmp/ref-quinn by default), and runs the
 Hirsel endpoint on loopback UDP against quinn in both roles. Each quinn run offers exactly
-one cipher suite and one key-exchange group.
+one cipher suite and one key-exchange group. Use --only PQ to check both Phase 0
+groups with AWS-LC in both roles. The PQ transfer cases also check Hirsel's authenticated
+group and suite, with client pins enabled when Hirsel serves.
 
 The oracle is quinn's own view: its handshake completes, the ALPN it reports is ours, and
 the transport parameters it decoded from us (rustls's `quic_transport_parameters`, through
@@ -260,6 +262,10 @@ def run_case(hirsel, quinn, certs, case):
             if case.get('client_pins') == 'client':
                 if (got := ours.expect(r'^peer ([0-9a-f]{64})$', end)[1]) != certs['client']['pin']:
                     raise AssertionError(f'Hirsel pinned client {got}, OpenSSL printed {certs["client"]["pin"]}')
+            if size and 'profile' in case:
+                expected = {'X25519MLKEM768': '11ec', 'MLKEM1024': '0202'}[case['group']]
+                if (got := ours.expect(r'^pq-group ([0-9a-f]{4})$', end)[1]) != expected:
+                    raise AssertionError(f'Hirsel authenticated group {got}, expected {expected}')
             if size:
                 check_transfer(ours, peer, end, size)
             if size and case['quinn'] == 'server':
@@ -284,11 +290,17 @@ def off_by_one_bit(pin):
     return f'{int(pin[:2], 16) ^ 1:02x}' + pin[2:]
 
 
-CASES = [
+PQ_CASES = [
     {'name': f'PQ {group}, quinn {role} / hirsel {other}', 'quinn': role,
      'suite': 'TLS13_AES_256_GCM_SHA384', 'group': group, 'profile': profile}
     for group, profile in [('X25519MLKEM768', 'hybrid'), ('MLKEM1024', 'mlkem1024')]
     for role, other in [('client', 'server'), ('server', 'client')]
+]
+
+CASES = PQ_CASES + [
+    dict(case, name=case['name'] + ', 10 MiB each way', transfer=TRANSFER,
+         **({'client_cert': True, 'client_pins': 'client'} if case['quinn'] == 'client' else {}))
+    for case in PQ_CASES
 ] + [
     {'name': 'quinn client / hirsel server, AES-128-GCM, X25519', 'quinn': 'client',
      'suite': 'TLS13_AES_128_GCM_SHA256', 'group': 'X25519'},

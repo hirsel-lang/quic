@@ -410,7 +410,9 @@ pub fn read_server_hello(data: Bytes) -> Result[ServerHello, Error] {
                 bytes_at(data, point)
             }
             exact(share)?
-            if pq(group) && suite_code(suite) != 0x1302 {
+            // Phase 0 has no KEM+PSK schedule. Reject either mismatch
+            // before the client consumes its one-shot KEM offer.
+            if pq(group) && (suite_code(suite) != 0x1302 || psk != None) {
                 return Error(IllegalParameter)
             }
             (Some(group), take key)

@@ -85,14 +85,17 @@ fn run_at(
 /// Four rounds of one bidirectional stream, the sending side's update threshold at 8 seals
 /// and the other's off: each round its sender initiates at least one update (§6.1 also
 /// needs an acknowledged packet of the current phase) and the receiver answers it (§6.2).
-fn updates_both_ways() {
-    let (client0, server0, c, s) = key_pair()
-    let mut client = client0
-    let mut server = server0
+fn updates_both_ways(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    c: quic.ConnectionHandle,
+    s: quic.ConnectionHandle,
+    now: u64,
+) {
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     let id = result.unwrap(quic.open(mut client, c, true))
-    let mut t = 2 * MS
+    let mut t = now
     for round in 0u64 .. 4 {
         let client_sends = round % 2 == 0
         let (client_at, server_at) = if client_sends {
@@ -355,7 +358,10 @@ fn handshake_key_update() {
 
 @test
 fn key_update_both_directions() -> Result[(), ()] {
-    updates_both_ways()
+    let (client0, server0, c, s) = key_pair()
+    let mut client = client0
+    let mut server = server0
+    updates_both_ways(mut client, mut server, c, s, 2 * MS)
     in_flight_across_update()
     forged_phase_changes_nothing()
     aead_limits()

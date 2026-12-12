@@ -315,8 +315,7 @@ fn reviewed_crypto_name(class: u8) -> String {
 }
 
 fn reviewed_labelled(label: Bytes, n: u64) -> Bytes {
-    let mut text = string.new()
-    string.push_u64(mut text, n)
+    let text = "\(n)"
     let mut out: Bytes = list.new()
     list.append(mut out, label)
     list.append(mut out, string.as_bytes(text))
@@ -324,8 +323,7 @@ fn reviewed_labelled(label: Bytes, n: u64) -> Bytes {
 }
 
 fn reviewed_hex(mut out: Bytes, data: Bytes) {
-    let mut text = string.new()
-    std.hex.encode(mut text, data)
+    let text = "\(data:x)"
     list.append(mut out, string.as_bytes(text))
 }
 
