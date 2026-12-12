@@ -638,3 +638,30 @@ fn path_mtu_migration_invalidates_old_probes() -> Result[(), ()] {
     rebind_with_old_mtu_probe(MOVED_CLIENT, BASE_PAYLOAD)
     Ok(())
 }
+
+/// Public `peer_addr` reports the active peer address on both ends, tracks server-side
+/// address migration, and returns `None` for unknown or closed handles.
+@test
+fn peer_addr_tracks_active_migrated_and_closed_connections() -> Result[(), ()] {
+    let (client0, server0, c, s) = key_pair()
+    let mut client = client0
+    let mut server = server0
+    let mut at_server: List[quic.Event] = list.new()
+    assert(quic.peer_addr(client, c) == Some(SERVER_ADDR))
+    assert(quic.peer_addr(server, s) == Some(CLIENT_ADDR))
+    assert(quic.peer_addr(server, ConnectionHandle(999999)) == None)
+    assert(quic.peer_addr(client, ConnectionHandle(999999)) == None)
+    // A non-probing 1-RTT packet from a new address migrates the server's peer address.
+    let id = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, id, b"migrate", false)) == 7)
+    for (_, wire) in capture_to(mut client, 2 * MS) {
+        hand(mut server, 2 * MS, MOVED_CLIENT, wire, mut at_server)
+    }
+    assert(quic.peer_addr(server, s) == Some(MOVED_CLIENT))
+    // Closing a connection clears its peer address immediately.
+    quic.close(mut server, s, 0, b"")
+    assert(quic.peer_addr(server, s) == None)
+    quic.close(mut client, c, 0, b"")
+    assert(quic.peer_addr(client, c) == None)
+    Ok(())
+}

@@ -890,6 +890,17 @@ pub fn server_name(e: Endpoint, id: ConnectionHandle) -> Option[String] {
     }
 }
 
+/// The peer's current remote address for connection `id`, or `None` if unknown or closed.
+pub fn peer_addr(e: Endpoint, id: ConnectionHandle) -> Option[Addr] noalloc {
+    let Some(i) = slot_at(e, id) else {
+        return None
+    }
+    let Some(c) = e.connections[i] else {
+        return None
+    }
+    Some(c.peer)
+}
+
 pub fn peer_evidence(e: Endpoint, id: ConnectionHandle) -> Option[handshake.PeerEvidence] {
     let Some(i) = slot_at(e, id) else {
         return None
