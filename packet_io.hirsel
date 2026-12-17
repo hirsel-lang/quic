@@ -1,8 +1,11 @@
 type OpenedPacket {
     number: u64,
-    first: u8,
-    phase: KeyPhase
+    first: u8
 }
+
+/// Why a packet was not opened: dropped, or authenticated and refused by the path keys
+/// with the transport error code that closes the connection.
+type OpenRefusal = Dropped(DropReason) | Fatal(u64)
 
 fn packet_level(kind: codec.PacketKind) -> packet.Space noalloc {
     match kind {
@@ -12,13 +15,7 @@ fn packet_level(kind: codec.PacketKind) -> packet.Space noalloc {
     }
 }
 
-fn unprotect(
-    mask: packet.HeaderMask,
-    h: codec.Header,
-    sample: codec.Span,
-    mut buf: Bytes,
-) -> u8 noalloc {
-    let m = packet.mask(mask, buf, sample.at)
+fn unprotect(m: Inline[u8, 5], h: codec.Header, mut buf: Bytes) -> u8 noalloc {
     let bits = if h.kind == OneRtt {
         0x1fu8
     } else {
@@ -33,74 +30,82 @@ fn unprotect(
     first
 }
 
+/// Open the packet `h` in `buf` into `plain`. A 1-RTT packet opens under the path keys of
+/// the path `receive` names, `largest` being that path's largest received number; a key
+/// update it carries is committed there, keeping the old key for `retain`.
 fn open_packet(
     receive: Option[ReceiveKeys],
     largest: Option[u64],
-    k: KeyUpdate,
+    mut keys: Option[path_keys.PathKeys],
+    now: u64,
+    retain: u64,
     h: codec.Header,
     mut buf: Bytes,
     mut plain: Bytes,
-) -> Result[OpenedPacket, DropReason] {
+) -> Result[OpenedPacket, OpenRefusal] {
     let Ok(sample) = codec.sample(h) else {
-        return Error(SampleTooShort)
+        return Error(Dropped(SampleTooShort))
     }
-    let keys = match receive {
-        Some(r) => r,
-        None => return Error(KeysUnavailable),
+    let Some(r) = receive else {
+        return Error(Dropped(KeysUnavailable))
     }
-    let first = unprotect(keys.mask, h, sample, mut buf)
+    let m = match r {
+        Opening(own) => packet.mask(own.mask, buf, sample.at),
+        ReceivePath(_) => match keys {
+            Some(k) => path_keys.receive_mask(k, buf, sample.at),
+            None => return Error(Dropped(KeysUnavailable)),
+        },
+    }
+    let first = unprotect(m, h, mut buf)
     let Ok(opened) = codec.read_open_header(buf, h) else {
-        return Error(MalformedHeader)
+        return Error(Dropped(MalformedHeader))
     }
     let Ok(
         number,
     ) = codec.decode_packet_number(largest, opened.number.truncated, opened.number.size) else {
-        return Error(MalformedHeader)
+        return Error(Dropped(MalformedHeader))
     }
     let start = h.packet.at
     let sealed = list.slice(buf, start, start + h.packet.len)
     list.truncate(mut plain, 0)
-    let phase = phase_of(k, h, first, number)
-    let ok = match phase {
-        Same => match packet.open_into(
-            keys.opener,
-            0,
-            number,
-            sealed,
-            0,
-            opened.aad.len,
-            b"",
-            mut plain,
-        ) {
-            Ok(_) => true,
-            Error(_) => false,
+    match r {
+        Opening(own) => {
+            if let Error(
+                _,
+            ) = packet.open_into(own.opener, 0, number, sealed, 0, opened.aad.len, b"", mut plain) {
+                return Error(Dropped(PacketProtection))
+            }
         },
-        Next => match k.next {
-            Some(o) => open_with(o, number, sealed, opened.aad.len, mut plain),
-            None => false,
-        },
-        Previous => match k.previous {
-            Some(o) => open_with(o, number, sealed, opened.aad.len, mut plain),
-            None => false,
+        ReceivePath(path) => {
+            let phase = (first & 0x04) != 0
+            let outcome = match keys {
+                Some(
+                    mut k,
+                ) => path_keys.open_into(
+                    mut k,
+                    now,
+                    retain,
+                    path,
+                    number,
+                    phase,
+                    sealed,
+                    0,
+                    opened.aad.len,
+                    mut plain,
+                ),
+                None => return Error(Dropped(KeysUnavailable)),
+            }
+            if let Error(e) = outcome {
+                return Error(
+                    match path_keys.transport_code(e) {
+                        Some(code) => Fatal(code),
+                        None => Dropped(PacketProtection),
+                    },
+                )
+            }
         },
     }
-    if !ok {
-        return Error(PacketProtection)
-    }
-    Ok(OpenedPacket(number: number, first: first, phase: phase))
-}
-
-fn open_with(
-    opener: packet.Opener,
-    number: u64,
-    sealed: Bytes,
-    aad_len: u64,
-    mut plain: Bytes,
-) -> bool {
-    match packet.open_into(opener, 0, number, sealed, 0, aad_len, b"", mut plain) {
-        Ok(_) => true,
-        Error(_) => false,
-    }
+    Ok(OpenedPacket(number: number, first: first))
 }
 
 const PACKET_TAG_BYTES: u64 = 16
@@ -167,6 +172,7 @@ fn begin_packet(
 
 fn seal_packet(
     mut s: Space,
+    mut keys: Option[path_keys.PathKeys],
     kind: codec.PacketKind,
     dest: Bytes,
     source: Bytes,
@@ -177,7 +183,8 @@ fn seal_packet(
     if s.next > MAX_NUMBER {
         return None
     }
-    if let Some(mut keys) = s.send {
+    if let Some(_) = s.send {
+        let phase = send_phase(s, keys)
         let start = list.len(out)
         let number = s.next
         let Ok(
@@ -188,7 +195,7 @@ fn seal_packet(
             dest,
             source,
             s.token,
-            s.key_phase,
+            phase,
             number,
             list.len(payload),
         ) else {
@@ -208,7 +215,7 @@ fn seal_packet(
                 dest,
                 source,
                 s.token,
-                s.key_phase,
+                phase,
                 number,
                 list.len(payload) + zeros,
             ) else {
@@ -228,7 +235,7 @@ fn seal_packet(
                     dest,
                     source,
                     s.token,
-                    s.key_phase,
+                    phase,
                     number,
                     list.len(payload) + zeros,
                 ) else {
@@ -245,12 +252,10 @@ fn seal_packet(
         if zeros != 0 {
             list.fill(mut out, zeros, 0)
         }
-        if let Error(_) = packet.seal(mut keys.sealer, number, mut out, start, body, b"") {
+        if !seal_number(mut s, mut keys, kind, start, body, mut out) {
             list.truncate(mut out, start)
             return None
         }
-        s.next += 1
-        protect_header(keys.mask, kind, start, body, mut out)
         return Some(number)
     }
     None
@@ -262,13 +267,14 @@ fn seal_packet(
 /// `start`.
 fn seal_in_place(
     mut s: Space,
+    mut keys: Option[path_keys.PathKeys],
     kind: codec.PacketKind,
     start: u64,
     body: u64,
     min_size: u64,
     mut out: Bytes,
 ) -> Option[u64] {
-    if let Some(mut keys) = s.send {
+    if let Some(_) = s.send {
         let number = s.next
         let used = list.len(out) - start + 16
         let zeros = if used < min_size {
@@ -283,27 +289,69 @@ fn seal_in_place(
         if zeros != 0 {
             list.fill(mut out, zeros, 0)
         }
-        if let Error(_) = packet.seal(mut keys.sealer, number, mut out, start, body, b"") {
+        if !seal_number(mut s, mut keys, kind, start, body, mut out) {
             list.truncate(mut out, start)
             return None
         }
-        s.next += 1
-        protect_header(keys.mask, kind, start, body, mut out)
         return Some(number)
     }
     list.truncate(mut out, start)
     None
 }
 
+/// The key phase bit of a 1-RTT packet `s` seals now; long headers carry none.
+fn send_phase(s: Space, keys: Option[path_keys.PathKeys]) -> bool noalloc {
+    match s.send {
+        Some(SendPath(_)) => match keys {
+            Some(k) => path_keys.send_phase(k),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Seal `out[body..]` as packet `s.next` behind the header `out[start..body]`, protect the
+/// header and advance the space's number. False when nothing was sealed.
+fn seal_number(
+    mut s: Space,
+    mut keys: Option[path_keys.PathKeys],
+    kind: codec.PacketKind,
+    start: u64,
+    body: u64,
+    mut out: Bytes,
+) -> bool {
+    let number = s.next
+    let m = match s.send {
+        Some(Sealing(mut own)) => {
+            if let Error(_) = packet.seal(mut own.sealer, number, mut out, start, body, b"") {
+                return false
+            }
+            packet.mask(own.mask, out, body)
+        },
+        Some(SendPath(path)) => match keys {
+            Some(mut k) => {
+                if let Error(_) = path_keys.seal(mut k, path, number, mut out, start, body) {
+                    return false
+                }
+                path_keys.send_mask(k, out, body)
+            },
+            None => return false,
+        },
+        None => return false,
+    }
+    s.next += 1
+    protect_header(m, kind, start, body, mut out)
+    true
+}
+
 /// RFC 9001 §5.4: mask the first byte's low bits and the 4-byte packet number.
 fn protect_header(
-    mask: packet.HeaderMask,
+    m: Inline[u8, 5],
     kind: codec.PacketKind,
     start: u64,
     body: u64,
     mut out: Bytes,
 ) noalloc {
-    let m = packet.mask(mask, out, body)
     let bits = if kind == OneRtt {
         0x1fu8
     } else {

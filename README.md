@@ -1,8 +1,11 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). The 1.3.0 package requires Hirsel
-0.5.0 or a source toolchain with the PQ exchange and TLS schedule APIs (`0663d40f` or later).
+(RFC 9001) and loss recovery (RFC 9002). Version 1.4.0 requires Hirsel 0.6.0.
+
+For an offline build, pack the [multipath and path_keys packages](https://github.com/hirsel-lang/iroh/tree/7fd7f252371d98e194ca8bd062590d14d6b2eca6/libs)
+into the same package store with `hirsel pack libs/multipath -o multipath.hpkg` and
+`hirsel pack libs/path_keys -o path_keys.hpkg` from that workspace. The lock pins their exact roots.
 
 Create a client or server endpoint with `quic.endpoint`. Applications open
 connections and streams through the endpoint and consume its events. Use
@@ -21,6 +24,17 @@ when the send queue holds larger datagrams.
 
 CertificateVerify supports Ed25519, ECDSA P-256, and RSA-PSS with SHA-256
 and an RSA encryption key. Local identities sign with Ed25519 or P-256.
+
+For mutual Ed25519 raw public key authentication use `quic.listen_raw` and
+`quic.connect_raw`. The client supplies the expected server key. On the server,
+authorize the authenticated `quic.peer_raw_key` before delivering application data.
+These routes require the hybrid exchange and do not resume.
+
+Call `quic.set_multipath` before connecting on both endpoints. After negotiation
+the dialer can use `quic.open_path` to validate a new address. Wait for
+`quic.paths` to report it validated before calling `quic.select_route`.
+Streams stay open across route changes. Use `quic.close_path` to retire a path.
+Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
 
 To enable address validation on reconnect, set a lifetime with
 `quic.set_address_token_life` on the server. Address tokens are disabled by

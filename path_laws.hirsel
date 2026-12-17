@@ -451,9 +451,9 @@ fn port_rebind(tasks: Tasks) waits {
         captures: list.new(),
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let client_socket = result.unwrap(host.udp_open(vnet, false, SIM_SOCKET))
-    let (take spare_socket, _) = result.unwrap(host.udp_bind(vnet, MOVED_SIM, SIM_SOCKET))
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let client_socket = result.unwrap(host.udp_open(vnet, false, sim_socket()))
+    let (take spare_socket, _) = result.unwrap(host.udp_bind(vnet, MOVED_SIM, sim_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, sim_socket()))
     let client_task = task.spawn(
         tasks,
         bytes 16777216,
@@ -663,5 +663,315 @@ fn peer_addr_tracks_active_migrated_and_closed_connections() -> Result[(), ()] {
     assert(quic.peer_addr(server, s) == None)
     quic.close(mut client, c, 0, b"")
     assert(quic.peer_addr(client, c) == None)
+    Ok(())
+}
+
+/// The server's download on the PMTU laws' 10 ms one-way link.
+const BULK: u64 = 1048576
+
+const BULK_RTT: u64 = 20 * MS
+
+type BulkRun {
+    path: List[Datagram],
+    held: List[Datagram],
+    hold: bool,
+    path_mtu: u64,
+    short_after: u64,
+    sends: List[(u64, u64)],
+    bulk_due: bool,
+    server_connection: Option[quic.ConnectionHandle],
+    received: Bytes,
+    fin: bool,
+    server_wake: Option[u64]
+}
+
+fn bulk_link(path_mtu: u64) -> BulkRun {
+    BulkRun(
+        path: list.new(),
+        held: list.new(),
+        hold: false,
+        path_mtu: path_mtu,
+        short_after: 0,
+        sends: list.new(),
+        bulk_due: false,
+        server_connection: None,
+        received: list.with_capacity(BULK),
+        fin: false,
+        server_wake: None,
+    )
+}
+
+fn bulk_limits(probes: u8, reprobe_ns: u64) -> quic.EndpointConfig {
+    let mut limits = mtu_limits()
+    limits.path.pmtu_probes = probes
+    limits.path.reprobe_ns = reprobe_ns
+    take limits
+}
+
+fn bulk_pair(probes: u8, reprobe_ns: u64) -> (quic.Endpoint, quic.Endpoint) {
+    let mut transport = raise_transport()
+    transport.initial_max_data = 2 * BULK
+    transport.initial_max_stream_data = 2 * BULK
+    transport.max_streams_uni = 4
+    transport.send_bytes = 2 * BULK
+    let take server = result
+        .unwrap(quic.endpoint(
+        provide.random(47),
+        bulk_limits(probes, reprobe_ns),
+        serving(p256_identity(false), clone(transport)),
+    ))
+    let mut client = result
+        .unwrap(quic.endpoint(provide.random(45), bulk_limits(probes, reprobe_ns), list.new()))
+    let _ = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        take transport,
+    ))
+    (take client, take server)
+}
+
+/// Poll and commit everything one end has at `now`. The server's datagrams are recorded
+/// as sent; with `short_after` set, the first server poll carrying a datagram of that size
+/// commits only through it, and the rest of that batch is abandoned.
+fn bulk_send(mut e: quic.Endpoint, now: u64, to_server: bool, mut r: BulkRun) -> Option[u64] {
+    let mut wake: Option[u64] = None
+    for _ in 0u64 .. 64 {
+        let mut out: Bytes = list.with_capacity(16 * RAISE_MTU_CEILING)
+        let mut outputs: List[quic.Output] = list.with_capacity(16)
+        wake = quic.poll(mut e, mut out, mut outputs, now)
+        let mut count = 0u64
+        let mut k = 0u64
+        let mut cut = false
+        for o in outputs {
+            if let Transmit(at: at, len: len, ..) = o {
+                count += 1
+                if !cut {
+                    k = count
+                    if !to_server {
+                        list.push(mut r.sends, (now, len))
+                        if r.short_after > 0 && len == r.short_after {
+                            r.short_after = 0
+                            cut = true
+                        }
+                    }
+                    let d = Datagram(
+                        at: now + 10 * MS,
+                        to_server: to_server,
+                        data: clone(list.slice(out, at, at + len)),
+                    )
+                    if to_server && r.hold {
+                        list.push(mut r.held, take d)
+                    } else if len <= r.path_mtu {
+                        list.push(mut r.path, take d)
+                    }
+                }
+            }
+        }
+        quic.committed(mut e, now, k)
+        if count == 0 {
+            break
+        }
+    }
+    wake
+}
+
+/// Advance the link until `until` or until the client has read the whole download. Once
+/// `bulk_due`, the server writes the download before its next poll after Connected.
+fn bulk_run(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    start: u64,
+    until: u64,
+    mut r: BulkRun,
+) {
+    let mut now = start
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    loop {
+        if r.bulk_due {
+            if let Some(c) = r.server_connection {
+                r.bulk_due = false
+                let s = result.unwrap(quic.open(mut server, c, false))
+                assert(result.unwrap(quic.write(mut server, c, s, pattern(BULK, 7), true)) == BULK)
+            }
+        }
+        let client_wake = bulk_send(mut client, now, true, mut r)
+        let server_wake = bulk_send(mut server, now, false, mut r)
+        r.server_wake = server_wake
+        let mut next = opt_min(opt_min(until, client_wake), server_wake)
+        for d in r.path {
+            next = order.min(next, d.at)
+        }
+        if r.fin || next >= until {
+            break
+        }
+        now = order.max(next, now + 1)
+        let mut later: List[Datagram] = list.with_capacity(list.len(r.path))
+        for d in r.path {
+            if d.at <= now {
+                let mut wire: Bytes = clone(d.data)
+                let len = list.len(wire)
+                if d.to_server {
+                    quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire, 0, len)
+                } else {
+                    quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0, mut wire, 0, len)
+                }
+            } else {
+                list.push(mut later, clone(d))
+            }
+        }
+        r.path = take later
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut at_server, now)
+        for event in at_server {
+            match event {
+                Connected(c: c, ..) => {
+                    if r.server_connection == None {
+                        r.server_connection = Some(c)
+                    }
+                },
+                Closed(..) => fail("server closed during the download"),
+                _ => (),
+            }
+        }
+        for event in at_client {
+            match event {
+                Readable(c: c, s: s, ..) if !r.fin => {
+                    if result.unwrap(quic.read(mut client, c, s, mut r.received)) {
+                        r.fin = true
+                    }
+                },
+                Closed(..) => fail("client closed during the download"),
+                _ => (),
+            }
+        }
+        list.clear(mut at_client)
+        list.clear(mut at_server)
+    }
+}
+
+/// The send time and the server bytes sent before the first datagram of `len` bytes.
+fn first_send_of(r: BulkRun, len: u64) -> Option[(u64, u64)] {
+    let mut before = 0u64
+    for (at, n) in r.sends {
+        if n == len {
+            return Some((at, before))
+        }
+        before += n
+    }
+    None
+}
+
+/// bug: the server stages its PMTU probe only after the stream loop has spent the pacer
+/// and window on 1,200-byte packets, so under a standing download the probe waits for
+/// the queue to drain and the whole download stays at the base size; or the probe is
+/// staged again after a commit that took it but left later packets of its batch.
+/// oracle: RFC 8899 §5 and RFC 9000 §14.3: a confirmed sender on a validated path with
+/// room for the probe sends it, and after its ACK builds packets to the 1,600-byte size
+/// the link carries. No ACK for that probe can arrive within one 20 ms round trip, so a
+/// second 1,600-byte datagram before then is a duplicate probe.
+@test
+fn path_mtu_probe_precedes_standing_download() -> Result[(), ()] {
+    let (client0, server0) = bulk_pair(3, RAISE_TIMER_NS)
+    let mut client = take client0
+    let mut server = take server0
+    let mut r = bulk_link(RAISE_MTU_CEILING)
+    r.bulk_due = true
+    r.short_after = RAISE_MTU_CEILING
+    bulk_run(mut client, mut server, 0, 30000 * MS, mut r)
+    if !r.fin || r.received != pattern(BULK, 7) {
+        fail("the download did not arrive whole")
+    }
+    let Some((probe_at, before)) = first_send_of(r, RAISE_MTU_CEILING) else {
+        fail("the server never sent a 1,600-byte datagram")
+    }
+    if before >= BULK / 4 {
+        fail("the server's PMTU probe waited behind the queued download")
+    }
+    let mut raised = 0u64
+    for (at, n) in r.sends {
+        if n == RAISE_MTU_CEILING {
+            raised += 1
+            if at > probe_at && at < probe_at + BULK_RTT {
+                fail("a second 1,600-byte probe left before the first could be acknowledged")
+            }
+        }
+    }
+    if raised < BULK / (2 * RAISE_MTU_CEILING) {
+        fail("the download did not move to 1,600-byte packets after the probe")
+    }
+    Ok(())
+}
+
+/// bug: a probe staged ahead of stream data bypasses the congestion window, so a sender
+/// whose window is full still emits a probe.
+/// oracle: RFC 9002 §7 and RFC 8899 §4.4: probes count against the congestion window. The
+/// PMTU_RAISE_TIMER makes a 1,600-byte probe due while the client's ACKs are held, so the
+/// server's window has no room for one; once the ACKs arrive it has.
+@test
+fn path_mtu_probe_waits_for_window_room() -> Result[(), ()] {
+    let reprobe = 10000 * MS
+    let settled = 8000 * MS
+    let (client0, server0) = bulk_pair(1, reprobe)
+    let mut client = take client0
+    let mut server = take server0
+    let mut r = bulk_link(RAISE_MTU_LOW)
+    bulk_run(mut client, mut server, 0, settled, mut r)
+    let Some(sc) = r.server_connection else {
+        fail("the handshake did not complete")
+    }
+    let Some(raise_at) = r.server_wake else {
+        fail("the server's search did not converge below the ceiling")
+    }
+    if raise_at < reprobe || raise_at > settled + reprobe {
+        fail("the server's PMTU_RAISE_TIMER is not its next deadline")
+    }
+    if quic.max_datagram_payload(server, sc) != RAISE_PAYLOAD_LOW {
+        fail("the server's search did not settle on the 1,350-byte path")
+    }
+    r.hold = true
+    r.bulk_due = true
+    let start_b = list.len(r.sends)
+    bulk_run(mut client, mut server, settled, raise_at + 200 * MS, mut r)
+    let (_, _, in_flight, window) = quic.datagram_counts(server, sc)
+    if in_flight + RAISE_MTU_CEILING <= window {
+        fail("the held ACKs left the server room for a probe")
+    }
+    let mut low = 0u64
+    for i in start_b .. list.len(r.sends) {
+        let (_, n) = r.sends[i]
+        if n > RAISE_MTU_LOW {
+            fail("a PMTU probe left without congestion window room")
+        }
+        if n == RAISE_MTU_LOW {
+            low += 1
+        }
+    }
+    if low == 0 || r.fin {
+        fail("the download did not fill the window while ACKs were held")
+    }
+    let start_c = list.len(r.sends)
+    r.hold = false
+    for d in r.held {
+        list.push(mut r.path, clone(d))
+    }
+    list.clear(mut r.held)
+    bulk_run(mut client, mut server, raise_at + 200 * MS, raise_at + 30000 * MS, mut r)
+    if !r.fin || r.received != pattern(BULK, 7) {
+        fail("the download did not arrive whole")
+    }
+    let mut probed = false
+    for i in start_c .. list.len(r.sends) {
+        let (_, n) = r.sends[i]
+        probed = probed || n == RAISE_MTU_CEILING
+    }
+    if !probed {
+        fail("the due probe never left once ACKs returned credit")
+    }
     Ok(())
 }

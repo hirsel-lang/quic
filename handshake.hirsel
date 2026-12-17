@@ -31,6 +31,19 @@ type Stage: key =
     | Complete
     | Failed
 
+// An RFC 7250 raw public key handshake. A client holds the key it expects.
+type RawKeys {
+    expected: Option[Bytes],
+    peer: Option[Bytes]
+}
+
+fn raw_mode(raw: Option[RawKeys]) -> bool noalloc {
+    match raw {
+        Some(_) => true,
+        None => false,
+    }
+}
+
 pub opaque type Handshake {
     stage: Stage,
     side: schedule.Side,
@@ -63,7 +76,9 @@ pub opaque type Handshake {
     resumed: bool,
     early_data: bool,
     early: Option[schedule.Schedule],
-    ticket_enabled: bool
+    ticket_enabled: bool,
+    raw: Option[RawKeys],
+    multipath: bool
 }
 
 fn draw_random(r: Random) -> Bytes {
@@ -98,6 +113,37 @@ pub fn start_client_with_policy(
     now: u64,
     early: bool,
 ) -> Result[(Handshake, Flight), Error] {
+    start(random, take config, policy, take session, now, early, None)
+}
+
+/// Start a client that authenticates both ends by Ed25519 raw public key (RFC 7250)
+/// under BridgeHybrid1. The server must present `expected`; `config.identity` must be
+/// a raw client identity. It sends no server name, ticket or early data.
+pkg fn start_raw_client(
+    random: Random,
+    take config: ClientConfig,
+    expected: Bytes,
+) -> Result[(Handshake, Flight), Error] {
+    if !raw_key_valid(expected) || list.len(config.name) != 0 || list.len(config.pins) != 0 {
+        return Error(LocalFailure)
+    }
+    if let None = config.identity {
+        return Error(LocalFailure)
+    }
+    let raw = RawKeys(expected: Some(clone(expected)), peer: None)
+    start(random, take config, raw_policy(), None, 0, false, Some(take raw))
+}
+
+fn start(
+    random: Random,
+    take config: ClientConfig,
+    policy: TlsPolicy,
+    take session: Option[ClientSession],
+    now: u64,
+    early: bool,
+    take raw: Option[RawKeys],
+) -> Result[(Handshake, Flight), Error] {
+    let multipath = config.parameters.initial_max_path_id != None
     if early && strict(policy.profile) {
         return Error(EarlyDataForbidden)
     }
@@ -136,6 +182,7 @@ pub fn start_client_with_policy(
         None,
         psk,
         log,
+        raw_mode(raw),
     )?
     record(mut log, initial)
     let early_keys = match psk {
@@ -176,6 +223,8 @@ pub fn start_client_with_policy(
         early_data: false,
         early: take early_keys,
         ticket_enabled: true,
+        raw: take raw,
+        multipath: multipath,
     )
     Ok((take h, Flight(initial: take initial, encrypted: b"")))
 }
@@ -292,6 +341,40 @@ pub fn accept_client_with_policy(
     mut tickets: Option[TicketServer],
     permit_early: bool,
 ) -> Result[(Handshake, Flight), Error] {
+    accept(random, config, policy, ids, wire, offer, mut tickets, permit_early, false)
+}
+
+/// Start a server that presents the raw identity in `config` and requires an Ed25519
+/// raw public key from the client (RFC 7250) under BridgeHybrid1. A client that does
+/// not offer RawPublicKey for both certificate types is refused. It issues no ticket.
+pkg fn accept_raw_client(
+    random: Random,
+    config: ServerConfig,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+    offer: ClientOffer,
+) -> Result[(Handshake, Flight), Error] {
+    if let Some(_) = config.client_pins {
+        return Error(LocalFailure)
+    }
+    if !offers_raw_key(offer.client_types) || !offers_raw_key(offer.server_types) {
+        return Error(HandshakeFailure)
+    }
+    let mut tickets: Option[TicketServer] = None
+    accept(random, config, raw_policy(), ids, wire, offer, mut tickets, false, true)
+}
+
+fn accept(
+    random: Random,
+    config: ServerConfig,
+    policy: TlsPolicy,
+    ids: PeerConnectionIds,
+    wire: Bytes,
+    offer: ClientOffer,
+    mut tickets: Option[TicketServer],
+    permit_early: bool,
+    raw: bool,
+) -> Result[(Handshake, Flight), Error] {
     let (group, peer, fresh_suite) = choose_share(policy, offer, config.suites)?
     if let Some(psk) = offer.psk {
         if strict(policy.profile) && !psk.dhe {
@@ -300,7 +383,7 @@ pub fn accept_client_with_policy(
     }
     let peer_parameters = read_parameters(offer.parameters, Client, ids)?
     let alpn: Bytes = clone(config.protocol)
-    let ticket_enabled = if pq(group) {
+    let ticket_enabled = if pq(group) || raw {
         false
     } else if let None = config.client_pins {
         if let Some(_) = tickets {
@@ -358,19 +441,38 @@ pub fn accept_client_with_policy(
     }
     record(mut log, initial)
     let mut keys = match psk {
-        Some(p) => derive_psk_keys(suite, p.early, Server, take input, log)?,
-        None => derive_keys(suite, Server, take input, log)?,
+        Some(
+            p,
+        ) => derive_psk_keys(
+            suite,
+            p.early,
+            Server,
+            take input,
+            log,
+            config.parameters.initial_max_path_id != None,
+        )?,
+        None => derive_keys(
+            suite,
+            Server,
+            take input,
+            log,
+            config.parameters.initial_max_path_id != None,
+        )?,
     }
     let mut encrypted: Bytes = list.new()
     let mut parameters: Bytes = list.new()
     write_parameters(mut parameters, config.parameters, Server)?
-    send(mut log, mut encrypted, encrypted_extensions(alpn, parameters, early_data)?)
+    send(mut log, mut encrypted, encrypted_extensions(alpn, parameters, early_data, raw)?)
     let (stage, pins) = match config.client_pins {
         Some(pins) => {
-            send(mut log, mut encrypted, certificate_request()?)
+            send(mut log, mut encrypted, certificate_request(false)?)
             let mut saved: List[Pin] = list.with_capacity(list.len(pins))
             list.append(mut saved, pins)
             (AwaitCertificate, take saved)
+        },
+        None if raw => {
+            send(mut log, mut encrypted, certificate_request(true)?)
+            (AwaitCertificate, list.new())
         },
         None => (AwaitFinished, list.new()),
     }
@@ -390,8 +492,13 @@ pub fn accept_client_with_policy(
         return Error(LocalFailure)
     }
     let name = match offer.name {
-        Some(n) => clone(n),
-        None => b"",
+        Some(n) if !raw => clone(n),
+        _ => b"",
+    }
+    let raw_keys = if raw {
+        Some(RawKeys(expected: None, peer: None))
+    } else {
+        None
     }
     let h = Handshake(
         stage: stage,
@@ -426,6 +533,8 @@ pub fn accept_client_with_policy(
         early_data: early_data,
         early: take early,
         ticket_enabled: ticket_enabled,
+        raw: take raw_keys,
+        multipath: config.parameters.initial_max_path_id != None,
     )
     Ok((take h, Flight(initial: take initial, encrypted: take encrypted)))
 }
@@ -479,6 +588,7 @@ fn receive_hello(
             hello.cookie,
             h.psk,
             h.log,
+            raw_mode(h.raw),
         )?
         record(mut h.log, initial)
         flight.initial = take initial
@@ -492,7 +602,7 @@ fn receive_hello(
     let Some(take share) = replace(mut h.share, None) else {
         return Error(LocalFailure)
     }
-    h.ticket_enabled = !pq(h.group)
+    h.ticket_enabled = !pq(h.group) && !raw_mode(h.raw)
     let input = finish_client(take share, clone(hello.public))?
     record(mut h.log, wire)
     let keys = match hello.psk {
@@ -516,10 +626,10 @@ fn receive_hello(
             h.issuer_signature = clone(saved.issuer_signature)
             h.name_verified = saved.name_verified
             h.resumed = true
-            derive_psk_keys(h.suite, p.early, Client, take input, h.log)?
+            derive_psk_keys(h.suite, p.early, Client, take input, h.log, h.multipath)?
         },
         Some(_) => return Error(IllegalParameter),
-        None => derive_keys(h.suite, Client, take input, h.log)?,
+        None => derive_keys(h.suite, Client, take input, h.log, h.multipath)?,
     }
     h.keys = Some(take keys)
     h.stage = AwaitExtensions
@@ -544,7 +654,14 @@ fn receive_extensions(
         alpn,
         params,
         accepted,
-    ) = read_encrypted_extensions(message.body, c.protocols, list.len(c.name) != 0, ids, offered)?
+    ) = read_encrypted_extensions(
+        message.body,
+        c.protocols,
+        list.len(c.name) != 0,
+        ids,
+        offered,
+        raw_mode(h.raw),
+    )?
     if let Some(saved) = h.resume {
         if h.resumed && alpn != saved.alpn {
             return Error(IllegalParameter)
@@ -565,7 +682,32 @@ fn receive_extensions(
     Ok(())
 }
 
+fn receive_raw_certificate(mut h: Handshake, message: Message, wire: Bytes) -> Result[(), Error] {
+    let of: schedule.Side = match h.side {
+        Client => Server,
+        Server => Client,
+    }
+    let public = read_raw_certificate(message.body, of)?
+    if let Some(mut raw) = h.raw {
+        if let Some(expected) = raw.expected {
+            if public != expected {
+                return Error(PinMismatch)
+            }
+        }
+        h.peer_key = Elliptic(Ed25519(clone(public)))
+        raw.peer = Some(take public)
+    } else {
+        return Error(LocalFailure)
+    }
+    record(mut h.log, wire)
+    h.stage = AwaitVerify
+    Ok(())
+}
+
 fn receive_certificate(mut h: Handshake, message: Message, wire: Bytes) -> Result[(), Error] {
+    if let Some(_) = h.raw {
+        return receive_raw_certificate(mut h, message, wire)
+    }
     let leaf = read_certificate(message.body)?
     let (key, pin) = match h.side {
         Client => {
@@ -682,10 +824,16 @@ fn advance(
             == ENCRYPTED_EXTENSIONS => receive_extensions(mut h, message, wire, ids),
         AwaitRequestOrCertificate if message.kind == CERTIFICATE_REQUEST => {
             let signatures = read_certificate_request(message.body)?
+            if raw_mode(h.raw) && !has_code(signatures, ED25519_CODE) {
+                return Error(HandshakeFailure)
+            }
             h.client_signatures = Some(take signatures)
             record(mut h.log, wire)
             h.stage = AwaitCertificate
             Ok(())
+        },
+        AwaitRequestOrCertificate if message.kind == CERTIFICATE && raw_mode(h.raw) => {
+            Error(UnexpectedMessage)
         },
         _ if (h.stage == AwaitRequestOrCertificate || h.stage == AwaitCertificate)
             && message.kind == CERTIFICATE => receive_certificate(mut h, message, wire),
@@ -772,6 +920,17 @@ pub fn peer_pin(h: Handshake) -> Option[Pin] {
         clone(h.pin)
     } else {
         None
+    }
+}
+
+/// The Ed25519 raw public key the peer proved, once the handshake is complete.
+pkg fn peer_raw_key(h: Handshake) -> Option[Bytes] {
+    if !connected(h) {
+        return None
+    }
+    match h.raw {
+        Some(RawKeys(peer: Some(key), ..)) => Some(clone(key)),
+        _ => None,
     }
 }
 

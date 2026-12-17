@@ -130,6 +130,8 @@ type SentFrame =
     | NewAddressTokenSent
     | NewCidSent(u64)
     | RetireSent(u64)
+    | PathControlSent(multipath.SentControlFrame)
+    | PathAbandonSent(u32)
     | Raw
 
 /// A caller-chosen owner and a tag scoped to that owner.
@@ -155,7 +157,8 @@ type QueuedDatagram {
 type SentPacket {
     number: u64,
     start: u64,
-    len: u64
+    len: u64,
+    path: u32
 }
 
 type Pool {
@@ -224,6 +227,9 @@ type Streams {
     datagrams_refused: u64,
     payload_copied: u64,
     cids: Cids,
+    /// draft-ietf-quic-multipath path IDs and their connection IDs, once negotiated.
+    paths: Option[multipath.PathCidRegistry],
+    abandons: List[AbandonOwed],
     address_token: Bytes,
     address_token_pending: bool,
     gate: Option[Gate],
@@ -298,6 +304,8 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         datagrams_refused: 0,
         payload_copied: 0,
         cids: no_cids(),
+        paths: None,
+        abandons: list.new(),
         address_token: b"",
         address_token_pending: false,
         gate: None,

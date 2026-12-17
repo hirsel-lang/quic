@@ -101,6 +101,18 @@ fn packet_permission(kind: PacketKind) -> u8 noalloc {
     }
 }
 
+/// The offset of the next frame and the end of the payload it reads.
+pkg fn frame_position(reader: FrameReader) -> (u64, u64) noalloc {
+    (reader.next, reader.end)
+}
+
+/// Continue after a frame decoded elsewhere, ending at `at`.
+pkg fn skip_to(mut reader: FrameReader, at: u64) noalloc {
+    if at > reader.next && at <= reader.end {
+        reader.next = at
+    }
+}
+
 /// Read one frame with absolute offsets into input. A refusal leaves the reader at the
 /// offending frame and `ack_ranges` at its entry length. Discard the packet on error.
 /// For an Ack frame, the returned AckFields carries an empty ranges list and the decoded

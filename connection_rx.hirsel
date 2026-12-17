@@ -4,7 +4,12 @@ fn received_number(c: Connection, level: packet.Space, n: u64) -> bool {
     match level {
         Initial => n < c.initial.discard_before || covers(c.initial.received, n, n),
         Handshake => n < c.encrypted.discard_before || covers(c.encrypted.received, n, n),
-        _ => n < c.application.discard_before || covers(c.application.received, n, n),
+        _ => {
+            if c.rx_path != 0 {
+                return extra_received(c, n)
+            }
+            n < c.application.discard_before || covers(c.application.received, n, n)
+        },
     }
 }
 
@@ -12,7 +17,13 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
     match level {
         Initial => note_in_space(mut c.initial, now, number, ack, ecn, 0),
         Handshake => note_in_space(mut c.encrypted, now, number, ack, ecn, 0),
-        _ => note_in_space(mut c.application, now, number, ack, ecn, c.ack_wait_ns),
+        _ => {
+            if c.rx_path != 0 {
+                note_extra_receive(mut c, now, number, ack, ecn)
+            } else {
+                note_in_space(mut c.application, now, number, ack, ecn, c.ack_wait_ns)
+            }
+        },
     }
 }
 
@@ -113,7 +124,9 @@ fn apply_frame(
             }
             let index = space_index(level)
             if let Application = level {
-                note_phase_ack(mut c.keys, ack_ranges)
+                if let Some(mut k) = c.keys {
+                    let _ = path_keys.acknowledged(mut k, 0, ack_ranges[0].largest)
+                }
             }
             list.clear(mut acked)
             list.clear(mut lost)
@@ -166,11 +179,17 @@ fn apply_frame(
             Ok(ElicitsAck)
         },
         PathChallenge(data) => {
-            path_challenge(mut c, mut path, list.slice(input, data.at, data.at + data.len))
+            let echoed = list.slice(input, data.at, data.at + data.len)
+            if !extra_path_challenge(mut c, echoed) {
+                path_challenge(mut c, mut path, echoed)
+            }
             Ok(ElicitsAck)
         },
         PathResponse(data) => {
-            path_response(mut c, list.slice(input, data.at, data.at + data.len))
+            let echoed = list.slice(input, data.at, data.at + data.len)
+            if !extra_path_response(mut c, echoed) {
+                path_response(mut c, echoed)
+            }
             Ok(ElicitsAck)
         },
         NewConnectionId(sequence: seq, retire_prior_to: prior, id: id, reset_token: token) => {
@@ -303,6 +322,30 @@ fn apply_packet_with(
     c.streams.receiving_early = kind == ZeroRtt
     while true {
         list.clear(mut ack_ranges)
+        if let Some(d) = next_path_frame(c, r, input)? {
+            c.probing_only = c.probing_only && multipath.is_probing_frame(d.frame)
+            let (at, _) = codec.frame_position(r)
+            codec.skip_to(mut r, at + d.consumed)
+            match apply_path_frame(
+                mut c,
+                now,
+                kind,
+                d.frame,
+                mut ack_ranges,
+                mut acked,
+                mut lost,
+                mut events,
+            )? {
+                ElicitsAck => {
+                    ack = true
+                },
+                _ => (),
+            }
+            if !open_life(c) {
+                return Ok(())
+            }
+            continue
+        }
         let f = match codec.next_frame(mut r, mut ack_ranges, input) {
             Ok(Some(f)) => f,
             Ok(None) => break,
@@ -364,20 +407,25 @@ fn apply_packet_with(
     }
     refresh_idle(mut c, now)
     c.idle_rearmed = false
+    rearm_keep_alive(mut c, now)
     Ok(())
 }
 
 fn open_for_connection(
-    c: Connection,
+    mut c: Connection,
+    now: u64,
     h: codec.Header,
     mut wire: Bytes,
     mut plain: Bytes,
-) -> Result[OpenedPacket, DropReason] {
+) -> Result[OpenedPacket, OpenRefusal] {
+    let retain = three_pto(c)
     match h.kind {
         Initial => open_packet(
             c.initial.receive,
             c.initial.largest,
-            c.keys,
+            mut c.keys,
+            now,
+            retain,
             h,
             mut wire,
             mut plain,
@@ -385,7 +433,9 @@ fn open_for_connection(
         Handshake => open_packet(
             c.encrypted.receive,
             c.encrypted.largest,
-            c.keys,
+            mut c.keys,
+            now,
+            retain,
             h,
             mut wire,
             mut plain,
@@ -393,7 +443,9 @@ fn open_for_connection(
         OneRtt => open_packet(
             c.application.receive,
             c.application.largest,
-            c.keys,
+            mut c.keys,
+            now,
+            retain,
             h,
             mut wire,
             mut plain,
@@ -401,12 +453,14 @@ fn open_for_connection(
         ZeroRtt => open_packet(
             c.early_receive,
             c.application.largest,
-            c.keys,
+            mut c.keys,
+            now,
+            retain,
             h,
             mut wire,
             mut plain,
         ),
-        _ => Error(KeysUnavailable),
+        _ => Error(Dropped(KeysUnavailable)),
     }
 }
 

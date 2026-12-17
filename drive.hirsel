@@ -5,7 +5,9 @@
 const DRIVE_BATCH: u64 = 64
 
 /// Receive room per datagram past the first: NET-16's smallest slot payload. Wider
-/// packets fill the room in fewer datagrams per round; one max_mtu datagram always fits.
+/// packets fill the room in fewer datagrams per round. The buffer has room for one
+/// max_mtu datagram, but the socket truncates any datagram over its slot payload first,
+/// so probes above the slot never validate.
 const DRIVE_SLOT: u64 = 1280
 
 /// One round: run due timers, poll and hand the whole batch to one udp_send (waiting for

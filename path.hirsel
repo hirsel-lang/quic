@@ -82,7 +82,7 @@ fn settle_path(mut c: Connection) {
     c.probe = None
     list.clear(mut c.application.challenge_out)
     c.validated = true
-    c.application.hold_data = false
+    route_hold(mut c)
 }
 
 /// §8.2.3: a PATH_RESPONSE echoing the outstanding challenge validates the path, on
@@ -200,6 +200,9 @@ fn stage_path_replies(
         if list.len(tx) == list.capacity(tx) || list.capacity(out) - start < size {
             return (sent, current_room, true)
         }
+        if keys_exhausted(c) {
+            return (sent, current_room, false)
+        }
         list.clear(mut c.tx_payload)
         push_path_frame(mut c.tx_payload, 0x1b, reply.data)
         let at = c.application.crypto_committed
@@ -207,6 +210,7 @@ fn stage_path_replies(
             number,
         ) = seal_packet(
             mut c.application,
+            mut c.keys,
             OneRtt,
             c.peer_id,
             c.local_id,
@@ -241,6 +245,7 @@ fn stage_path_replies(
                 to: reply.to,
                 mtu_epoch: recovery.mtu_epoch(c.recovery),
                 joined: false,
+                path: 0,
                 packet: p,
             ),
         )

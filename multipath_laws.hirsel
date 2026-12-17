@@ -1,0 +1,898 @@
+// draft-ietf-quic-multipath at the endpoint: two hosts joined by a main link
+// (CLIENT_ADDR to SERVER_ADDR) and an alternate one (CLIENT_ALT to SERVER_ALT), each able
+// to cut, lose or reorder datagrams.
+const CLIENT_ALT: Addr = std.net.localhost(24111)
+
+const SERVER_ALT: Addr = std.net.localhost(24112)
+
+/// An address nothing answers from.
+const NOWHERE: Addr = std.net.localhost(24131)
+
+const STRANGER: Addr = std.net.localhost(24121)
+
+const MP_ROUND: u64 = 30 * KIB
+
+type Net {
+    cut_main: bool,
+    cut_alt: bool,
+    /// Every lose_alt-th datagram on the alternate link is lost; zero loses none.
+    lose_alt: u64,
+    /// Each poll's datagrams arrive in reverse order.
+    reverse: bool,
+    /// Client datagrams to SERVER_ALT are recorded here before delivery.
+    record_alt: bool,
+    alt_log: List[Bytes],
+    alt_bytes: u64,
+    main_bytes: u64,
+    sent: u64,
+    /// Datagrams over this many bytes are lost on the main link; zero loses none.
+    main_mtu: u64,
+    /// The largest server datagram sent to the client's main address.
+    main_largest_from_server: u64
+}
+
+fn open_net() -> Net {
+    Net(
+        cut_main: false,
+        cut_alt: false,
+        lose_alt: 0,
+        reverse: false,
+        record_alt: false,
+        alt_log: list.new(),
+        alt_bytes: 0,
+        main_bytes: 0,
+        sent: 0,
+        main_mtu: 0,
+        main_largest_from_server: 0,
+    )
+}
+
+fn mp_transport(alpn: String) -> quic.TransportConfig {
+    let mut t = stream_transport(4096 * KIB, 1024 * KIB, 1024 * KIB)
+    t.alpn[0] = clone(alpn)
+    t.max_idle_ms = 30000
+    take t
+}
+
+fn mp_config(max_mtu: u16, reprobe_ns: u64) -> quic.EndpointConfig {
+    let mut config = endpoint_config()
+    config.max_mtu = max_mtu
+    config.path.reprobe_ns = reprobe_ns
+    take config
+}
+
+fn mp_raw_server(random: Random, max_paths: u32, take config: quic.EndpointConfig) -> quic.Endpoint {
+    let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
+    list.push(mut profiles, quic.ListenerProfile(identity: None, transport: mp_transport("raw")))
+    let mut e = result.unwrap(quic.endpoint(random, take config, take profiles))
+    result.unwrap(quic.listen_raw(mut e, "raw", server_public(), server_key("tls_serve")))
+    result.unwrap(quic.set_multipath(mut e, max_paths))
+    take e
+}
+
+fn mp_dialer(random: Random, max_paths: u32, take config: quic.EndpointConfig) -> quic.Endpoint {
+    let mut e = result.unwrap(quic.endpoint(random, take config, list.new()))
+    result.unwrap(quic.set_multipath(mut e, max_paths))
+    take e
+}
+
+/// One poll of `sender`, every datagram committed, then each delivered or not as the link
+/// it crosses decides.
+fn flow(
+    mut sender: quic.Endpoint,
+    mut receiver: quic.Endpoint,
+    from_client: bool,
+    mut net: Net,
+    now: u64,
+    mut wire: Bytes,
+    mut packets: List[quic.Output],
+    mut events: List[quic.Event],
+) -> u64 {
+    list.clear(mut wire)
+    list.clear(mut packets)
+    let _ = quic.poll(mut sender, mut wire, mut packets, now)
+    let mut count = 0u64
+    for output in packets {
+        if let Transmit(..) = output {
+            count += 1
+        }
+    }
+    quic.committed(mut sender, now, count)
+    let n = list.len(packets)
+    for k in 0u64 .. n {
+        let index = if net.reverse {
+            n - 1 - k
+        } else {
+            k
+        }
+        let Transmit(to: to, at: at, len: len, ..) = packets[index] else {
+            continue
+        }
+        let alt = to == SERVER_ALT || to == CLIENT_ALT
+        let main = to == SERVER_ADDR || to == CLIENT_ADDR
+        let from = if alt && from_client {
+            CLIENT_ALT
+        } else if alt {
+            SERVER_ALT
+        } else if from_client {
+            CLIENT_ADDR
+        } else {
+            SERVER_ADDR
+        }
+        net.sent += 1
+        let mut lost = !alt && !main
+        if alt {
+            net.alt_bytes += len
+            lost = net.cut_alt || (net.lose_alt > 0 && net.sent % net.lose_alt == 0)
+            if from_client && net.record_alt {
+                list.push(mut net.alt_log, clone(list.slice(wire, at, at + len)))
+            }
+        } else if main {
+            net.main_bytes += len
+            lost = net.cut_main || (net.main_mtu > 0 && len > net.main_mtu)
+            if !from_client {
+                net.main_largest_from_server = order.max(net.main_largest_from_server, len)
+            }
+        }
+        if !lost {
+            quic.receive_datagram(mut receiver, mut events, now, from, 0, mut wire, at, len)
+        }
+    }
+    count
+}
+
+fn step(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    mut net: Net,
+    now: u64,
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) {
+    quic.timeout(mut client, mut at_client, now)
+    quic.timeout(mut server, mut at_server, now)
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    for _ in 0u64 .. 4000 {
+        let a = flow(
+            mut client,
+            mut server,
+            true,
+            mut net,
+            now,
+            mut wire,
+            mut packets,
+            mut at_server,
+        )
+        let b = flow(
+            mut server,
+            mut client,
+            false,
+            mut net,
+            now,
+            mut wire,
+            mut packets,
+            mut at_client,
+        )
+        if a == 0 && b == 0 {
+            return
+        }
+    }
+    fail("the endpoints never went quiet")
+}
+
+fn run_for(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    mut net: Net,
+    from: u64,
+    steps: u64,
+    every: u64,
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) -> u64 {
+    let mut t = from
+    for _ in 0u64 .. steps {
+        step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+        t += every
+    }
+    t
+}
+
+/// Write `data` on stream `id` from one side and step both, a millisecond apart, until
+/// the other side has read exactly it. Returns the time after.
+fn carry_on(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    mut net: Net,
+    c: quic.ConnectionHandle,
+    s: quic.ConnectionHandle,
+    id: quic.StreamId,
+    client_sends: bool,
+    data: Bytes,
+    now: u64,
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) -> u64 {
+    let total = list.len(data)
+    let mut written = 0u64
+    let mut into: Bytes = list.with_capacity(total)
+    let mut t = now
+    for _ in 0u64 .. 6000 {
+        if written < total {
+            let rest = clone(list.slice(data, written, total))
+            written += if client_sends {
+                result.unwrap(quic.write(mut client, c, id, rest, false))
+            } else {
+                result.unwrap(quic.write(mut server, s, id, rest, false))
+            }
+        }
+        step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+        let _ = if client_sends {
+            quic.read(mut server, s, id, mut into)
+        } else {
+            quic.read(mut client, c, id, mut into)
+        }
+        t += MS
+        if list.len(into) == total {
+            break
+        }
+    }
+    if into != data {
+        fail("stream bytes did not arrive exactly and in order")
+    }
+    t
+}
+
+fn closed(events: List[quic.Event]) -> bool {
+    for event in events {
+        if let Closed(..) = event {
+            return true
+        }
+    }
+    false
+}
+
+fn path_of(states: List[quic.PathState], id: u32) -> Option[quic.PathState] {
+    for p in states {
+        if p.id == id {
+            return Some(p)
+        }
+    }
+    None
+}
+
+fn path_refused(r: Result[u32, quic.QuicError], expected: quic.PathRefusal) -> bool {
+    match r {
+        Error(Path(got)) => got == expected,
+        _ => false,
+    }
+}
+
+fn close_refused(r: Result[(), quic.QuicError], expected: quic.PathRefusal) -> bool {
+    match r {
+        Error(Path(got)) => got == expected,
+        _ => false,
+    }
+}
+
+/// A raw public key connection, both ends offering `max_paths`, handshaken on the main
+/// link. Returns (client, server, client handle, server handle, time).
+fn raw_pair(
+    random: Random,
+    max_paths: u32,
+    mut net: Net,
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle, quic.ConnectionHandle, u64) {
+    let reprobe_ns = quic.path_defaults().reprobe_ns
+    raw_pair_sized(random, max_paths, 1200, reprobe_ns, mut net, mut at_client, mut at_server)
+}
+
+/// raw_pair with both ends at `max_mtu` and PMTU_RAISE_TIMER `reprobe_ns`.
+fn raw_pair_sized(
+    random: Random,
+    max_paths: u32,
+    max_mtu: u16,
+    reprobe_ns: u64,
+    mut net: Net,
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle, quic.ConnectionHandle, u64) {
+    let mut server = mp_raw_server(random, max_paths, mp_config(max_mtu, reprobe_ns))
+    let mut client = mp_dialer(random, max_paths, mp_config(max_mtu, reprobe_ns))
+    let c = result
+        .unwrap(quic.connect_raw(
+        mut client,
+        0,
+        SERVER_ADDR,
+        server_public(),
+        client_public(),
+        client_key("sign(ed25519)"),
+        mp_transport("raw"),
+    ))
+    if !path_refused(quic.open_path(mut client, c, SERVER_ALT, 0), NotConfirmed) {
+        fail("a path opened before the handshake was confirmed")
+    }
+    let t = run_for(mut client, mut server, mut net, MS, 5, MS, mut at_client, mut at_server)
+    let Some(s) = connected_with(at_server, "raw") else {
+        fail("the server did not connect the raw key client")
+    }
+    if connected_with(at_client, "raw") != Some(c) {
+        fail("the client did not connect")
+    }
+    (take client, take server, c, s, t)
+}
+
+/// Open path 1 to SERVER_ALT from the client and run until both ends validated it.
+fn open_alt(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    mut net: Net,
+    c: quic.ConnectionHandle,
+    s: quic.ConnectionHandle,
+    now: u64,
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) -> u64 {
+    let path = result.unwrap(quic.open_path(mut client, c, SERVER_ALT, now))
+    if path != 1 {
+        fail("the first path past path 0 is not path 1")
+    }
+    if !close_refused(quic.select_route(mut client, c, 1), Unvalidated) {
+        fail("stream data was routed to a path before it validated")
+    }
+    let t = run_for(mut client, mut server, mut net, now, 5, MS, mut at_client, mut at_server)
+    let Some(mine) = path_of(quic.paths(client, c), 1) else {
+        fail("the client lost path 1")
+    }
+    let Some(theirs) = path_of(quic.paths(server, s), 1) else {
+        fail("the server did not admit path 1")
+    }
+    if !mine.validated
+        || !theirs.validated
+        || mine.peer != SERVER_ALT
+        || theirs.peer != CLIENT_ALT {
+        fail("path 1 did not validate at both ends on the alternate link")
+    }
+    t
+}
+
+/// bug: multipath runs, or a peer sees initial_max_path_id, when only one end opted in;
+/// or a one-sided offer disturbs ordinary QUIC.
+/// oracle: draft-ietf-quic-multipath §2: the extension is on only when both ends sent
+/// initial_max_path_id, which carries the path bound minus one; otherwise RFC 9000 holds.
+@test
+fn multipath_needs_both_offers() -> Result[(), ()] {
+    let offers: List[(u32, u32)] = [(4, 4), (4, 0), (0, 4), (0, 0)]
+    for (client_offer, server_offer) in offers {
+        let mut server = stream_server(mp_transport("h3"))
+        result.unwrap(quic.set_multipath(mut server, server_offer))
+        let mut client = qs3_client()
+        result.unwrap(quic.set_multipath(mut client, client_offer))
+        let (c, s) = handshake_pair(mut client, mut server, mp_transport("h3"))
+        let both = client_offer > 0 && server_offer > 0
+        if quic.multipath_negotiated(client, c) != both
+            || quic.multipath_negotiated(server, s) != both {
+            fail("multipath negotiation disagrees with the two offers")
+        }
+        let client_sent: Option[u32] = if client_offer > 0 {
+            Some(client_offer - 1)
+        } else {
+            None
+        }
+        let server_sent: Option[u32] = if server_offer > 0 {
+            Some(server_offer - 1)
+        } else {
+            None
+        }
+        if quic.peer_path_offer(server, s) != client_sent
+            || quic.peer_path_offer(client, c) != server_sent {
+            fail("initial_max_path_id on the wire differs from the local offer")
+        }
+        let mut net = open_net()
+        let mut at_client: List[quic.Event] = list.new()
+        let mut at_server: List[quic.Event] = list.new()
+        let id = result.unwrap(quic.open(mut client, c, true))
+        let mut t = carry_on(
+            mut client,
+            mut server,
+            mut net,
+            c,
+            s,
+            id,
+            true,
+            pattern(MP_ROUND, 1),
+            2 * MS,
+            mut at_client,
+            mut at_server,
+        )
+        t = carry_on(
+            mut client,
+            mut server,
+            mut net,
+            c,
+            s,
+            id,
+            false,
+            pattern(MP_ROUND, 2),
+            t,
+            mut at_client,
+            mut at_server,
+        )
+        if !both && !path_refused(quic.open_path(mut client, c, SERVER_ALT, t), NotNegotiated) {
+            fail("a path opened without multipath")
+        }
+        if list.len(quic.paths(client, c)) != 1 || net.alt_bytes != 0 || closed(at_client) {
+            fail("a connection used more than path 0 before any path was opened")
+        }
+    }
+    Ok(())
+}
+
+/// bug: stream data is lost, duplicated or reordered when its route moves between paths
+/// or when a path is abandoned; a path carries data before validation; a server opens a
+/// path; or an abandoned path's state never goes.
+/// oracle: draft-ietf-quic-multipath §3.1 (client opens, PATH_CHALLENGE validates),
+/// §3.4 (PATH_ABANDON both ways, state kept three PTOs), and the byte pattern written.
+@test
+fn one_stream_survives_route_changes(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let (client0, server0, c, s, t0) = raw_pair(random, 4, mut net, mut at_client, mut at_server)
+    let mut client = client0
+    let mut server = server0
+    if !quic.multipath_negotiated(client, c) || !quic.multipath_negotiated(server, s) {
+        fail("raw key peers offering four paths did not negotiate multipath")
+    }
+    if !path_refused(quic.open_path(mut server, s, CLIENT_ALT, t0), ServerOpen) {
+        fail("a server opened a path")
+    }
+    let mut t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let alt_before = net.alt_bytes
+    t = carry_on(
+        mut client,
+        mut server,
+        mut net,
+        c,
+        s,
+        id,
+        true,
+        pattern(MP_ROUND, 3),
+        t,
+        mut at_client,
+        mut at_server,
+    )
+    if net.alt_bytes - alt_before >= MP_ROUND {
+        fail("stream data left path 0 while path 0 was the route")
+    }
+    result.unwrap(quic.select_route(mut client, c, 1))
+    result.unwrap(quic.select_route(mut server, s, 1))
+    net.cut_main = true
+    let alt_mark = net.alt_bytes
+    t = carry_on(
+        mut client,
+        mut server,
+        mut net,
+        c,
+        s,
+        id,
+        true,
+        pattern(MP_ROUND, 4),
+        t,
+        mut at_client,
+        mut at_server,
+    )
+    t = carry_on(
+        mut client,
+        mut server,
+        mut net,
+        c,
+        s,
+        id,
+        false,
+        pattern(MP_ROUND, 5),
+        t,
+        mut at_client,
+        mut at_server,
+    )
+    if net.alt_bytes - alt_mark < 2 * MP_ROUND {
+        fail("path 1 did not carry both directions with the main link cut")
+    }
+    net.cut_main = false
+    result.unwrap(quic.select_route(mut client, c, 0))
+    result.unwrap(quic.select_route(mut server, s, 0))
+    net.cut_alt = true
+    t = carry_on(
+        mut client,
+        mut server,
+        mut net,
+        c,
+        s,
+        id,
+        false,
+        pattern(MP_ROUND, 6),
+        t,
+        mut at_client,
+        mut at_server,
+    )
+    net.cut_alt = false
+    if !close_refused(quic.close_path(mut client, c, 0, 0, t), PathZero)
+        || !close_refused(quic.close_path(mut client, c, 9, 0, t), UnknownPath) {
+        fail("closing path 0 or an unknown path was not refused")
+    }
+    result.unwrap(quic.close_path(mut client, c, 1, 0, t))
+    t = run_for(mut client, mut server, mut net, t, 3, MS, mut at_client, mut at_server)
+    let Some(theirs) = path_of(quic.paths(server, s), 1) else {
+        fail("the server dropped path 1 before its drain")
+    }
+    if !theirs.closing {
+        fail("the server did not see PATH_ABANDON")
+    }
+    t = run_for(mut client, mut server, mut net, t, 40, 50 * MS, mut at_client, mut at_server)
+    if list.len(quic.paths(client, c)) != 1 || list.len(quic.paths(server, s)) != 1 {
+        fail("an abandoned path outlived its drain")
+    }
+    let _ = carry_on(
+        mut client,
+        mut server,
+        mut net,
+        c,
+        s,
+        id,
+        true,
+        pattern(MP_ROUND, 7),
+        t,
+        mut at_client,
+        mut at_server,
+    )
+    if closed(at_client) || closed(at_server) {
+        fail("route changes closed the connection")
+    }
+    if quic.drop_count(server, PacketProtection) != 0
+        || quic.drop_count(client, PacketProtection) != 0 {
+        fail("a packet on some path failed to open")
+    }
+    Ok(())
+}
+
+/// bug: the server keeps searching path 0's MTU after its peer abandoned path 0: a probe
+/// leaves on the abandoned path, or a due PMTU_RAISE_TIMER that can no longer fire stays
+/// in the past and the server's next deadline never moves past now.
+/// oracle: draft-ietf-quic-multipath §3.4: no new packet is sent on an abandoned path,
+/// and RFC 8899 §5.1.1 probes only the path under search. The main link carries 1,599
+/// bytes, so path 0 converges there with its 500 ms raise timer pending and nothing in
+/// flight. Path 1 carries nothing above 1,200 bytes, and the law writes no more after
+/// the abandon.
+@test
+fn abandoned_path_zero_ends_its_mtu_search(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    net.main_mtu = 1599
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let (client0, server0, c, s, t0) = raw_pair_sized(
+        random,
+        4,
+        1600,
+        500 * MS,
+        mut net,
+        mut at_client,
+        mut at_server,
+    )
+    let mut client = client0
+    let mut server = server0
+    let mut t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)
+    // The search ends with a 1,599-byte probe once the 1,600-byte ceiling is refuted,
+    // while a trickle of server data keeps path 0 in use.
+    let trickle = result.unwrap(quic.open(mut server, s, false))
+    for _ in 0u64 .. 400 {
+        net.main_largest_from_server = 0
+        let _ = result.unwrap(quic.write(mut server, s, trickle, pattern(64, 9), false))
+        step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+        t += 5 * MS
+        if net.main_largest_from_server == 1599 {
+            break
+        }
+    }
+    if net.main_largest_from_server != 1599 {
+        fail("the server's search did not settle on the 1,599-byte main link")
+    }
+    result.unwrap(quic.send_frames(mut client, c, b"\x7e\x75\x00\x00"))
+    net.main_largest_from_server = 0
+    t = run_for(mut client, mut server, mut net, t, 30, 50 * MS, mut at_client, mut at_server)
+    let Some(zero) = path_of(quic.paths(server, s), 0) else {
+        fail("the server stopped reporting path 0")
+    }
+    if !zero.closing {
+        fail("the server did not take PATH_ABANDON for path 0")
+    }
+    if net.main_largest_from_server > 1200 {
+        fail("the server probed path 0 after its peer abandoned it")
+    }
+    quic.timeout(mut server, mut at_server, t)
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    for _ in 0u64 .. 64 {
+        list.clear(mut wire)
+        list.clear(mut packets)
+        let wake = quic.poll(mut server, mut wire, mut packets, t)
+        let mut count = 0u64
+        for output in packets {
+            if let Transmit(..) = output {
+                count += 1
+            }
+        }
+        quic.committed(mut server, t, count)
+        if count == 0 {
+            if let Some(at) = wake {
+                if at <= t {
+                    fail("the server's next deadline after a quiet poll is not in the future")
+                }
+            }
+            break
+        }
+    }
+    if closed(at_client) || closed(at_server) {
+        fail("abandoning path 0 closed a connection that still had path 1")
+    }
+    Ok(())
+}
+
+/// bug: a key update on one path desynchronizes another path's keys, or a packet sealed
+/// under the previous phase on one path fails to open once the other path moved on.
+/// oracle: RFC 9001 §6 with draft-ietf-quic-multipath §2.5: one key phase for every path;
+/// reordered datagrams within the kept previous key still open; the byte pattern written.
+@test
+fn key_updates_span_paths_under_reordering(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let (client0, server0, c, s, t0) = raw_pair(random, 4, mut net, mut at_client, mut at_server)
+    let mut client = client0
+    let mut server = server0
+    let mut t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)
+    result.unwrap(quic.select_route(mut client, c, 1))
+    net.reverse = true
+    let id = result.unwrap(quic.open(mut client, c, true))
+    for round in 0u64 .. 4 {
+        let client_sends = round % 2 == 0
+        let (client_at, server_at) = if client_sends {
+            (8u64, NEVER)
+        } else {
+            (NEVER, 8u64)
+        }
+        quic.set_aead_limits(mut client, c, client_at, NEVER, false)
+        quic.set_aead_limits(mut server, s, server_at, NEVER, false)
+        let (ci, ca) = quic.key_updates(client, c)
+        let (si, sa) = quic.key_updates(server, s)
+        t = carry_on(
+            mut client,
+            mut server,
+            mut net,
+            c,
+            s,
+            id,
+            client_sends,
+            pattern(4 * MP_ROUND, 10 + round),
+            t,
+            mut at_client,
+            mut at_server,
+        )
+        let (ci2, ca2) = quic.key_updates(client, c)
+        let (si2, sa2) = quic.key_updates(server, s)
+        let answered = if client_sends {
+            ci2 > ci && sa2 > sa
+        } else {
+            si2 > si && ca2 > ca
+        }
+        if !answered {
+            fail("a key update was not initiated and answered while two paths ran")
+        }
+    }
+    if net.main_bytes == 0 || net.alt_bytes == 0 {
+        fail("both paths did not carry packets across the key updates")
+    }
+    if closed(at_client) || closed(at_server) {
+        fail("a key update across paths closed the connection")
+    }
+    if quic.drop_count(server, PacketProtection) != 0
+        || quic.drop_count(client, PacketProtection) != 0 {
+        fail("a reordered packet across a key update failed to open")
+    }
+    Ok(())
+}
+
+/// bug: losses on a path are not recovered in that path's number space, or data in
+/// flight on an abandoned path is never sent again.
+/// oracle: RFC 9002 loss detection per path (draft-ietf-quic-multipath §5), §3.4 (frames
+/// of an abandoned path are retransmitted on another), and the byte pattern written.
+@test
+fn lost_path_hands_its_data_back(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let (client0, server0, c, s, t0) = raw_pair(random, 4, mut net, mut at_client, mut at_server)
+    let mut client = client0
+    let mut server = server0
+    let mut t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)
+    result.unwrap(quic.select_route(mut client, c, 1))
+    result.unwrap(quic.select_route(mut server, s, 1))
+    net.lose_alt = 3
+    let id = result.unwrap(quic.open(mut client, c, true))
+    t = carry_on(
+        mut client,
+        mut server,
+        mut net,
+        c,
+        s,
+        id,
+        true,
+        pattern(MP_ROUND, 20),
+        t,
+        mut at_client,
+        mut at_server,
+    )
+    t = carry_on(
+        mut client,
+        mut server,
+        mut net,
+        c,
+        s,
+        id,
+        false,
+        pattern(MP_ROUND, 21),
+        t,
+        mut at_client,
+        mut at_server,
+    )
+    net.lose_alt = 0
+    net.cut_alt = true
+    let stranded = pattern(MP_ROUND, 22)
+    let written = result.unwrap(quic.write(mut client, c, id, stranded, false))
+    if written != MP_ROUND {
+        fail("a write within credit came back short")
+    }
+    t = run_for(mut client, mut server, mut net, t, 5, MS, mut at_client, mut at_server)
+    let mut into: Bytes = list.with_capacity(MP_ROUND)
+    let _ = quic.read(mut server, s, id, mut into)
+    if list.len(into) != 0 {
+        fail("data crossed a cut link")
+    }
+    result.unwrap(quic.close_path(mut client, c, 1, 0, t))
+    for _ in 0u64 .. 4000 {
+        step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+        let _ = quic.read(mut server, s, id, mut into)
+        t += MS
+        if list.len(into) == MP_ROUND {
+            break
+        }
+    }
+    if into != stranded {
+        fail("data in flight on an abandoned path was not sent again on path 0")
+    }
+    let Some(theirs) = path_of(quic.paths(server, s), 1) else {
+        fail("the server dropped path 1 before its drain")
+    }
+    if !theirs.closing || theirs.route {
+        fail("the server kept routing to a path its peer abandoned")
+    }
+    if closed(at_client) || closed(at_server) {
+        fail("loss on one path closed the connection")
+    }
+    Ok(())
+}
+
+/// bug: a server admits a path from a packet that does not open, admits one path twice,
+/// accepts a path's packet from another address, lets more paths open than offered, or
+/// keeps a path that never validates.
+/// oracle: draft-ietf-quic-multipath §3.1 (the path bound, a path ID used once) and
+/// §3.4 (abandoning a path that fails validation), RFC 9000 §9.3 and §8.2.4.
+@test
+fn path_admission_is_authenticated_and_bounded(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let (client0, server0, c, s, t0) = raw_pair(random, 3, mut net, mut at_client, mut at_server)
+    let mut client = client0
+    let mut server = server0
+    net.record_alt = true
+    net.cut_alt = true
+    let path = result.unwrap(quic.open_path(mut client, c, SERVER_ALT, t0))
+    let mut t = run_for(mut client, mut server, mut net, t0, 2, MS, mut at_client, mut at_server)
+    net.record_alt = false
+    net.cut_alt = false
+    if path != 1 || list.len(net.alt_log) == 0 || list.len(quic.paths(server, s)) != 1 {
+        fail("the path's first datagram was not held back")
+    }
+    let first = clone(net.alt_log[0])
+    let mut forged = clone(first)
+    let last = list.len(forged) - 1
+    forged[last] = forged[last] ^ 0x01
+    let failed = quic.drop_count(server, PacketProtection)
+    hand(mut server, t, CLIENT_ALT, forged, mut at_server)
+    if list.len(quic.paths(server, s)) != 1
+        || quic.drop_count(server, PacketProtection) != failed + 1 {
+        fail("a packet that did not open admitted a path")
+    }
+    hand(mut server, t, CLIENT_ALT, first, mut at_server)
+    if list.len(quic.paths(server, s)) != 2 {
+        fail("an authenticated packet on a new path ID was not admitted")
+    }
+    let duplicates = quic.drop_count(server, Duplicate)
+    hand(mut server, t, CLIENT_ALT, first, mut at_server)
+    if list.len(quic.paths(server, s)) != 2
+        || quic.drop_count(server, Duplicate) != duplicates + 1 {
+        fail("a replayed packet was admitted again")
+    }
+    let moved = quic.drop_count(server, WrongPath)
+    hand(mut server, t, STRANGER, first, mut at_server)
+    if list.len(quic.paths(server, s)) != 2 || quic.drop_count(server, WrongPath) != moved + 1 {
+        fail("a path's packet from another address was accepted")
+    }
+    t = run_for(mut client, mut server, mut net, t, 5, MS, mut at_client, mut at_server)
+    let Some(one) = path_of(quic.paths(client, c), 1) else {
+        fail("the client lost path 1")
+    }
+    if !one.validated {
+        fail("path 1 did not validate once its datagrams arrived")
+    }
+    let dead = result.unwrap(quic.open_path(mut client, c, NOWHERE, t))
+    if !path_refused(quic.open_path(mut client, c, SERVER_ALT, t), NoPathId) {
+        fail("more paths opened than the three offered")
+    }
+    if !close_refused(quic.select_route(mut client, c, dead), Unvalidated) {
+        fail("an unvalidated path took the route")
+    }
+    t = run_for(mut client, mut server, mut net, t, 200, 50 * MS, mut at_client, mut at_server)
+    if path_of(quic.paths(client, c), dead) != None {
+        fail("a path that never validated was kept")
+    }
+    let Some(still) = path_of(quic.paths(client, c), 1) else {
+        fail("abandoning an unvalidated path took a validated one with it")
+    }
+    if still.closing || closed(at_client) || closed(at_server) {
+        fail("a failed path closed something else")
+    }
+    Ok(())
+}
+
+/// bug: a path frame is accepted on a connection that did not negotiate multipath, or a
+/// PATH_ACK is checked against the wrong number space.
+/// oracle: draft-ietf-quic-multipath §2 (frames of an unnegotiated extension are
+/// FRAME_ENCODING_ERROR 0x07 under RFC 9000 §12.4) and §4 with RFC 9000 §13.1
+/// (acknowledging a packet never sent is PROTOCOL_VIOLATION 0x0a).
+@test
+fn path_frames_need_negotiation() -> Result[(), ()] {
+    let max_path_id: Bytes = b"\x7e\x7a\x05"
+    let mut server = stream_server(mp_transport("h3"))
+    let mut client = qs3_client()
+    let (c, _) = handshake_pair(mut client, mut server, mp_transport("h3"))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    result.unwrap(quic.send_frames(mut client, c, max_path_id))
+    settle(mut client, mut server, 2, mut at_server, mut at_client)
+    if !transport_close(at_server, 0x07, 0x3e7a) {
+        fail("MAX_PATH_ID without multipath was not FRAME_ENCODING_ERROR")
+    }
+
+    let mut mp_server = stream_server(mp_transport("h3"))
+    result.unwrap(quic.set_multipath(mut mp_server, 4))
+    let mut mp_client = qs3_client()
+    result.unwrap(quic.set_multipath(mut mp_client, 4))
+    let (d, _) = handshake_pair(mut mp_client, mut mp_server, mp_transport("h3"))
+    let mut at_mp_server: List[quic.Event] = list.new()
+    let mut at_mp_client: List[quic.Event] = list.new()
+    result.unwrap(quic.send_frames(mut mp_client, d, max_path_id))
+    settle(mut mp_client, mut mp_server, 2, mut at_mp_server, mut at_mp_client)
+    if closed(at_mp_server) || closed(at_mp_client) {
+        fail("a negotiated MAX_PATH_ID closed the connection")
+    }
+    result.unwrap(quic.send_frames(mut mp_client, d, b"\x3e\x00\x43\xe8\x00\x00\x00"))
+    settle(mut mp_client, mut mp_server, 3, mut at_mp_server, mut at_mp_client)
+    if !transport_close(at_mp_server, 0x0a, 0x3e) {
+        fail("a PATH_ACK of an unsent path 0 packet was not PROTOCOL_VIOLATION")
+    }
+    Ok(())
+}

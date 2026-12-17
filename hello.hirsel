@@ -22,6 +22,15 @@ const RSA_PSS_RSAE_SHA256_CODE: u16 = 0x0804
 
 const SIGNATURE_SCHEMES: FrozenBytes = b"\x00\x06\x04\x03\x08\x07\x08\x04"
 
+const ED25519_SCHEMES: FrozenBytes = b"\x00\x02\x08\x07"
+
+// RFC 7250 §3 and §4.2.
+const CLIENT_CERTIFICATE_TYPE: u16 = 19
+
+const SERVER_CERTIFICATE_TYPE: u16 = 20
+
+const RAW_PUBLIC_KEY: u8 = 2
+
 fn signature_code(alg: SignAlg) -> Result[u16, Error] {
     match alg {
         P256 => Ok(ECDSA_P256_CODE),
@@ -118,6 +127,43 @@ fn choose_alpn(preferences: List[Bytes], offered: List[Bytes]) -> Result[Bytes, 
     Error(NoApplicationProtocol)
 }
 
+fn certificate_types(data: Bytes, r: Reader) -> Result[List[u8], Error] {
+    let mut cursor = r
+    let mut types = read_vector(data, mut cursor, 1)?
+    exact(cursor)?
+    if remaining(types) == 0 {
+        return Error(DecodeError)
+    }
+    let mut out: List[u8] = list.with_capacity(remaining(types))
+    while remaining(types) > 0 {
+        list.push(mut out, int.narrow(read_uint(data, mut types, 1)?))
+    }
+    Ok(take out)
+}
+
+fn offers_raw_key(types: List[u8]) -> bool {
+    for t in types {
+        if t == RAW_PUBLIC_KEY {
+            return true
+        }
+    }
+    false
+}
+
+// A server's selection is a single type, so only RawPublicKey itself is accepted.
+fn selects_raw_key(data: Bytes, ext: Extensions, kind: u16) -> Result[(), Error] {
+    let Some(value) = map.get(ext, kind) else {
+        return Error(HandshakeFailure)
+    }
+    let mut field = value
+    let selected = read_uint(data, mut field, 1)?
+    exact(field)?
+    if selected != int.widen(RAW_PUBLIC_KEY) {
+        return Error(HandshakeFailure)
+    }
+    Ok(())
+}
+
 fn server_name(data: Bytes, r: Reader) -> Result[Bytes, Error] {
     let mut cursor = r
     let mut names = read_vector(data, mut cursor, 2)?
@@ -150,7 +196,11 @@ pub type ClientOffer {
     alpn: List[Bytes],
     parameters: Bytes,
     psk: Option[PskOffer],
-    early_data: bool
+    early_data: bool,
+    /// The offered client_certificate_type list, empty when the extension is absent.
+    client_types: List[u8],
+    /// The offered server_certificate_type list, empty when the extension is absent.
+    server_types: List[u8]
 }
 
 fn read_shares(data: Bytes, r: Reader, groups: List[u16]) -> Result[Map[u16, Bytes], Error] {
@@ -233,6 +283,14 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
         None => return Error(NoApplicationProtocol),
     }
     let parameters = bytes_at(data, required(ext, TRANSPORT_PARAMETERS)?)
+    let client_types = match map.get(ext, CLIENT_CERTIFICATE_TYPE) {
+        Some(value) => certificate_types(data, value)?,
+        None => list.new(),
+    }
+    let server_types = match map.get(ext, SERVER_CERTIFICATE_TYPE) {
+        Some(value) => certificate_types(data, value)?,
+        None => list.new(),
+    }
     Ok(ClientOffer(
         random: take random,
         suites: take suites,
@@ -244,6 +302,8 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
         parameters: take parameters,
         psk: take psk,
         early_data: early_data,
+        client_types: take client_types,
+        server_types: take server_types,
     ))
 }
 
@@ -271,6 +331,7 @@ fn client_hello(
     cookie: Option[Bytes],
     psk: Option[ClientPsk],
     log: Transcript,
+    raw: bool,
 ) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
@@ -293,7 +354,13 @@ fn client_hello(
     let mut supported: Bytes = list.new()
     push_vector(mut supported, groups, 2)?
     extension(mut ext, SUPPORTED_GROUPS, supported)?
-    extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
+    if raw {
+        extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(ED25519_SCHEMES))?
+        extension(mut ext, CLIENT_CERTIFICATE_TYPE, b"\x01\x02")?
+        extension(mut ext, SERVER_CERTIFICATE_TYPE, b"\x01\x02")?
+    } else {
+        extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
+    }
     if list.len(name) > 0 {
         extension(mut ext, SERVER_NAME, name_bytes(name)?)?
     }
@@ -457,6 +524,7 @@ fn read_encrypted_extensions(
     named: bool,
     ids: PeerConnectionIds,
     early_offered: bool,
+    raw: bool,
 ) -> Result[(Bytes, TransportParameters, bool), Error] {
     let mut r = reader(data)
     let ext = extensions(data, mut r)?
@@ -466,8 +534,13 @@ fn read_encrypted_extensions(
             _ if kind == ALPN || kind == TRANSPORT_PARAMETERS || kind == SUPPORTED_GROUPS => (),
             _ if kind == SERVER_NAME && named => exact(value)?,
             _ if kind == EARLY_DATA && early_offered => exact(value)?,
+            _ if raw && (kind == CLIENT_CERTIFICATE_TYPE || kind == SERVER_CERTIFICATE_TYPE) => (),
             _ => return Error(UnsupportedExtension),
         }
+    }
+    if raw {
+        selects_raw_key(data, ext, CLIENT_CERTIFICATE_TYPE)?
+        selects_raw_key(data, ext, SERVER_CERTIFICATE_TYPE)?
     }
     if let Some(groups) = map.get(ext, SUPPORTED_GROUPS) {
         let _ = codes(data, groups, 2)?
@@ -489,7 +562,12 @@ fn read_encrypted_extensions(
     Ok((take alpn, take p, early_data))
 }
 
-fn encrypted_extensions(alpn: Bytes, parameters: Bytes, early_data: bool) -> Result[Bytes, Error] {
+fn encrypted_extensions(
+    alpn: Bytes,
+    parameters: Bytes,
+    early_data: bool,
+    raw: bool,
+) -> Result[Bytes, Error] {
     let mut ext: Bytes = list.new()
     let mut selected: List[Bytes] = list.with_capacity(1)
     list.push(mut selected, clone(alpn))
@@ -497,6 +575,10 @@ fn encrypted_extensions(alpn: Bytes, parameters: Bytes, early_data: bool) -> Res
     extension(mut ext, TRANSPORT_PARAMETERS, parameters)?
     if early_data {
         extension(mut ext, EARLY_DATA, b"")?
+    }
+    if raw {
+        extension(mut ext, CLIENT_CERTIFICATE_TYPE, b"\x02")?
+        extension(mut ext, SERVER_CERTIFICATE_TYPE, b"\x02")?
     }
     let mut body: Bytes = list.new()
     push_vector(mut body, ext, 2)?

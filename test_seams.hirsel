@@ -86,7 +86,8 @@ pub fn set_initial_token(mut e: Endpoint, c: ConnectionHandle, take token: Bytes
 }
 
 /// Q13 seam: scale the §6.6 confidentiality limits down (update at `update_at` seals
-/// under one key, close at `limit`) and block or allow key updates.
+/// under one key, close at `limit`). `blocked` leaves updates at the cipher's own
+/// threshold, so none happens before `limit`.
 pub fn set_aead_limits(
     mut e: Endpoint,
     c: ConnectionHandle,
@@ -98,9 +99,22 @@ pub fn set_aead_limits(
         return
     }
     if let Some(mut conn) = e.connections[i] {
-        conn.keys.update_at = update_at
-        conn.keys.limit = limit
-        conn.keys.blocked = blocked
+        if let Some(mut k) = conn.keys {
+            let current = path_keys.limits(k)
+            let at = if blocked {
+                current.update_at
+            } else {
+                order.min(update_at, current.update_at)
+            }
+            let _ = path_keys.narrow_limits(
+                mut k,
+                path_keys.Limits(
+                    update_at: at,
+                    confidentiality: order.min(limit, current.confidentiality),
+                    integrity: current.integrity,
+                ),
+            )
+        }
     }
     enqueue_ready(mut e, i)
 }
@@ -111,7 +125,10 @@ pub fn key_updates(e: Endpoint, c: ConnectionHandle) -> (u64, u64) {
         return (0, 0)
     }
     if let Some(conn) = e.connections[i] {
-        return (conn.keys.initiated, conn.keys.answered)
+        if let Some(k) = conn.keys {
+            let n = path_keys.counts(k)
+            return (n.initiated, n.answered)
+        }
     }
     (0, 0)
 }
@@ -262,4 +279,44 @@ pub fn append_handshake_crypto(mut e: Endpoint, c: ConnectionHandle, tls: Bytes)
         list.append(mut conn.encrypted.crypto_out, tls)
     }
     enqueue_ready(mut e, i)
+}
+
+/// Raw public key dial seam: present `identity` unchecked, so a law can act as a client
+/// whose key proof is wrong or absent, or whose certificate is not a raw key.
+pub fn connect_raw_presenting(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    expected: Bytes,
+    take identity: handshake.Identity,
+    take t: TransportConfig,
+) -> Result[ConnectionHandle, QuicError] {
+    dial(
+        mut e,
+        now,
+        to,
+        string.new(),
+        list.new(),
+        Some(take identity),
+        take t,
+        None,
+        None,
+        false,
+        handshake.raw_policy(),
+        Some(clone(expected)),
+    )
+}
+
+/// The initial_max_path_id the peer of `c` sent, as decoded from its transport parameters.
+pub fn peer_path_offer(e: Endpoint, c: ConnectionHandle) -> Option[u32] {
+    let Some(i) = slot_at(e, c) else {
+        return None
+    }
+    let Some(conn) = e.connections[i] else {
+        return None
+    }
+    match conn.params {
+        Some(p) => p.initial_max_path_id,
+        None => None,
+    }
 }

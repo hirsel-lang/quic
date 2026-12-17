@@ -131,6 +131,7 @@ pub type QuicError =
     | StreamReset(u64)
     | TooLarge(u64)
     | Unsupported
+    | Path(PathRefusal)
 
 pub type DropReason: key =
     DatagramTooShort
@@ -168,15 +169,21 @@ type HeldPacket {
 /// The 1-RTT packets one connection holds before its handshake completes, as in quiche.
 const HELD_PACKETS: u64 = 10
 
-type ReceiveKeys {
+type OpenKeys {
     opener: packet.Opener,
     mask: packet.HeaderMask
 }
 
-type SendKeys {
+type SealKeys {
     sealer: packet.Sealer,
     mask: packet.HeaderMask
 }
+
+/// Initial, Handshake and 0-RTT keys belong to their space. 1-RTT keys belong to the
+/// connection's path keys, and the space names the path whose numbers it carries.
+type ReceiveKeys = Opening(OpenKeys) | ReceivePath(u64)
+
+type SendKeys = Sealing(SealKeys) | SendPath(u64)
 
 type Reassembly {
     at: u64,
@@ -208,9 +215,10 @@ type Space {
     largest_at: u64,
     ecn_in: codec.EcnCounts,
     token: Bytes,
-    key_phase: bool,
     challenge_out: Bytes,
-    hold_data: bool
+    hold_data: bool,
+    /// A keep-alive PING is owed: the next ack-eliciting packet of this space pays it.
+    ping_owed: bool
 }
 
 /// What an ack-eliciting packet carried that a loss or probe sends again.
@@ -271,6 +279,9 @@ pub opaque type Connection {
     life: Life,
     deadline: Option[u64],
     idle_rearmed: bool,
+    /// Keep-alive interval in nanoseconds, zero when off.
+    keep_alive: u64,
+    keep_alive_at: Option[u64],
     recovery: recovery.Recovery,
     wake: Option[u64],
     streams: Streams,
@@ -279,7 +290,11 @@ pub opaque type Connection {
     validated: bool,
     path_received: u64,
     path_sent: u64,
-    keys: KeyUpdate,
+    /// RFC 9001 §6 and multipath §2.5: every path's 1-RTT keys under one key phase.
+    keys: Option[path_keys.PathKeys],
+    /// Initial and Handshake packets that failed to open, which RFC 9001 §6.6 counts with
+    /// the 1-RTT ones toward the integrity limit.
+    failed_opens: u64,
     probe: Option[PathProbe],
     path_replies: List[Option[PathReply]],
     probing_only: bool,
@@ -291,7 +306,18 @@ pub opaque type Connection {
     tx_payload: Bytes,
     rx_ack_ranges: List[codec.AckRange],
     ack_acked: List[u64],
-    ack_lost: List[u64]
+    ack_lost: List[u64],
+    /// The most paths this end offers at once, path 0 included; zero offers no multipath.
+    path_offer: u32,
+    extensions: Option[multipath.NegotiatedExtensions],
+    paths: List[ExtraPath],
+    /// The path that carries stream data.
+    route: u32,
+    /// The path of the packet being applied.
+    rx_path: u32,
+    /// Connection IDs of paths past path 0 in the endpoint's route table.
+    path_cids: List[CidKey],
+    path0_closed: bool
 }
 
 fn inflight_capacity(send_bytes: u64) -> u64 noalloc {
@@ -304,6 +330,7 @@ fn parameters(
     mtu: u16,
     max_ack_delay_ms: u64,
     active_cids: u64,
+    path_offer: u32,
 ) -> handshake.TransportParameters {
     let mut p = handshake.default_parameters(take local_id)
     p.max_idle_ms = int.widen(t.max_idle_ms)
@@ -318,6 +345,7 @@ fn parameters(
     p.active_cid_limit = active_cids
     p.max_ack_delay_ms = max_ack_delay_ms
     p.reset_stream_at = true
+    p.initial_max_path_id = multipath.initial_max_path_id_from_max_paths(path_offer)
     take p
 }
 
@@ -424,6 +452,8 @@ fn new_connection(
         life: Open,
         deadline: None,
         idle_rearmed: false,
+        keep_alive: 0,
+        keep_alive_at: None,
         recovery: take rec,
         wake: None,
         streams: no_streams(path.stream_tie_order),
@@ -432,7 +462,8 @@ fn new_connection(
         validated: !server,
         path_received: 0,
         path_sent: 0,
-        keys: no_key_update(),
+        keys: None,
+        failed_opens: 0,
         probe: None,
         path_replies: list.new(),
         probing_only: false,
@@ -445,6 +476,13 @@ fn new_connection(
         rx_ack_ranges: list.with_capacity(64),
         ack_acked: list.with_capacity(order.min(cap, 128)),
         ack_lost: list.with_capacity(16),
+        path_offer: 0,
+        extensions: None,
+        paths: list.new(),
+        route: 0,
+        rx_path: 0,
+        path_cids: list.new(),
+        path0_closed: false,
     )
     refresh_idle(mut c, now)
     Ok(take c)
@@ -483,20 +521,62 @@ fn three_pto(c: Connection) -> u64 noalloc {
 }
 
 fn refresh_idle(mut c: Connection, now: u64) {
+    let ms = negotiated_idle_ms(c)
+    c.deadline = if ms == 0 {
+        None
+    } else {
+        Some(deadline_after(now, order.max(three_pto(c), order.min(ms, 18446744073709) * 1000000)))
+    }
+}
+
+/// The idle timeout both sides agreed in milliseconds (RFC 9000 §10.1), zero for none.
+fn negotiated_idle_ms(c: Connection) -> u64 {
     let local: u64 = int.widen(c.transport.max_idle_ms)
     let peer = match c.params {
         Some(p) => p.max_idle_ms,
         None => 0,
     }
-    let ms = if local == 0 || peer == 0 {
+    if local == 0 || peer == 0 {
         order.max(local, peer)
     } else {
         order.min(local, peer)
     }
-    c.deadline = if ms == 0 {
+}
+
+/// The wait before a keep-alive PING: the configured interval, or a third of a shorter
+/// negotiated idle timeout so a lost PING still leaves a probe time to land.
+fn keep_alive_interval(c: Connection) -> u64 {
+    let ms = negotiated_idle_ms(c)
+    if ms == 0 {
+        return c.keep_alive
+    }
+    let third = order.max(order.min(ms, 18446744073709) * 1000000 / 3, 1)
+    order.min(c.keep_alive, third)
+}
+
+/// An authenticated packet arrived: the path is live, so the keep-alive restarts and any
+/// owed PING is no longer needed. Only a confirmed, open connection keeps alive.
+fn rearm_keep_alive(mut c: Connection, now: u64) {
+    c.application.ping_owed = false
+    c.keep_alive_at = if c.keep_alive == 0 || !open_life(c) || !recovery.confirmed(c.recovery) {
         None
     } else {
-        Some(deadline_after(now, order.max(three_pto(c), order.min(ms, 18446744073709) * 1000000)))
+        Some(deadline_after(now, keep_alive_interval(c)))
+    }
+}
+
+/// The keep-alive is due: owe one PING. It waits for congestion window and pacer room like
+/// other new data, and any ack-eliciting 1-RTT packet sent first pays it.
+fn keep_alive_due(mut c: Connection, now: u64) {
+    let Some(at) = c.keep_alive_at else {
+        return
+    }
+    if at > now {
+        return
+    }
+    c.keep_alive_at = None
+    if open_life(c) {
+        c.application.ping_owed = true
     }
 }
 
@@ -562,6 +642,9 @@ fn drop_space(mut c: Connection, index: u64, now: u64) {
 fn confirm(mut c: Connection, now: u64) {
     drop_space(mut c, recovery.HANDSHAKE, now)
     recovery.confirm(mut c.recovery, now)
+    if let Some(mut k) = c.keys {
+        path_keys.confirm(mut k)
+    }
 }
 
 /// Apply recovery's verdict to the frames those packets carried.
@@ -577,7 +660,7 @@ fn settle(
         0 => settle_space(mut c.initial, acked, lost),
         1 => settle_space(mut c.encrypted, acked, lost),
         _ => {
-            settle_streams(mut c.streams, c.handle, acked, lost, mut events)
+            settle_streams(mut c.streams, c.handle, 0, acked, lost, mut events)
             settle_space(mut c.application, acked, lost)
         },
     }

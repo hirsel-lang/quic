@@ -141,8 +141,9 @@ fn top_up_cids(mut e: Endpoint, slot: u64, require_confirmed: bool) {
 /// Top up the CIDs `slot`'s peer holds to the smaller of its active_connection_id_limit
 /// and ours, each mapped to the slot, once the handshake is confirmed (RFC 9001 §4.1.2),
 /// so none rides in 0.5-RTT data (§5.1.1).
-fn issue_cids(mut e: Endpoint, slot: u64) {
+fn issue_cids(mut e: Endpoint, slot: u64, now: u64) {
     top_up_cids(mut e, slot, true)
+    top_up_path_cids(mut e, slot, now)
 }
 
 fn prepare_cids(mut e: Endpoint, slot: u64) {

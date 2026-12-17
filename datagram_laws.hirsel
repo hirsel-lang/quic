@@ -297,8 +297,8 @@ fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
         captures: list.new(),
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, sim_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, sim_socket()))
     let client_task = task.spawn(
         tasks,
         bytes 16777216,
@@ -339,7 +339,9 @@ fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
 // anything over 1,496, which drive drops.
 const MTU_PATH: u64 = 1496
 
-const MTU_SOCKET: UdpOptions = UdpOptions(slots: 64, slot_bytes: 1752, recv_bytes: 0, send_bytes: 0)
+fn mtu_socket() -> UdpOptions {
+    UdpOptions(slots: 64, slot_bytes: 1752, recv_bytes: 0, send_bytes: 0, busy_poll_us: 0, stamps: None)
+}
 
 const MTU_END: u64 = 10000 * MS
 
@@ -486,8 +488,8 @@ fn path_mtu_fills_admitted_size(tasks: Tasks) -> Result[(), ()] waits {
         captures: list.new(),
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, MTU_SOCKET))
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, MTU_SOCKET))
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, mtu_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, mtu_socket()))
     let client_task = task.spawn(
         tasks,
         bytes 16777216,
@@ -1618,6 +1620,7 @@ fn datagram_batch_refuses_at_the_byte_limit() -> Result[(), ()] {
                         len: len,
                         truncated: false,
                         ecn: 0,
+                        stamp: None,
                     ),
                 )
                 list.append(mut batch, list.slice(wire, at, at + len))

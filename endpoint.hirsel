@@ -15,6 +15,7 @@ type Staged =
         to: Addr,
         mtu_epoch: u64,
         joined: bool,
+        path: u32,
         packet: StagedPacket,
     )
 
@@ -158,6 +159,8 @@ type Listener {
     identities: Map[String, handshake.Identity],
     transport: TransportConfig,
     receive_pages: u64,
+    /// Serves an Ed25519 raw public key and requires one from every client.
+    raw: bool,
 }
 
 pub opaque type Endpoint {
@@ -165,6 +168,10 @@ pub opaque type Endpoint {
     issuer: CidIssuer,
     config: EndpointConfig,
     address_token_life: Option[u64],
+    /// Keep-alive interval in nanoseconds given to new connections, zero when off.
+    keep_alive: u64,
+    /// The multipath offer given to new connections, zero when off.
+    max_paths: u32,
     tickets: Option[handshake.TicketServer],
     profiles: List[Listener],
     listen_idle_ms: u32,
@@ -243,6 +250,7 @@ fn listeners(profiles: List[ListenerProfile]) -> Result[List[Listener], QuicErro
                 identities: map.new(),
                 transport: clone(p.transport),
                 receive_pages: pages,
+                raw: false,
             ),
         )
     }
@@ -269,6 +277,15 @@ fn profile_at(e: Endpoint, alpn: String) -> Result[u64, QuicError] {
         }
     }
     Error(Config)
+}
+
+// The X.509 setters do not apply to a raw public key profile.
+fn unraw_profile_at(e: Endpoint, alpn: String) -> Result[u64, QuicError] {
+    let i = profile_at(e, alpn)?
+    if e.profiles[i].raw {
+        return Error(Config)
+    }
+    Ok(i)
 }
 
 /// An endpoint that listens with `profiles`, one per ALPN protocol ID, or only connects
@@ -306,6 +323,8 @@ pub fn endpoint(
         issuer: take issuer,
         config: take c,
         address_token_life: None,
+        keep_alive: 0,
+        max_paths: 0,
         tickets: None,
         profiles: take served,
         listen_idle_ms: idle,
@@ -459,12 +478,12 @@ fn timeout_deadline(c: Connection) -> Option[u64] {
     if !amplification_blocked(c) {
         first = earliest(first, recovery.timer(c.recovery))
     }
-    first
+    earliest(first, paths_deadline(c))
 }
 
 fn wake_deadline(c: Connection) -> Option[u64] {
     if amplification_blocked(c) {
-        return None
+        return paths_wake(c)
     }
     let mut first = c.wake
     first = earliest(first, path_wake(c))
@@ -472,7 +491,10 @@ fn wake_deadline(c: Connection) -> Option[u64] {
     first = earliest(first, c.application.ack_due)
     first = earliest(first, c.datagram_due)
     first = earliest(first, c.release_due)
-    first
+    if open_life(c) {
+        first = earliest(first, c.keep_alive_at)
+    }
+    earliest(first, paths_wake(c))
 }
 
 fn sync_deadlines(mut e: Endpoint, slot: u64) {
@@ -601,6 +623,7 @@ pub fn connect_with_address_token(
         None,
         false,
         handshake.compatibility(),
+        None,
     )
 }
 
@@ -629,6 +652,7 @@ pub fn connect_resuming(
         Some(take ticket),
         early_data,
         handshake.compatibility(),
+        None,
     )
 }
 
@@ -658,7 +682,74 @@ pub fn connect_with_policy(
         take ticket,
         early_data,
         policy,
+        None,
     )
+}
+
+/// Dial `to` authenticating both ends by Ed25519 raw public key (RFC 7250) under
+/// BridgeHybrid1. The server must present `expected`. This end presents `public`, whose
+/// private half `key` must allow sign(ed25519). `t.alpn` names exactly one protocol. No
+/// server name, ticket, address token or early data is sent. Config when a key is not a
+/// usable Ed25519 key, `key` does not match `public`, or the ALPN list is not one entry.
+pub fn connect_raw(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    expected: Bytes,
+    public: Bytes,
+    key: Secret,
+    take t: TransportConfig,
+) -> Result[ConnectionHandle, QuicError] {
+    if !handshake.raw_key_valid(expected) || list.len(t.alpn) != 1 {
+        return Error(Config)
+    }
+    let identity = handshake.raw_client_identity(public, key) ?=> |_| Config
+    dial(
+        mut e,
+        now,
+        to,
+        string.new(),
+        list.new(),
+        Some(take identity),
+        take t,
+        None,
+        None,
+        false,
+        handshake.raw_policy(),
+        Some(clone(expected)),
+    )
+}
+
+/// Serve the profile `alpn` with the Ed25519 raw public key `public` (RFC 7250) under
+/// BridgeHybrid1, and require every client to prove its own raw key. `key` must hold
+/// tls_serve and be the private half of `public`. The profile must have been created
+/// without an identity; calling again replaces the key for new handshakes. Config when
+/// the profile is missing or holds an X.509 identity, SNI identities or client pins, or
+/// the key fails those checks. Its identity, SNI, policy and client pin setters then
+/// refuse with Config.
+pub fn listen_raw(
+    mut e: Endpoint,
+    alpn: String,
+    public: Bytes,
+    key: Secret,
+) -> Result[(), QuicError] {
+    let i = profile_at(e, alpn)?
+    if !e.profiles[i].raw {
+        if let Some(_) = e.profiles[i].default_identity {
+            return Error(Config)
+        }
+        if map.len(e.profiles[i].identities) != 0 {
+            return Error(Config)
+        }
+        if let Some(_) = e.profiles[i].transport.client_pins {
+            return Error(Config)
+        }
+    }
+    let identity = handshake.raw_server_identity(e.random, public, key) ?=> |_| Config
+    e.profiles[i].default_identity = Some(take identity)
+    e.profiles[i].policy = handshake.raw_policy()
+    e.profiles[i].raw = true
+    Ok(())
 }
 
 fn dial(
@@ -673,6 +764,7 @@ fn dial(
     take ticket: Option[handshake.ClientSession],
     early_data: bool,
     policy: handshake.TlsPolicy,
+    raw: Option[Bytes],
 ) -> Result[ConnectionHandle, QuicError] {
     let incoming_token = match take token {
         Some(
@@ -702,8 +794,12 @@ fn dial(
     if payload_room(Initial, c.peer_id, c.local_id, incoming_token, 1200) <= 17 {
         return Error(Config)
     }
+    c.keep_alive = e.keep_alive
+    c.path_offer = e.max_paths
     c.initial.token = take incoming_token
-    c.server_name = Some(clone(name))
+    if let None = raw {
+        c.server_name = Some(clone(name))
+    }
     reserve_cids(mut c.streams, e.config.cid.active_cids) ?=> Capacity
     reserve_pool(mut c.streams, pages) ?=> Capacity
     start_client(
@@ -717,6 +813,7 @@ fn dial(
         now,
         early_data,
         policy,
+        raw,
     )?
     let _ = add_connection(mut e, take c)
     Ok(handle)
@@ -774,6 +871,19 @@ pub fn set_address_token_life(mut e: Endpoint, life_ns: Option[u64]) -> Result[(
     Ok(())
 }
 
+/// Send a PING on connections this endpoint opens or accepts from now on when no packet
+/// has arrived for `interval_ns` since their handshake was confirmed, so an idle peer
+/// and the path between stay live. A negotiated idle timeout shorter than three
+/// intervals shortens the wait to a third of it. The default is off. Zero refuses.
+pub fn set_keep_alive(mut e: Endpoint, interval_ns: Option[u64]) -> Result[(), QuicError] {
+    e.keep_alive = match interval_ns {
+        Some(0) => return Error(Config),
+        Some(ns) => ns,
+        None => 0,
+    }
+    Ok(())
+}
+
 /// Take the newest authenticated NEW_TOKEN delivered by this connection.
 pub fn take_address_token(mut e: Endpoint, id: ConnectionHandle) -> Option[AddressToken] {
     let Some(i) = slot_at_mut(mut e, id) else {
@@ -807,7 +917,7 @@ pub fn set_tls_policy(
     alpn: String,
     policy: handshake.TlsPolicy,
 ) -> Result[(), QuicError] {
-    let i = profile_at(e, alpn)?
+    let i = unraw_profile_at(e, alpn)?
     e.profiles[i].policy = clone(policy)
     Ok(())
 }
@@ -827,7 +937,7 @@ pub fn set_identity(
     alpn: String,
     take id: Option[handshake.Identity],
 ) -> Result[(), QuicError] {
-    let i = profile_at(e, alpn)?
+    let i = unraw_profile_at(e, alpn)?
     check_identity(id)?
     e.profiles[i].default_identity = take id
     Ok(())
@@ -842,7 +952,7 @@ pub fn set_sni_identity(
     name: String,
     take id: Option[handshake.Identity],
 ) -> Result[(), QuicError] {
-    let i = profile_at(e, alpn)?
+    let i = unraw_profile_at(e, alpn)?
     check_identity(id)?
     let host = match std.string.strip_prefix(name, "*.") {
         Some(suffix) => suffix,
@@ -871,7 +981,7 @@ pub fn set_client_pins(
     alpn: String,
     take pins: Option[List[handshake.Pin]],
 ) -> Result[(), QuicError] {
-    let i = profile_at(e, alpn)?
+    let i = unraw_profile_at(e, alpn)?
     e.profiles[i].transport.client_pins = take pins
     Ok(())
 }
@@ -912,6 +1022,21 @@ pub fn peer_evidence(e: Endpoint, id: ConnectionHandle) -> Option[handshake.Peer
         return None
     }
     handshake.peer_evidence(h)
+}
+
+/// The Ed25519 raw public key the peer of connection `id` proved, once connected over a
+/// raw public key route; `None` otherwise.
+pub fn peer_raw_key(e: Endpoint, id: ConnectionHandle) -> Option[Bytes] {
+    let Some(i) = slot_at(e, id) else {
+        return None
+    }
+    let Some(c) = e.connections[i] else {
+        return None
+    }
+    let Some(h) = c.tls else {
+        return None
+    }
+    handshake.peer_raw_key(h)
 }
 
 pub fn peer_pin(e: Endpoint, id: ConnectionHandle) -> Option[handshake.Pin] {
@@ -986,6 +1111,9 @@ fn release_connection(mut e: Endpoint, slot: u64, take c: Connection) {
     for id in c.streams.cids.released {
         let _ = map.remove(mut e.cids, id)
     }
+    for id in c.path_cids {
+        let _ = map.remove(mut e.cids, id)
+    }
     if let Server = c.side {
         let _ = map.remove(mut e.initial_cids, (c.peer, cid_key(c.initial_id)))
         if let None = c.params {
@@ -1009,13 +1137,23 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
     for slot in due {
         e.slot_visits += 1
         let mut wake = false
+        let mut released: List[CidKey] = list.new()
         if let Some(mut c) = e.connections[slot] {
             if c.streams.writers_due {
                 wake_writers(mut c.streams, c.handle, mut events)
             }
             let mtu_before = c.mtu.size
             wake = recovery_due(mut c, now, mut events)
+            if paths_due(mut c, now, mut events) {
+                wake = true
+            }
+            released = replace(mut c.streams.cids.released, list.new())
             report_mtu_change(c, mtu_before, int.widen(e.config.max_mtu), mut events)
+        }
+        unmap_released(mut e, slot, released)
+        list.clear(mut released)
+        if let Some(mut c) = e.connections[slot] {
+            c.streams.cids.released = take released
         }
         if expired(e.connections[slot], now) {
             if let Some(take gone) = replace(mut e.connections[slot], None) {

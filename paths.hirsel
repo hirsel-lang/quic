@@ -1,0 +1,1420 @@
+// draft-ietf-quic-multipath at the transport: path IDs and their connection IDs come from
+// the multipath registry, 1-RTT keys from the connection's path keys, and every path past
+// path 0 keeps its own application packet number space, loss recovery and validation.
+
+/// One path past path 0. `opened_by_peer` paths stay under the anti-amplification limit
+/// until validated (RFC 9000 §8.2 and §9.3).
+type ExtraPath {
+    id: u32,
+    peer: Addr,
+    space: Space,
+    recovery: recovery.Recovery,
+    opened_by_peer: bool,
+    validated: bool,
+    challenge: Bytes,
+    challenge_at: u64,
+    challenge_until: u64,
+    received: u64,
+    sent: u64,
+    backup: bool,
+    status_seq: Option[u64],
+    closing: Option[u64]
+}
+
+/// A PATH_ABANDON owed to the peer until one copy is acknowledged.
+type AbandonOwed {
+    path: u32,
+    code: u64,
+    pending: bool
+}
+
+/// One path of a connection as `paths` reports it. Path 0 is the handshake's path.
+pub type PathState: key {
+    id: u32,
+    peer: Addr,
+    validated: bool,
+    route: bool,
+    backup: bool,
+    closing: bool
+}
+
+/// Why `open_path`, `close_path` or `select_route` refused.
+pub type PathRefusal: key =
+    NotNegotiated
+    | ServerOpen
+    | NotConfirmed
+    | NoPathId
+    | NoConnectionId
+    | UnknownPath
+    | Unvalidated
+    | LastPath
+    | PathZero
+
+const PATH_RESPONSE_BACKLOG: u64 = 72
+
+fn multipath_on(c: Connection) -> bool noalloc {
+    match c.streams.paths {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+fn path_index(c: Connection, id: u32) -> Option[u64] noalloc {
+    for i in 0u64 .. list.len(c.paths) {
+        if c.paths[i].id == id {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn path_wire_failure(e: multipath.WireError) -> ConnectionFailure {
+    let code = match multipath.transport_error_code(e) {
+        Some(n) => n,
+        None => 0x01,
+    }
+    let frame = match multipath.error_frame_type(e) {
+        Some(t) => t,
+        None => 0,
+    }
+    Wire(code, frame)
+}
+
+fn path_registry_failure(e: multipath.RegistryError, frame: u64) -> ConnectionFailure {
+    let code = match multipath.registry_error_code(e) {
+        Some(n) => n,
+        None => 0x01,
+    }
+    let t = match multipath.registry_error_frame_type(e) {
+        Some(n) => n,
+        None => frame,
+    }
+    Wire(code, t)
+}
+
+fn quic_cid(k: multipath.CidKey) -> CidKey noalloc {
+    CidKey(len: k.len, octets: k.octets)
+}
+
+/// §2: multipath runs when both ends sent initial_max_path_id. An offer from the peer
+/// alone leaves ordinary QUIC; a zero-length connection ID beside an offer is refused.
+fn negotiate_paths(
+    mut c: Connection,
+    params: handshake.TransportParameters,
+    now: u64,
+) -> Result[(), ConnectionFailure] {
+    if c.path_offer == 0 {
+        return Ok(())
+    }
+    let role: multipath.Role = match c.side {
+        Client => Client,
+        Server => Server,
+    }
+    let local = multipath.ExtensionParams(
+        initial_max_path_id: multipath.initial_max_path_id_from_max_paths(c.path_offer),
+        max_remote_nat_traversal_addresses: None,
+    )
+    let remote = multipath.ExtensionParams(
+        initial_max_path_id: params.initial_max_path_id,
+        max_remote_nat_traversal_addresses: None,
+    )
+    let negotiated = match multipath.negotiate(
+        role,
+        local,
+        remote,
+        list.len(c.local_id),
+        list.len(c.peer_id),
+    ) {
+        Ok(n) => n,
+        Error(e) => return Error(path_wire_failure(e)),
+    }
+    if negotiated.multipath == None {
+        return Ok(())
+    }
+    let issued = order.min(params.active_cid_limit, c.streams.cids.limit)
+    let mut config = multipath
+        .registry_default_config(order.max(
+        order.min(issued, multipath.MAX_LOCAL_CID_LIMIT),
+        multipath.MIN_CID_LIMIT,
+    ))
+    config
+        .remote_cid_window = order.max(
+        order.min(c.streams.cids.limit, multipath.MAX_REMOTE_CID_WINDOW),
+        multipath.MIN_CID_LIMIT,
+    )
+    config.max_tracked_paths = order.max(c.path_offer, multipath.DEFAULT_MAX_TRACKED_PATHS)
+    config.defer_path0_topup = true
+    let made = multipath.registry_new(
+        negotiated,
+        config,
+        c.local_id,
+        c.peer_id,
+        clone(params.stateless_reset_token),
+        now,
+    )
+    let reg = match made {
+        Ok(take r) => take r,
+        Error(e) => return Error(path_registry_failure(e, 0)),
+    }
+    c.streams.paths = Some(take reg)
+    c.extensions = Some(negotiated)
+    Ok(())
+}
+
+fn new_extra_path(
+    c: Connection,
+    id: u32,
+    peer: Addr,
+    opened_by_peer: bool,
+    now: u64,
+) -> Result[ExtraPath, QuicError] {
+    let mut space = new_space(c.application.received_limit) ?=> Capacity
+    let key_path: u64 = int.widen(id)
+    space.receive = Some(ReceivePath(key_path))
+    space.send = Some(SendPath(key_path))
+    space.hold_data = true
+    let server = match c.side {
+        Server => true,
+        Client => false,
+    }
+    let mut rec = recovery.new(controller(c.transport.flow), BASE_MTU, server)
+    recovery.reserve_application(mut rec, inflight_capacity(c.transport.send_bytes))
+    recovery.set_handshake_keys(mut rec, now)
+    recovery.discard(mut rec, now, recovery.INITIAL)
+    recovery.discard(mut rec, now, recovery.HANDSHAKE)
+    recovery.confirm(mut rec, now)
+    if let Some(p) = c.params {
+        recovery.set_max_ack_delay(mut rec, now, int.saturating_mul(p.max_ack_delay_ms, 1000000))
+    }
+    Ok(ExtraPath(
+        id: id,
+        peer: peer,
+        space: take space,
+        recovery: take rec,
+        opened_by_peer: opened_by_peer,
+        validated: false,
+        challenge: b"",
+        challenge_at: 0,
+        challenge_until: 0,
+        received: 0,
+        sent: 0,
+        backup: false,
+        status_seq: None,
+        closing: None,
+    ))
+}
+
+/// RFC 9000 §8.2.1 on the new path: one PATH_CHALLENGE, sent again each PTO until the
+/// larger of three PTOs and 6 × kInitialRtt has passed.
+fn start_challenge(mut p: ExtraPath, now: u64, take challenge: Bytes) {
+    let pto = recovery.pto(p.recovery)
+    p.challenge = take challenge
+    list.clear(mut p.space.challenge_out)
+    push_path_frame(mut p.space.challenge_out, 0x1a, p.challenge)
+    p.challenge_at = deadline_after(now, pto)
+    p.challenge_until = deadline_after(now, order.max(int.saturating_mul(3, pto), SIX_INITIAL_RTT))
+}
+
+/// The bytes still allowed on a path the peer opened before it answers our challenge.
+fn extra_room(p: ExtraPath) -> u64 noalloc {
+    if p.validated || !p.opened_by_peer {
+        return 0xffffffffffffffff
+    }
+    let allowed = int.saturating_mul(3, p.received)
+    allowed - order.min(allowed, p.sent)
+}
+
+/// Path 0 carries no stream data while migration validates its address or while the
+/// route is another path.
+fn route_hold(mut c: Connection) {
+    let probing = match c.probe {
+        Some(_) => true,
+        None => false,
+    }
+    c.application.hold_data = probing || c.route != 0 || c.path0_closed
+}
+
+fn open_extra_count(c: Connection) -> u64 noalloc {
+    let mut n = 0u64
+    for p in c.paths {
+        if p.closing == None {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The path stream data takes after `excluded` stops: path 0 unless the peer abandoned it,
+/// else the first validated open path.
+fn next_route(c: Connection, excluded: u32) -> u32 noalloc {
+    if !c.path0_closed && excluded != 0 {
+        return 0
+    }
+    for p in c.paths {
+        if p.id != excluded && p.closing == None && p.validated {
+            return p.id
+        }
+    }
+    0
+}
+
+/// Requeue the stream-layer frames of every packet in flight on `path`: they are sent
+/// again on the route.
+fn drop_path_inflight(mut st: Streams, path: u32) {
+    let count = list.len(st.inflight)
+    let mut write_pkt = 0u64
+    let mut write_frame = 0u64
+    for i in 0u64 .. count {
+        let p = st.inflight[i]
+        if p.path == path {
+            for j in p.start .. p.start + p.len {
+                let f = st.inflight_frames[j]
+                requeue_frame(mut st, f, false)
+            }
+        } else {
+            if write_frame != p.start {
+                for k in 0u64 .. p.len {
+                    st.inflight_frames[write_frame + k] = st.inflight_frames[p.start + k]
+                }
+            }
+            st.inflight[
+                write_pkt
+            ] = SentPacket(number: p.number, start: write_frame, len: p.len, path: p.path)
+            write_frame += p.len
+            write_pkt += 1
+        }
+    }
+    list.truncate(mut st.inflight, write_pkt)
+    list.truncate(mut st.inflight_frames, write_frame)
+}
+
+/// §3.4: path `i` was abandoned. It sends nothing more, its frames in flight go back on
+/// their queues, and its state stays three PTOs so late packets still open.
+fn close_extra(mut c: Connection, now: u64, i: u64) {
+    let id = c.paths[i].id
+    let wait = int.saturating_mul(3, recovery.pto(c.paths[i].recovery))
+    c.paths[i].closing = Some(deadline_after(now, wait))
+    c.paths[i].space.hold_data = true
+    c.paths[i].space.ack_pending = false
+    c.paths[i].space.ack_due = None
+    c.paths[i].space.probes = 0
+    list.clear(mut c.paths[i].space.challenge_out)
+    drop_path_inflight(mut c.streams, id)
+    if c.route == id {
+        c.route = next_route(c, id)
+        route_hold(mut c)
+    }
+}
+
+fn owe_abandon(mut st: Streams, path: u32, code: u64) {
+    for a in st.abandons {
+        if a.path == path {
+            return
+        }
+    }
+    list.push(mut st.abandons, AbandonOwed(path: path, code: code, pending: true))
+}
+
+fn forget_path_cid(mut c: Connection, key: CidKey) {
+    let mut i = 0u64
+    while i < list.len(c.path_cids) {
+        if c.path_cids[i] == key {
+            let _ = list.swap_remove(mut c.path_cids, i)
+        } else {
+            i += 1
+        }
+    }
+    list.push(mut c.streams.cids.released, key)
+}
+
+/// After the drain: the path's connection IDs leave the routing table and its keys go.
+fn discard_extra(mut c: Connection, i: u64) {
+    let id = c.paths[i].id
+    drop_path_inflight(mut c.streams, id)
+    let mut retired: List[multipath.CidKey] = list.new()
+    if let Some(mut reg) = c.streams.paths {
+        let d = multipath.discard_path(mut reg, id)
+        retired = clone(d.retired_local_cids)
+    }
+    for key in retired {
+        forget_path_cid(mut c, quic_cid(key))
+    }
+    if let Some(mut k) = c.keys {
+        let _ = path_keys.close_path(mut k, int.widen(id))
+    }
+    let _ = list.swap_remove(mut c.paths, i)
+}
+
+/// §3.4: the peer abandoned `id`. This end answers with its own PATH_ABANDON once. When
+/// no path is left the connection closes.
+fn peer_abandoned(mut c: Connection, now: u64, o: multipath.AbandonOutcome) {
+    let id = o.path_id
+    if id == 0 {
+        if !c.path0_closed {
+            c.path0_closed = true
+            owe_abandon(mut c.streams, 0, 0)
+            c.application.ack_pending = false
+            c.application.ack_due = None
+            if c.route == 0 {
+                c.route = next_route(c, 0)
+            }
+            route_hold(mut c)
+        }
+    } else if let Some(i) = path_index(c, id) {
+        if c.paths[i].closing == None {
+            owe_abandon(mut c.streams, id, 0)
+            close_extra(mut c, now, i)
+        }
+    }
+    if o.was_last_open_path || (c.path0_closed && open_extra_count(c) == 0) {
+        start_closing(mut c, now, transport_close(0, 0))
+    }
+}
+
+fn path_status(mut c: Connection, id: u32, seq: u64, backup: bool) {
+    let Some(i) = path_index(c, id) else {
+        return
+    }
+    let newer = match c.paths[i].status_seq {
+        Some(last) => seq > last,
+        None => true,
+    }
+    if newer {
+        c.paths[i].status_seq = Some(seq)
+        c.paths[i].backup = backup
+    }
+}
+
+/// Under negotiated multipath, decode the extension frame at the reader's position.
+/// None leaves the frame to the RFC 9000 reader, which refuses extension types when
+/// multipath is off.
+fn next_path_frame(
+    c: Connection,
+    r: codec.FrameReader,
+    input: Bytes,
+) -> Result[Option[multipath.DecodedFrame], ConnectionFailure] {
+    if !multipath_on(c) {
+        return Ok(None)
+    }
+    let (at, end) = codec.frame_position(r)
+    if at >= end {
+        return Ok(None)
+    }
+    let Ok(peeked) = multipath.peek_frame_type(input, at, end) else {
+        return Ok(None)
+    }
+    let (t, _) = peeked
+    if !multipath.is_extension_frame_type(t) {
+        return Ok(None)
+    }
+    match multipath.decode_frame(input, at, end) {
+        Ok(d) => Ok(Some(d)),
+        Error(e) => Error(path_wire_failure(e)),
+    }
+}
+
+fn apply_path_frame(
+    mut c: Connection,
+    now: u64,
+    kind: codec.PacketKind,
+    f: multipath.ExtensionFrame,
+    mut ranges: List[codec.AckRange],
+    mut acked: List[u64],
+    mut lost: List[u64],
+    mut events: List[Event],
+) -> Result[FrameEffect, ConnectionFailure] {
+    let t = multipath.frame_type(f)
+    let space: multipath.PacketSpace = if kind == OneRtt {
+        OneRtt
+    } else if kind == ZeroRtt {
+        ZeroRtt
+    } else if kind == Handshake {
+        Handshake
+    } else {
+        Initial
+    }
+    let Some(agreed) = c.extensions else {
+        return Error(Wire(0x0a, t))
+    }
+    let mut negotiated = agreed
+    if let Some(reg) = c.streams.paths {
+        if let Some(mp) = negotiated.multipath {
+            negotiated
+                .multipath = Some(multipath.MultipathNegotiated(
+                local_max_path_id: multipath.local_max_path_id(reg),
+                remote_max_path_id: multipath.remote_max_path_id(reg),
+                initial_max_path_id: mp.initial_max_path_id,
+            ))
+        }
+    }
+    if let Error(e) = multipath.validate_recv_frame(negotiated, space, f) {
+        return Error(path_wire_failure(e))
+    }
+    match f {
+        PathAck(a) => {
+            path_ack(mut c, now, a, mut ranges, mut acked, mut lost, mut events)?
+            Ok(Quiet)
+        },
+        PathStatusBackup(path_id: id, status_seq_no: seq) => {
+            path_status(mut c, id, seq, true)
+            Ok(ElicitsAck)
+        },
+        PathStatusAvailable(path_id: id, status_seq_no: seq) => {
+            path_status(mut c, id, seq, false)
+            Ok(ElicitsAck)
+        },
+        PathNewConnectionId(n) => {
+            if n.path_id == 0 {
+                new_connection_id(mut c, n.sequence, n.retire_prior_to, n.cid, n.reset_token)?
+                return Ok(ElicitsAck)
+            }
+            path_registry_frame(mut c, now, f)
+        },
+        PathRetireConnectionId(path_id: id, sequence: seq) => {
+            if id == 0 {
+                retire_connection_id(mut c.streams.cids, seq)?
+                return Ok(ElicitsAck)
+            }
+            path_registry_frame(mut c, now, f)
+        },
+        _ => path_registry_frame(mut c, now, f),
+    }
+}
+
+fn path_registry_frame(
+    mut c: Connection,
+    now: u64,
+    f: multipath.ExtensionFrame,
+) -> Result[FrameEffect, ConnectionFailure] {
+    let t = multipath.frame_type(f)
+    let space: multipath.PacketSpace = OneRtt
+    let mut outcome: Option[multipath.RecvOutcome] = None
+    if let Some(mut reg) = c.streams.paths {
+        match multipath.on_recv_frame(mut reg, space, f) {
+            Ok(o) => {
+                outcome = Some(o)
+            },
+            Error(e) => return Error(path_registry_failure(e, t)),
+        }
+    }
+    match outcome {
+        Some(LocalCidRetired(cid: cid, ..)) => forget_path_cid(mut c, quic_cid(cid)),
+        Some(PathAbandonedByPeer(outcome: o)) => peer_abandoned(mut c, now, o),
+        _ => (),
+    }
+    Ok(ElicitsAck)
+}
+
+/// §4: PATH_ACK acknowledges packets of one path's number space, on whichever path it
+/// arrives. Path 0's is an ACK of the application space.
+fn path_ack(
+    mut c: Connection,
+    now: u64,
+    a: multipath.PathAckFields,
+    mut ranges: List[codec.AckRange],
+    mut acked: List[u64],
+    mut lost: List[u64],
+    mut events: List[Event],
+) -> Result[(), ConnectionFailure] {
+    list.clear(mut ranges)
+    for r in a.ranges {
+        list.push(mut ranges, codec.AckRange(smallest: r.smallest, largest: r.largest))
+    }
+    let ecn: Option[codec.EcnCounts] = match a.ecn {
+        Some(e) => Some(codec.EcnCounts(ect0: e.ect0, ect1: e.ect1, ce: e.ce)),
+        None => None,
+    }
+    let frame = if a.ecn == None {
+        multipath.FRAME_PATH_ACK
+    } else {
+        multipath.FRAME_PATH_ACK_ECN
+    }
+    list.clear(mut acked)
+    list.clear(mut lost)
+    let delay = ack_delay_ns(c, a.delay)
+    if a.path_id == 0 {
+        if !valid_ack(c.application, ranges) {
+            return Error(Wire(0x0a, frame))
+        }
+        if let Some(mut k) = c.keys {
+            let _ = path_keys.acknowledged(mut k, 0, ranges[0].largest)
+        }
+        recovery.on_ack(
+            mut c.recovery,
+            mut acked,
+            mut lost,
+            now,
+            recovery.APPLICATION,
+            ranges,
+            delay,
+            ecn,
+        )
+        settle(mut c, now, recovery.APPLICATION, acked, lost, mut events)
+        return Ok(())
+    }
+    let Some(i) = path_index(c, a.path_id) else {
+        return Ok(())
+    }
+    if !valid_ack(c.paths[i].space, ranges) {
+        return Error(Wire(0x0a, frame))
+    }
+    if let Some(mut k) = c.keys {
+        let _ = path_keys.acknowledged(mut k, int.widen(a.path_id), ranges[0].largest)
+    }
+    recovery.on_ack(
+        mut c.paths[i].recovery,
+        mut acked,
+        mut lost,
+        now,
+        recovery.APPLICATION,
+        ranges,
+        delay,
+        ecn,
+    )
+    settle_streams(mut c.streams, c.handle, a.path_id, acked, lost, mut events)
+    let _ = settle_space(mut c.paths[i].space, acked, lost)
+    Ok(())
+}
+
+/// §4: a path past path 0 acknowledges its own number space with PATH_ACK, dropping the
+/// oldest ranges until the frame fits.
+fn write_path_ack(
+    mut buf: Bytes,
+    path: u64,
+    delay: u64,
+    received: List[codec.AckRange],
+    ecn: Option[codec.EcnCounts],
+    room: u64,
+) -> bool {
+    let mut ranges: List[multipath.AckRange] = list.with_capacity(list.len(received))
+    for r in received {
+        list.push(mut ranges, multipath.AckRange(smallest: r.smallest, largest: r.largest))
+    }
+    let counts: Option[multipath.EcnCounts] = match ecn {
+        Some(e) => Some(multipath.EcnCounts(ect0: e.ect0, ect1: e.ect1, ce: e.ce)),
+        None => None,
+    }
+    let id: u32 = int.narrow(path)
+    while list.len(ranges) > 0 {
+        if let Ok(_) = multipath.write_path_ack_ranges(mut buf, id, delay, ranges, counts, room) {
+            return true
+        }
+        list.truncate(mut ranges, list.len(ranges) - 1)
+    }
+    false
+}
+
+/// RFC 9000 §8.2.2: a challenge on a path past path 0 is answered on that path.
+fn extra_path_challenge(mut c: Connection, data: Bytes) -> bool {
+    if c.rx_path == 0 {
+        return false
+    }
+    if let Some(i) = path_index(c, c.rx_path) {
+        if c.paths[i].closing == None
+            && list.len(c.paths[i].space.challenge_out) + PATH_FRAME_SIZE <= PATH_RESPONSE_BACKLOG {
+            push_path_frame(mut c.paths[i].space.challenge_out, 0x1b, data)
+        }
+    }
+    true
+}
+
+/// §8.2.3: a response echoing a path's outstanding challenge validates that path.
+fn extra_path_response(mut c: Connection, data: Bytes) -> bool {
+    for i in 0u64 .. list.len(c.paths) {
+        if !c.paths[i].validated
+            && list.len(c.paths[i].challenge) > 0
+            && c.paths[i].challenge == data {
+            c.paths[i].validated = true
+            list.clear(mut c.paths[i].challenge)
+            return true
+        }
+    }
+    false
+}
+
+/// The path a 1-RTT packet's destination connection ID belongs to: 0 for path 0's IDs and
+/// whenever multipath is off.
+fn packet_path(c: Connection, h: codec.Header, wire: Bytes) -> u32 noalloc {
+    if h.kind != OneRtt {
+        return 0
+    }
+    let Some(reg) = c.streams.paths else {
+        return 0
+    }
+    match multipath.resolve_local_cid_slice(reg, wire, h.destination.at, h.destination.len) {
+        Some(r) => r.path_id,
+        None => 0,
+    }
+}
+
+/// A server admits a path the client opened when the registry still has room for its ID
+/// and the concurrent path bound allows one more.
+fn may_accept_path(c: Connection, id: u32) -> bool noalloc {
+    let Server = c.side else {
+        return false
+    }
+    let Some(reg) = c.streams.paths else {
+        return false
+    }
+    let limit: u64 = int.widen(c.path_offer)
+    !multipath.is_path_abandoned(reg, id)
+        && id <= multipath.local_max_path_id(reg)
+        && open_extra_count(c) + 1 < limit
+        && list.len(c.paths) + 1 < limit + limit
+}
+
+/// A 1-RTT packet on a path past path 0. A server admits a new path only once a packet on
+/// it opens, so a forged or replayed connection ID opens nothing.
+fn receive_on_path(
+    mut c: Connection,
+    now: u64,
+    id: u32,
+    from: Addr,
+    datagram_len: u64,
+    h: codec.Header,
+    mut wire: Bytes,
+    mut plain: Bytes,
+    profiles: List[Listener],
+    random: Random,
+    mtu: u16,
+    ecn: u8,
+    mut tickets: Option[handshake.TicketServer],
+    mut events: List[Event],
+) -> Result[(), DropReason] {
+    let fresh = path_index(c, id) == None
+    if fresh {
+        if !may_accept_path(c, id) {
+            return Error(UnknownConnection)
+        }
+        let made = new_extra_path(c, id, from, true, now)
+        let Ok(take p) = made else {
+            return Error(ReceiveBuffer)
+        }
+        let mut opened_keys = false
+        if let Some(mut k) = c.keys {
+            if let Ok(()) = path_keys.open_path(mut k, int.widen(id), 0, None) {
+                opened_keys = true
+            }
+        }
+        if !opened_keys {
+            return Error(KeysUnavailable)
+        }
+        list.push(mut c.paths, take p)
+    }
+    let Some(i) = path_index(c, id) else {
+        return Error(UnknownConnection)
+    }
+    if from != c.paths[i].peer || c.paths[i].closing != None {
+        return Error(WrongPath)
+    }
+    let retain = three_pto(c)
+    let opened = match open_packet(
+        c.paths[i].space.receive,
+        c.paths[i].space.largest,
+        mut c.keys,
+        now,
+        retain,
+        h,
+        mut wire,
+        mut plain,
+    ) {
+        Ok(o) => o,
+        Error(Dropped(reason)) => {
+            if fresh {
+                if let Some(mut k) = c.keys {
+                    let _ = path_keys.close_path(mut k, int.widen(id))
+                }
+                let _ = list.swap_remove(mut c.paths, i)
+            }
+            return Error(reason)
+        },
+        Error(Fatal(code)) => {
+            key_failure(mut c, now, code, mut events)
+            return Ok(())
+        },
+    }
+    if fresh {
+        let mut accepted = false
+        if let Some(mut reg) = c.streams.paths {
+            if let Ok(_) = multipath.accept_remote_path(mut reg, id) {
+                accepted = true
+            }
+        }
+        if !accepted {
+            if let Some(mut k) = c.keys {
+                let _ = path_keys.close_path(mut k, int.widen(id))
+            }
+            let _ = list.swap_remove(mut c.paths, i)
+            return Error(UnknownConnection)
+        }
+        start_challenge(mut c.paths[i], now, random_id(random, 8))
+    }
+    if !c.paths[i].validated {
+        c.paths[i].received = int.saturating_add(c.paths[i].received, datagram_len)
+    }
+    c.rx_path = id
+    let outcome = accept_packet(
+        mut c,
+        now,
+        h,
+        opened,
+        wire,
+        plain,
+        from,
+        datagram_len,
+        profiles,
+        random,
+        mtu,
+        ecn,
+        mut tickets,
+        mut events,
+    )
+    c.rx_path = 0
+    outcome
+}
+
+fn extra_received(c: Connection, n: u64) -> bool {
+    let Some(i) = path_index(c, c.rx_path) else {
+        return true
+    }
+    n < c.paths[i].space.discard_before || covers(c.paths[i].space.received, n, n)
+}
+
+fn note_extra_receive(mut c: Connection, now: u64, number: u64, ack: bool, ecn: u8) {
+    if let Some(i) = path_index(c, c.rx_path) {
+        note_in_space(mut c.paths[i].space, now, number, ack, ecn, c.ack_wait_ns)
+    }
+}
+
+/// Stage packets on every path past path 0, each to its own address and destination
+/// connection ID under its own congestion window. Only the route, once validated,
+/// carries stream-layer frames; the others carry acknowledgments, path validation and
+/// probes. Returns true when the batch filled while a path still had work.
+fn stage_paths(
+    mut staged: List[Staged],
+    mut staged_frames: List[SentFrame],
+    mut c: Connection,
+    now: u64,
+    slot: u64,
+    is_confirmed: bool,
+    server: bool,
+    mut out: Bytes,
+    mut tx: List[Output],
+) -> bool {
+    let handle = c.handle
+    for i in 0u64 .. list.len(c.paths) {
+        if c.paths[i].closing != None {
+            continue
+        }
+        let id = c.paths[i].id
+        let mut dest: Bytes = b""
+        if let Some(reg) = c.streams.paths {
+            if let Some(a) = multipath.active_remote_cid(reg, id) {
+                if let Ok(take octets) = multipath.cid_key_to_bytes(a.cid) {
+                    dest = take octets
+                }
+            }
+        }
+        if list.len(dest) == 0 {
+            continue
+        }
+        c.paths[i].space.ack_staged = false
+        if let Some(due) = c.paths[i].space.ack_due {
+            if now >= due {
+                c.paths[i].space.ack_due = None
+                c.paths[i].space.ack_pending = true
+            }
+        }
+        c.paths[i].space.hold_data = !(c.paths[i].validated && c.route == id)
+        let peer = c.paths[i].peer
+        let mut room = extra_room(c.paths[i])
+        let mut pending = 0u64
+        let mut probed = 0u64
+        let mut rounds = 0u64
+        while rounds < 64 {
+            rounds += 1
+            if list.len(tx) == list.capacity(tx) {
+                return true
+            }
+            let limit = order.min(BASE_MTU, room)
+            if limit < PACKET_TAG_BYTES + 32 {
+                break
+            }
+            let mut send = recovery.window_allows(c.paths[i].recovery, pending, limit)
+            if send {
+                if let Some(at) = recovery.pacing_delay(c.paths[i].recovery, now, pending, limit) {
+                    send = false
+                    c.wake = earliest(c.wake, Some(at))
+                }
+            }
+            let probe = probed < c.paths[i].space.probes
+            let before = list.len(out)
+            let (
+                size,
+                more,
+                eliciting,
+                _,
+            ) = stage_level(
+                mut staged,
+                mut staged_frames,
+                mut c.paths[i].space,
+                mut c.keys,
+                mut c.streams,
+                is_confirmed,
+                server,
+                OneRtt,
+                dest,
+                c.local_id,
+                false,
+                now,
+                send,
+                probe,
+                false,
+                0,
+                0,
+                slot,
+                handle,
+                peer,
+                0,
+                limit,
+                id,
+                mut c.tx_payload,
+                mut out,
+                mut tx,
+            )
+            if list.len(out) == before {
+                break
+            }
+            room -= order.min(room, list.len(out) - before)
+            pending += size
+            if probe && eliciting {
+                probed += 1
+            }
+            if !(more && send) && probed >= c.paths[i].space.probes {
+                break
+            }
+        }
+    }
+    false
+}
+
+fn paths_have_work(c: Connection) -> bool {
+    for p in c.paths {
+        if p.closing != None {
+            continue
+        }
+        if p.space.ack_pending || list.len(p.space.challenge_out) > 0 || p.space.probes > 0 {
+            return true
+        }
+        if p.validated && c.route == p.id && has_pending_streams(c.streams) {
+            if recovery.window_allows(p.recovery, 0, BASE_MTU) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn commit_path_packet(
+    mut c: Connection,
+    now: u64,
+    id: u32,
+    p: StagedPacket,
+    staged_frames: List[SentFrame],
+) {
+    let Some(i) = path_index(c, id) else {
+        return
+    }
+    commit_space(mut c.paths[i].space, p)
+    if p.challenge {
+        list.clear(mut c.paths[i].space.challenge_out)
+    }
+    c.paths[i].sent = int.saturating_add(c.paths[i].sent, p.size)
+    if p.stream {
+        gate_settle(mut c.streams, p.size, true)
+    }
+    if p.frame_len > 0 {
+        c.stream_packets += 1
+        let start = list.len(c.streams.inflight_frames)
+        for j in p.frame_start .. p.frame_start + p.frame_len {
+            let f = staged_frames[j]
+            commit_stream_offset(mut c.streams, f)
+            if let DatagramSent(seq) = f {
+                sent_datagram(mut c.streams, seq)
+            }
+            list.push(mut c.streams.inflight_frames, f)
+        }
+        list.push(
+            mut c.streams.inflight,
+            SentPacket(number: p.number, start: start, len: p.frame_len, path: id),
+        )
+    }
+    if p.eliciting {
+        recovery.on_sent(
+            mut c.paths[i].recovery,
+            now,
+            recovery.APPLICATION,
+            p.number,
+            p.size,
+            true,
+            true,
+            false,
+            false,
+            None,
+        )
+        if !c.idle_rearmed {
+            refresh_idle(mut c, now)
+            c.idle_rearmed = true
+        }
+    }
+}
+
+fn paths_deadline(c: Connection) -> Option[u64] {
+    let mut first: Option[u64] = None
+    for p in c.paths {
+        if let Some(at) = p.closing {
+            first = earliest(first, Some(at))
+            continue
+        }
+        if !p.validated && list.len(p.challenge) > 0 {
+            first = earliest(first, Some(p.challenge_at))
+        }
+        if extra_room(p) >= BASE_MTU {
+            first = earliest(first, recovery.timer(p.recovery))
+        }
+    }
+    first
+}
+
+fn paths_wake(c: Connection) -> Option[u64] {
+    let mut first: Option[u64] = None
+    for p in c.paths {
+        if p.closing == None {
+            first = earliest(first, p.space.ack_due)
+        }
+    }
+    first
+}
+
+/// Path timers: drains that end, challenges to send again or give up on (§3.4 abandons
+/// a path that never validates), and each path's loss detection (RFC 9002 A.9). True
+/// when work was queued.
+fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
+    if !open_life(c) {
+        return false
+    }
+    let mut queued = false
+    let mut i = list.len(c.paths)
+    while i > 0 {
+        i -= 1
+        if let Some(at) = c.paths[i].closing {
+            if now >= at {
+                discard_extra(mut c, i)
+            }
+            continue
+        }
+        if !c.paths[i].validated
+            && list.len(c.paths[i].challenge) > 0
+            && now >= c.paths[i].challenge_at {
+            if now >= c.paths[i].challenge_until {
+                let id = c.paths[i].id
+                let mut abandoned = false
+                if let Some(mut reg) = c.streams.paths {
+                    if let Ok(
+                        _,
+                    ) = multipath.abandon_path(
+                        mut reg,
+                        id,
+                        multipath.ERR_PATH_UNSTABLE_OR_POOR,
+                        false,
+                    ) {
+                        abandoned = true
+                    }
+                }
+                if abandoned {
+                    owe_abandon(mut c.streams, id, multipath.ERR_PATH_UNSTABLE_OR_POOR)
+                }
+                close_extra(mut c, now, i)
+                queued = true
+                continue
+            }
+            let challenge = clone(c.paths[i].challenge)
+            push_path_frame(mut c.paths[i].space.challenge_out, 0x1a, challenge)
+            c.paths[i].challenge_at = deadline_after(now, recovery.pto(c.paths[i].recovery))
+            queued = true
+        }
+        let Some(at) = recovery.timer(c.paths[i].recovery) else {
+            continue
+        }
+        if at > now || extra_room(c.paths[i]) < BASE_MTU {
+            continue
+        }
+        let mut lost = replace(mut c.ack_lost, list.new())
+        list.clear(mut lost)
+        match recovery.on_timeout(mut c.paths[i].recovery, mut lost, now) {
+            TimeoutLost(_) => {
+                let empty: List[u64] = list.new()
+                let id = c.paths[i].id
+                settle_streams(mut c.streams, c.handle, id, empty, lost, mut events)
+                let _ = settle_space(mut c.paths[i].space, empty, lost)
+                queued = true
+            },
+            TimeoutProbe(_) => {
+                let count = order.min(order.max(recovery.pto_count(c.paths[i].recovery), 1), 2)
+                if !has_pending_streams(c.streams) {
+                    probe_streams(mut c.streams)
+                }
+                let _ = probe_space(mut c.paths[i].space, count)
+                queued = true
+            },
+            TimeoutIdle => (),
+        }
+        c.ack_lost = take lost
+    }
+    queued
+}
+
+/// Supply the connection IDs the registry asks for on paths past path 0 once the
+/// handshake is confirmed (§3.2.2); each also routes to this connection's slot.
+fn top_up_path_cids(mut e: Endpoint, slot: u64, now: u64) {
+    let mut rounds = 0u64
+    while rounds < 256 {
+        rounds += 1
+        let mut need: Option[multipath.LocalCidNeed] = None
+        if let Some(c) = e.connections[slot] {
+            if open_life(c) && recovery.confirmed(c.recovery) {
+                if let Some(reg) = c.streams.paths {
+                    need = multipath.next_cid_need(reg)
+                }
+            }
+        }
+        let Some(n) = need else {
+            return
+        }
+        if e.issuer.spent {
+            dropped(mut e.drops, CidExhausted)
+            return
+        }
+        let id = next_local_id(e.issuer, e.config.member)
+        let token = reset_token(e.config.reset_key, id)
+        let key = cid_key(id)
+        let mut supplied = false
+        if let Some(mut c) = e.connections[slot] {
+            if let Some(mut reg) = c.streams.paths {
+                if let Ok(
+                    SupplyQueued(..),
+                ) = multipath.supply_local_cid(mut reg, n.path_id, id, token, now) {
+                    supplied = true
+                }
+            }
+            if supplied {
+                list.push(mut c.path_cids, key)
+            }
+        }
+        if !supplied {
+            return
+        }
+        map.reserve(mut e.cids, 1)
+        map.insert(mut e.cids, key, slot)
+        consume_cid(mut e.issuer)
+    }
+}
+
+/// Offer draft-ietf-quic-multipath on connections this endpoint opens or accepts from now
+/// on, with at most `max_paths` paths open at once, path 0 included. Zero, the default,
+/// offers nothing. A connection runs multipath only when its peer offers it too and is
+/// ordinary QUIC otherwise. Each path draws its own connection IDs from the route table,
+/// whose active limit must then be at most eight (ActiveCids); more than 256 paths refuse
+/// with Config.
+pub fn set_multipath(mut e: Endpoint, max_paths: u32) -> Result[(), QuicError] {
+    if max_paths > multipath.MAX_TRACKED_PATHS {
+        return Error(Config)
+    }
+    if max_paths > 0 && e.config.cid.active_cids > multipath.MAX_REMOTE_CID_WINDOW {
+        return Error(CidSetting(ActiveCids))
+    }
+    e.max_paths = max_paths
+    Ok(())
+}
+
+/// Whether connection `id` negotiated multipath.
+pub fn multipath_negotiated(e: Endpoint, id: ConnectionHandle) -> bool {
+    let Some(i) = slot_at(e, id) else {
+        return false
+    }
+    let Some(c) = e.connections[i] else {
+        return false
+    }
+    multipath_on(c)
+}
+
+/// The open and closing paths of connection `id`, path 0 first.
+pub fn paths(e: Endpoint, id: ConnectionHandle) -> List[PathState] {
+    let mut out: List[PathState] = list.new()
+    let Some(i) = slot_at(e, id) else {
+        return take out
+    }
+    let Some(c) = e.connections[i] else {
+        return take out
+    }
+    list.push(
+        mut out,
+        PathState(
+            id: 0,
+            peer: c.peer,
+            validated: c.validated,
+            route: c.route == 0,
+            backup: false,
+            closing: c.path0_closed,
+        ),
+    )
+    for p in c.paths {
+        list.push(
+            mut out,
+            PathState(
+                id: p.id,
+                peer: p.peer,
+                validated: p.validated,
+                route: c.route == p.id,
+                backup: p.backup,
+                closing: p.closing != None,
+            ),
+        )
+    }
+    take out
+}
+
+fn open_extra_path(
+    mut c: Connection,
+    to: Addr,
+    now: u64,
+    take challenge: Bytes,
+) -> Result[u32, QuicError] {
+    if !open_life(c) {
+        return Error(UnknownConnection)
+    }
+    if let Server = c.side {
+        return Error(Path(ServerOpen))
+    }
+    if !recovery.confirmed(c.recovery) {
+        return Error(Path(NotConfirmed))
+    }
+    if !multipath_on(c) {
+        return Error(Path(NotNegotiated))
+    }
+    let limit: u64 = int.widen(c.path_offer)
+    if open_extra_count(c) + 1 >= limit {
+        return Error(Path(NoPathId))
+    }
+    let mut allocated: Result[u32, multipath.RegistryError] = Error(InvalidConfig)
+    if let Some(mut reg) = c.streams.paths {
+        allocated = multipath.allocate_path_id(mut reg)
+    }
+    let path = match allocated {
+        Ok(p) => p,
+        Error(MaxPathIdReached) => return Error(Path(NoPathId)),
+        Error(_) => return Error(Path(NoConnectionId)),
+    }
+    let mut p = new_extra_path(c, path, to, false, now)?
+    let mut opened = false
+    if let Some(mut k) = c.keys {
+        if let Ok(()) = path_keys.open_path(mut k, int.widen(path), 0, None) {
+            opened = true
+        }
+    }
+    if !opened {
+        return Error(Path(NoPathId))
+    }
+    start_challenge(mut p, now, take challenge)
+    list.push(mut c.paths, take p)
+    Ok(path)
+}
+
+/// Open a path from this client to `to` on connection `id` (§3.1): the next path ID with
+/// a connection ID from the peer, validated by PATH_CHALLENGE before it carries stream
+/// data. Only a client opens paths, only after its handshake is confirmed.
+pub fn open_path(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+    to: Addr,
+    now: u64,
+) -> Result[u32, QuicError] {
+    let Some(i) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    let challenge = random_id(e.random, 8)
+    let mut result: Result[u32, QuicError] = Error(UnknownConnection)
+    if let Some(mut c) = e.connections[i] {
+        result = open_extra_path(mut c, to, now, take challenge)
+    }
+    if let Ok(_) = result {
+        sync_deadlines(mut e, i)
+        enqueue_ready(mut e, i)
+    }
+    result
+}
+
+/// Abandon path `path` of connection `id` with `code` (§3.4): PATH_ABANDON goes to the
+/// peer, the path sends nothing more, its unacknowledged stream data moves to the route,
+/// and its state goes three PTOs later. Path 0 is not abandoned by this end (PathZero),
+/// nor is the last open path (LastPath).
+pub fn close_path(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+    path: u32,
+    code: u64,
+    now: u64,
+) -> Result[(), QuicError] {
+    if path == 0 {
+        return Error(Path(PathZero))
+    }
+    let Some(i) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    let mut result: Result[(), QuicError] = Error(UnknownConnection)
+    if let Some(mut c) = e.connections[i] {
+        result = close_extra_path(mut c, path, code, now)
+    }
+    if let Ok(_) = result {
+        sync_deadlines(mut e, i)
+        enqueue_ready(mut e, i)
+    }
+    result
+}
+
+fn close_extra_path(mut c: Connection, path: u32, code: u64, now: u64) -> Result[(), QuicError] {
+    let Some(i) = path_index(c, path) else {
+        return Error(Path(UnknownPath))
+    }
+    if c.paths[i].closing != None {
+        return Error(Path(UnknownPath))
+    }
+    let mut refusal: Option[PathRefusal] = None
+    if let Some(mut reg) = c.streams.paths {
+        match multipath.abandon_path(mut reg, path, order.min(code, MAX_NUMBER), false) {
+            Ok(_) => (),
+            Error(LastOpenPath) => {
+                refusal = Some(LastPath)
+            },
+            Error(_) => {
+                refusal = Some(UnknownPath)
+            },
+        }
+    }
+    if let Some(r) = refusal {
+        return Error(Path(r))
+    }
+    owe_abandon(mut c.streams, path, order.min(code, MAX_NUMBER))
+    close_extra(mut c, now, i)
+    Ok(())
+}
+
+/// Send stream data of connection `id` on `path` from now on. The path must be open and,
+/// past path 0, validated.
+pub fn select_route(mut e: Endpoint, id: ConnectionHandle, path: u32) -> Result[(), QuicError] {
+    let Some(i) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    let mut result: Result[(), QuicError] = Error(UnknownConnection)
+    if let Some(mut c) = e.connections[i] {
+        result = route_to(mut c, path)
+    }
+    if let Ok(_) = result {
+        enqueue_ready(mut e, i)
+    }
+    result
+}
+
+fn route_to(mut c: Connection, path: u32) -> Result[(), QuicError] {
+    if path == 0 {
+        if c.path0_closed {
+            return Error(Path(UnknownPath))
+        }
+        c.route = 0
+        route_hold(mut c)
+        return Ok(())
+    }
+    let Some(i) = path_index(c, path) else {
+        return Error(Path(UnknownPath))
+    }
+    if c.paths[i].closing != None {
+        return Error(Path(UnknownPath))
+    }
+    if !c.paths[i].validated {
+        return Error(Path(Unvalidated))
+    }
+    c.route = path
+    route_hold(mut c)
+    Ok(())
+}
+
+fn path_frames(mut st: Streams, cap: u64, mut payload: Bytes, mut frames: List[SentFrame]) {
+    for i in 0u64 .. list.len(st.abandons) {
+        if !st.abandons[i].pending {
+            continue
+        }
+        if cap - order.min(cap, list.len(payload)) < multipath.SIZE_BOUND_PATH_ABANDON {
+            return
+        }
+        let path = st.abandons[i].path
+        let f: multipath.ExtensionFrame = PathAbandon(
+            path_id: path,
+            error_code: st.abandons[i].code,
+        )
+        if let Ok(_) = multipath.encode_frame(mut payload, f) {
+            st.abandons[i].pending = false
+            list.push(mut frames, PathAbandonSent(path))
+        }
+    }
+    if let Some(mut reg) = st.paths {
+        if multipath.has_pending_control_frames(reg) {
+            let space: multipath.PacketSpace = OneRtt
+            let mut sent: List[multipath.SentControlFrame] = list.new()
+            let mark = list.len(payload)
+            match multipath.write_control_frames(mut reg, space, cap, mut payload, mut sent) {
+                Ok(_) => {
+                    for s in sent {
+                        list.push(mut frames, PathControlSent(s))
+                    }
+                },
+                Error(_) => {
+                    list.truncate(mut payload, mark)
+                    for s in sent {
+                        multipath.on_control_frame_lost(mut reg, s)
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn path_frames_pending(st: Streams) -> bool {
+    for a in st.abandons {
+        if a.pending {
+            return true
+        }
+    }
+    match st.paths {
+        Some(reg) => multipath.has_pending_control_frames(reg),
+        None => false,
+    }
+}
+
+fn abandon_acked(mut st: Streams, path: u32) {
+    let mut i = 0u64
+    while i < list.len(st.abandons) {
+        if st.abandons[i].path == path {
+            let _ = list.swap_remove(mut st.abandons, i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+fn abandon_lost(mut st: Streams, path: u32) {
+    for i in 0u64 .. list.len(st.abandons) {
+        if st.abandons[i].path == path {
+            st.abandons[i].pending = true
+        }
+    }
+}

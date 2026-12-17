@@ -40,16 +40,32 @@ fn retry_transcript(
     Ok(())
 }
 
+/// The QUIC key profile: multipath when this endpoint offered it, whose path 0 seals and
+/// opens exactly as plain QUIC, so a peer that did not offer it interoperates on path 0.
+fn quic_profile(suite: schedule.Suite13, multipath: bool) -> schedule.Profile13 noalloc {
+    if multipath {
+        QuicMultipath(suite)
+    } else {
+        Quic(suite)
+    }
+}
+
 fn derive_keys(
     suite: schedule.Suite13,
     side: schedule.Side,
     take input: HandshakeInput,
     log: Transcript,
+    multipath: bool,
 ) -> Result[schedule.Schedule, Error] {
     let (take key, public) = match take input {
         Agreement(take k, take peer) => (take k, take peer),
         KemInput(take ikm) => {
-            let keys = schedule.tls13_pq(Quic(suite), side, take ikm, transcript_hash(log, suite))
+            let keys = schedule.tls13_pq(
+                quic_profile(suite, multipath),
+                side,
+                take ikm,
+                transcript_hash(log, suite),
+            )
                 ?=> |e| match e {
                     Invalid => IllegalParameter,
                     _ => LocalFailure,
@@ -57,7 +73,13 @@ fn derive_keys(
             return Ok(take keys)
         },
     }
-    match schedule.tls13(Quic(suite), side, take key, public, transcript_hash(log, suite)) {
+    match schedule.tls13(
+        quic_profile(suite, multipath),
+        side,
+        take key,
+        public,
+        transcript_hash(log, suite),
+    ) {
         Ok(take s) => Ok(take s),
         Error((error, take returned)) => {
             drop(take returned)
@@ -107,12 +129,13 @@ fn derive_psk_keys(
     side: schedule.Side,
     take input: HandshakeInput,
     log: Transcript,
+    multipath: bool,
 ) -> Result[schedule.Schedule, Error] {
     let Agreement(take key, public) = take input else {
         return Error(IllegalParameter)
     }
     match tls.handshake_psk(
-        Quic(suite),
+        quic_profile(suite, multipath),
         early,
         side,
         take key,

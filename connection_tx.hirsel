@@ -44,6 +44,7 @@ type Filled {
 /// a follower: it fills at least `pad` bytes and is sent even with no frame but PADDING.
 fn tx_space(
     mut s: Space,
+    mut keys: Option[path_keys.PathKeys],
     mut st: Streams,
     fill: bool,
     is_confirmed: bool,
@@ -80,9 +81,21 @@ fn tx_space(
         if s.next > MAX_NUMBER || list.capacity(out) - start < limit {
             return None
         }
+        if option.is_none(closing) && seal_reserved(keys) {
+            return None
+        }
         let Ok(
             (),
-        ) = begin_packet(mut out, kind, dest, source, s.token, s.key_phase, s.next, 0) else {
+        ) = begin_packet(
+            mut out,
+            kind,
+            dest,
+            source,
+            s.token,
+            send_phase(s, keys),
+            s.next,
+            0,
+        ) else {
             list.truncate(mut out, start)
             return None
         }
@@ -148,7 +161,7 @@ fn tx_space(
             }
         }
         if let Some(f) = filled {
-            number = seal_in_place(mut s, kind, start, body, f.padding, mut out)
+            number = seal_in_place(mut s, mut keys, kind, start, body, f.padding, mut out)
         } else {
             list.truncate(mut out, start)
         }
@@ -240,7 +253,7 @@ fn tx_space(
             } else {
                 f.padding
             }
-            number = seal_packet(mut s, kind, dest, source, payload, min_size, mut out)
+            number = seal_packet(mut s, mut keys, kind, dest, source, payload, min_size, mut out)
             if deferred {
                 owed = f.padding - order.min(f.padding, list.len(out) - start)
             }
@@ -376,6 +389,14 @@ fn fill_packet(
                 Some(counts)
             }
             let mut count = list.len(s.received)
+            let ack_path: u64 = match s.send {
+                Some(SendPath(id)) => id,
+                _ => 0,
+            }
+            if ack_path != 0 {
+                ack = write_path_ack(mut buf, ack_path, delay, s.received, ecn, end - list.len(buf))
+                count = 0
+            }
             while count > 0 {
                 if let Ok(
                     (),
@@ -434,7 +455,8 @@ fn fill_packet(
                 }
                 eliciting = eliciting || list.len(staged_frames) > frame_start
             }
-            if probe && !eliciting && list.len(buf) < end {
+            let keep_alive = s.ping_owed && send && kind == OneRtt
+            if (probe || keep_alive) && !eliciting && list.len(buf) < end {
                 if let Ok(()) = codec.write_frame(mut buf, Ping, b"") {
                     eliciting = true
                 }
@@ -486,8 +508,11 @@ fn commit_space(mut s: Space, p: StagedPacket) {
                 ),
             )
         }
-        if s.probes > 0 && p.path_reply == None {
-            s.probes -= 1
+        if p.path_reply == None {
+            s.ping_owed = false
+            if s.probes > 0 {
+                s.probes -= 1
+            }
         }
     }
 }

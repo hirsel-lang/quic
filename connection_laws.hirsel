@@ -1500,3 +1500,316 @@ fn held_back_close_expires() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// What one keep-alive run saw: when the client sent each datagram, how many passes the
+/// clock took, and when each side reported its connection closed.
+type KeepRun {
+    sent: List[u64],
+    passes: u64,
+    client_closed: Option[(u64, quic.CloseReason)],
+    server_closed: Option[(u64, quic.CloseReason)]
+}
+
+fn keep_run() -> KeepRun {
+    KeepRun(sent: list.new(), passes: 0, client_closed: None, server_closed: None)
+}
+
+/// Poll `from` at `now` and commit everything it staged; the datagrams reach `to` only
+/// when `deliver`. Returns the datagrams sent and `from`'s next deadline.
+fn keep_step(
+    mut from: quic.Endpoint,
+    mut to: quic.Endpoint,
+    src: Addr,
+    now: u64,
+    deliver: bool,
+    mut events: List[quic.Event],
+) -> (u64, Option[u64]) {
+    let mut wire: Bytes = list.with_capacity(8 * 1200)
+    let mut tx: List[quic.Output] = list.with_capacity(8)
+    let next = quic.poll(mut from, mut wire, mut tx, now)
+    let mut k = 0u64
+    for o in tx {
+        if let Transmit(..) = o {
+            k += 1
+        }
+    }
+    quic.committed(mut from, now, k)
+    if deliver {
+        for o in tx {
+            if let Transmit(at: at, len: len, ..) = o {
+                quic.receive_datagram(mut to, mut events, now, src, 0, mut wire, at, len)
+            }
+        }
+    }
+    (k, next)
+}
+
+fn keep_closed(mut events: List[quic.Event], now: u64, mut seen: Option[(u64, quic.CloseReason)]) {
+    for ev in events {
+        if let Closed(_, reason) = ev {
+            if let None = seen {
+                seen = Some((now, clone(reason)))
+            }
+        }
+    }
+    list.clear(mut events)
+}
+
+/// Drive both endpoints on a virtual clock from `now` to `until`. Each pass runs due
+/// timers and one send batch each way; when nothing was sent the clock jumps to the
+/// earliest deadline either endpoint asked for. Returns the clock at the end.
+fn keep_drive(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    from: u64,
+    until: u64,
+    deliver: bool,
+    mut run: KeepRun,
+) -> u64 {
+    let mut now = from
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    while now < until {
+        run.passes += 1
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut at_server, now)
+        let (
+            k,
+            c_next,
+        ) = keep_step(mut client, mut server, CLIENT_ADDR, now, deliver, mut at_server)
+        for _ in 0u64 .. k {
+            list.push(mut run.sent, now)
+        }
+        let (
+            k2,
+            s_next,
+        ) = keep_step(mut server, mut client, SERVER_ADDR, now, deliver, mut at_client)
+        keep_closed(mut at_client, now, mut run.client_closed)
+        keep_closed(mut at_server, now, mut run.server_closed)
+        if k + k2 > 0 {
+            continue
+        }
+        let next = match (c_next, s_next) {
+            (Some(a), Some(b)) => Some(order.min(a, b)),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        }
+        // A deadline at or before now with nothing to send is a busy wakeup: step one
+        // nanosecond so the pass count shows it.
+        now = match next {
+            Some(at) if at > now => order.min(at, until),
+            Some(_) => now + 1,
+            None => until,
+        }
+    }
+    now
+}
+
+/// A confirmed X.509 (P-256) connection between a client whose keep-alive is
+/// `interval` and a server without one, both offering `idle_ms`. Returns the clock once
+/// both sides reported Connected.
+fn keep_pair(
+    interval: Option[u64],
+    idle_ms: u32,
+) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle, u64) {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        sched_endpoint_config(2),
+        serving(p256_identity(false), sched_transport(idle_ms)),
+    ))
+    let mut client = result
+        .unwrap(quic.endpoint(provide.random(39), sched_endpoint_config(2), list.new()))
+    result.unwrap(quic.set_keep_alive(mut client, interval))
+    let handle = result
+        .unwrap(quic.connect(
+        mut client,
+        MS,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        sched_transport(idle_ms),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = MS
+    let mut connected = 0u64
+    for _ in 0u64 .. 16 {
+        let _ = keep_step(mut client, mut server, CLIENT_ADDR, now, true, mut at_server)
+        let _ = keep_step(mut server, mut client, SERVER_ADDR, now, true, mut at_client)
+        now += MS
+    }
+    for ev in at_client {
+        if let Connected(..) = ev {
+            connected += 1
+        }
+    }
+    for ev in at_server {
+        if let Connected(..) = ev {
+            connected += 1
+        }
+    }
+    if connected != 2 {
+        fail("the keep-alive pair did not connect")
+    }
+    // The handshake's tail (HANDSHAKE_DONE and its ACK) settles before the idle phase.
+    let mut settle = keep_run()
+    now = keep_drive(mut client, mut server, now, now + 50 * MS, true, mut settle)
+    (take client, take server, handle, now)
+}
+
+/// The gaps between successive client datagrams sent at or after `from`.
+fn keep_gaps(sent: List[u64], from: u64) -> List[u64] {
+    let mut gaps: List[u64] = list.new()
+    let mut last: Option[u64] = None
+    for at in sent {
+        if at < from {
+            continue
+        }
+        if let Some(prev) = last {
+            list.push(mut gaps, at - prev)
+        }
+        last = Some(at)
+    }
+    take gaps
+}
+
+fn keep_idle_closed(seen: Option[(u64, quic.CloseReason)]) -> Option[u64] {
+    match seen {
+        Some((at, Idle)) => Some(at),
+        _ => None,
+    }
+}
+
+/// bug: With keep-alive off, an idle connection sends something or outlives its idle
+/// timeout (the default changed); with keep-alive on, an idle connection still times out,
+/// a PING goes out while traffic already flows, the interval ignores a short idle timeout,
+/// the timer spins with nothing to send, or a lost peer keeps the connection open.
+/// oracle: RFC 9000 §10.1 (idle timeout restarts on receipt and on the first ack-eliciting
+/// send after it) and §19.2 (PING elicits an ACK); the upstream heartbeat of 5 s, shortened
+/// to a third of a negotiated idle timeout below 15 s; ACKs are immediate (ack_every 1)
+/// and the virtual links have no delay, so each PING's ACK lands at its send time.
+@test
+fn keep_alive_holds_idle_connections_until_the_peer_is_lost() -> Result[(), ()] {
+    let second = 1000 * MS
+    // Default off: an idle X.509 connection is silent and closes at its 600 ms timeout.
+    let (client0, server0, _, t0) = keep_pair(None, 600)
+    let mut client = client0
+    let mut server = server0
+    let mut off = keep_run()
+    let _ = keep_drive(mut client, mut server, t0, t0 + 2 * second, true, mut off)
+    if list.len(off.sent) != 0 {
+        fail("a connection without keep-alive sent while idle")
+    }
+    let Some(client_end) = keep_idle_closed(off.client_closed) else {
+        fail("a connection without keep-alive outlived its idle timeout")
+    }
+    // The last arrival came after the dial at 1 ms and before the idle phase at t0.
+    if client_end > t0 + 600 * MS || client_end < MS + 600 * MS {
+        fail("the idle timeout moved without keep-alive")
+    }
+    if let None = keep_idle_closed(off.server_closed) {
+        fail("the server outlived its idle timeout")
+    }
+
+    // The upstream 5 s heartbeat under a 30 s idle timeout: one PING every 5 s for a minute.
+    let (client1, server1, handle, t1) = keep_pair(Some(5 * second), 30000)
+    client = client1
+    server = server1
+    let mut long = keep_run()
+    let t2 = keep_drive(mut client, mut server, t1, t1 + 60 * second, true, mut long)
+    if let Some(_) = long.client_closed {
+        fail("keep-alive did not hold the connection past its idle timeout")
+    }
+    if let Some(_) = long.server_closed {
+        fail("the server timed out though the client kept the connection alive")
+    }
+    let long_gaps = keep_gaps(long.sent, t1)
+    if list.len(long.sent) < 11 || list.len(long.sent) > 12 {
+        fail("keep-alive did not send one PING per 5 s heartbeat")
+    }
+    for gap in long_gaps {
+        if gap != 5 * second {
+            fail("a keep-alive PING left off the 5 s heartbeat")
+        }
+    }
+    if long.passes > 4 * list.len(long.sent) + 8 {
+        fail("the keep-alive timer woke without sending")
+    }
+
+    // Traffic every 2 s: the DATAGRAMs carry the liveness, so no PING is added.
+    let mut traffic = keep_run()
+    let mut now = t2
+    for _ in 0u64 .. 10 {
+        result
+            .unwrap(quic.send_datagram(
+            mut client,
+            handle,
+            sched_payload(0x4b, 32),
+            quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
+            quic.DatagramTag(owner: 0, tag: 0),
+        ))
+        now = keep_drive(mut client, mut server, now, now + 2 * second, true, mut traffic)
+    }
+    if list.len(traffic.sent) != 10 {
+        fail("keep-alive sent a PING beside flowing traffic")
+    }
+
+    // A 600 ms idle timeout shortens the 5 s heartbeat to 200 ms.
+    let (client2, server2, _, t3) = keep_pair(Some(5 * second), 600)
+    client = client2
+    server = server2
+    let mut short = keep_run()
+    let t4 = keep_drive(mut client, mut server, t3, t3 + 3 * second, true, mut short)
+    if let Some(_) = short.client_closed {
+        fail("keep-alive did not hold a connection with a short idle timeout")
+    }
+    if let Some(_) = short.server_closed {
+        fail("the server timed out under a short idle timeout")
+    }
+    for gap in keep_gaps(short.sent, t3) {
+        if gap != 200 * MS {
+            fail("keep-alive ignored a short negotiated idle timeout")
+        }
+    }
+    if list.len(short.sent) < 14 {
+        fail("keep-alive sent too few PINGs under a short idle timeout")
+    }
+    let last_heard = short.sent[list.len(short.sent) - 1]
+
+    // The peer is lost: nothing more arrives either way. The client's last arrival was the
+    // ACK of its last PING, so its idle timer, restarted once more by the next PING 200 ms
+    // later, ends 600 ms after that; the server's ends 600 ms after that last PING.
+    let mut lost = keep_run()
+    let _ = keep_drive(mut client, mut server, t4, t4 + 3 * second, false, mut lost)
+    let Some(client_gone) = keep_idle_closed(lost.client_closed) else {
+        fail("keep-alive held a connection open after its peer was lost")
+    }
+    if client_gone != last_heard + 800 * MS {
+        fail("a lost peer timed out at the wrong time under keep-alive")
+    }
+    let Some(server_gone) = keep_idle_closed(lost.server_closed) else {
+        fail("the server never timed out after the link was cut")
+    }
+    if server_gone != last_heard + 600 * MS {
+        fail("the server's idle timeout moved under the client's keep-alive")
+    }
+    for at in lost.sent {
+        if at > client_gone {
+            fail("a closed connection kept sending keep-alives")
+        }
+    }
+    if list.len(lost.sent) > 8 || lost.passes > 32 {
+        fail("keep-alive and probes spun while the peer was lost")
+    }
+    let mut wire: Bytes = list.with_capacity(1200)
+    let mut tx: List[quic.Output] = list.with_capacity(2)
+    if let Some(_) = quic.poll(mut client, mut wire, mut tx, client_gone + second) {
+        fail("a closed connection still asked to be woken")
+    }
+    if let Error(Config) = quic.set_keep_alive(mut client, Some(0)) {} else {
+        fail("a zero keep-alive interval was accepted")
+    }
+    Ok(())
+}

@@ -72,9 +72,9 @@ fn new_space(ranges: u64) -> Result[Space, Capacity] {
         largest_at: 0,
         ecn_in: codec.EcnCounts(ect0: 0, ect1: 0, ce: 0),
         token: b"",
-        key_phase: false,
         challenge_out: b"",
         hold_data: false,
+        ping_owed: false,
     ))
 }
 
@@ -91,8 +91,8 @@ fn install_keys(mut s: Space, mut keys: schedule.Schedule, level: packet.Space) 
     let Ok(take sealer) = schedule.sealer(mut keys, level, 0, s.next) else {
         return false
     }
-    s.receive = Some(ReceiveKeys(opener: take opener, mask: take receive_mask))
-    s.send = Some(SendKeys(sealer: take sealer, mask: take send_mask))
+    s.receive = Some(Opening(OpenKeys(opener: take opener, mask: take receive_mask)))
+    s.send = Some(Sealing(SealKeys(sealer: take sealer, mask: take send_mask)))
     true
 }
 
@@ -109,8 +109,8 @@ fn install_handshake(mut s: Space, mut h: handshake.Handshake) -> bool {
     let Ok(take sealer) = handshake.handshake_sealer(mut h, 0, s.next) else {
         return false
     }
-    s.receive = Some(ReceiveKeys(opener: take opener, mask: take receive_mask))
-    s.send = Some(SendKeys(sealer: take sealer, mask: take send_mask))
+    s.receive = Some(Opening(OpenKeys(opener: take opener, mask: take receive_mask)))
+    s.send = Some(Sealing(SealKeys(sealer: take sealer, mask: take send_mask)))
     true
 }
 
@@ -135,9 +135,9 @@ fn discard(mut s: Space) {
     s.largest_at = 0
     s.ecn_in = codec.EcnCounts(ect0: 0, ect1: 0, ce: 0)
     s.token = b""
-    s.key_phase = false
     s.challenge_out = b""
     s.hold_data = false
+    s.ping_owed = false
 }
 
 fn covers(ranges: List[codec.AckRange], low: u64, high: u64) -> bool noalloc {

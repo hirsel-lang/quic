@@ -19,6 +19,11 @@ pub fn compatibility() -> TlsPolicy {
     TlsPolicy(profile: Compatibility, epoch: 0, public_classical: false)
 }
 
+/// Raw public key routes are BridgeHybrid1 at epoch 0: they never resume, so no ticket scope applies.
+pkg fn raw_policy() -> TlsPolicy {
+    TlsPolicy(profile: BridgeHybrid1, epoch: 0, public_classical: false)
+}
+
 fn strict(profile: TlsProfile) -> bool noalloc {
     profile == BridgeHybrid1 || profile == BridgeMlKem1024 || profile == OwnedHybrid1
 }
@@ -62,13 +67,15 @@ fn profile_code(p: TlsProfile) -> u64 noalloc {
     }
 }
 
-pub type PeerAuth: key = Pinned | PrivatePkix | PublicPkix | Psk
+pub type PeerAuth: key = Pinned | PrivatePkix | PublicPkix | Psk | RawKey
 
 pub type SignatureEvidence: key = Scheme(u16) | NoPeerCertificate
 
 pub type IssuerSignature = AlgorithmIdentifier(Bytes) | UnavailableAlgorithm | NoIssuerCertificate
 
-pub type Validation: key = PinVerified | TicketVerified
+/// KeyVerified: the peer proved possession of the Ed25519 raw public key it presented
+/// (RFC 7250); a client also required that key to equal the one it expected.
+pub type Validation: key = PinVerified | TicketVerified | KeyVerified
 
 /// leaf_signature is the verified CertificateVerify scheme. issuer_signature is
 /// the signature algorithm declared on the pinned leaf. Pinning does not verify a CA path.
@@ -93,8 +100,13 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
     if !connected(h) {
         return None
     }
+    let raw = match h.raw {
+        Some(RawKeys(peer: Some(_), ..)) => true,
+        Some(_) => return None,
+        None => false,
+    }
     if let None = h.pin {
-        if !h.resumed {
+        if !h.resumed && !raw {
             return None
         }
     }
@@ -110,6 +122,8 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
         suite: h.suite,
         authentication: if h.resumed {
             Psk
+        } else if raw {
+            RawKey
         } else {
             Pinned
         },
@@ -121,6 +135,8 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
         early_data: h.early_data,
         validation: if h.resumed {
             TicketVerified
+        } else if raw {
+            KeyVerified
         } else {
             PinVerified
         },

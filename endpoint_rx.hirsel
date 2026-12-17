@@ -102,6 +102,25 @@ fn receive_known(
     mut tickets: Option[handshake.TicketServer],
     mut events: List[Event],
 ) -> Result[(), DropReason] {
+    let on_path = packet_path(c, h, wire)
+    if on_path != 0 {
+        return receive_on_path(
+            mut c,
+            now,
+            on_path,
+            from,
+            datagram_len,
+            h,
+            mut wire,
+            mut plain,
+            profiles,
+            random,
+            mtu,
+            ecn,
+            mut tickets,
+            mut events,
+        )
+    }
     let moved = from != c.peer
     if moved && !may_migrate(c, h.kind) {
         return Error(WrongPath)
@@ -115,13 +134,14 @@ fn receive_known(
         && list.slice(wire, h.source.at, h.source.at + h.source.len) != c.peer_id {
         return Error(UnknownConnection)
     }
-    if now >= c.keys.previous_until {
-        c.keys.previous = None
-    }
     let largest = c.application.largest
-    let opened = open_for_connection(c, h, mut wire, mut plain)?
-    if let Next = opened.phase {
-        commit_receive_update(mut c, now, opened.number)
+    let opened = match open_for_connection(mut c, now, h, mut wire, mut plain) {
+        Ok(o) => o,
+        Error(Dropped(reason)) => return Error(reason),
+        Error(Fatal(code)) => {
+            key_failure(mut c, now, code, mut events)
+            return Ok(())
+        },
     }
     let number = opened.number
     accept_packet(
@@ -225,7 +245,7 @@ fn receive_existing(
         }
         if let Error(reason) = outcome {
             if reason == PacketProtection && h.kind != ZeroRtt {
-                note_failed_open(mut c, now, mut events)
+                note_failed_open(mut c, now, h.kind, mut events)
             }
             if reason == KeysUnavailable && h.kind != Initial && early_initial_resend(mut c) {
                 wake_slot = true
@@ -384,6 +404,7 @@ fn refuse_initial(mut e: Endpoint, mut c: Connection, code: u64) {
         _,
     ) = tx_space(
         mut c.initial,
+        mut c.keys,
         mut c.streams,
         false,
         false,
@@ -479,8 +500,9 @@ fn admit(
         },
         Error(_) => return,
     }
-    match open_for_connection(c, h, mut wire, mut e.plain) {
-        Error(reason) => dropped(mut e.drops, reason),
+    match open_for_connection(mut c, now, h, mut wire, mut e.plain) {
+        Error(Dropped(reason)) => dropped(mut e.drops, reason),
+        Error(Fatal(_)) => dropped(mut e.drops, PacketProtection),
         Ok(opened) => {
             c.local_id = next_local_id(e.issuer, e.config.member)
             if invalid {
@@ -497,6 +519,8 @@ fn admit(
             }
             c.reset = reset_token(e.config.reset_key, c.local_id)
             c.handle = handle
+            c.keep_alive = e.keep_alive
+            c.path_offer = e.max_paths
             if retried {
                 c.retry_source = Some(clone(dcid))
             }

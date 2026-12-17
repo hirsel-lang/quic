@@ -210,17 +210,27 @@ fn mtu_maintenance(mut c: Connection, now: u64) {
     }
 }
 
+/// Path 0 may search: the handshake is confirmed, its address validated, data not held
+/// and the peer has not abandoned it.
+fn mtu_search_open(c: Connection) -> bool noalloc {
+    recovery.confirmed(c.recovery) && c.validated && !c.application.hold_data && !c.path0_closed
+}
+
 fn mtu_wake(c: Connection) -> Option[u64] noalloc {
-    if !recovery.confirmed(c.recovery) || !c.validated || c.application.hold_data {
+    if !mtu_search_open(c) {
         return None
     }
     c.mtu.raise_at
 }
 
-/// Stage one probe after the packets of a poll: once the handshake is confirmed, on a
-/// validated path, with none in flight, and only when the window and pacer allow its size.
+type ProbeTurn = ProbeSent(u64) | ProbePaced(u64) | ProbeFull | ProbeHeld
+
+/// Stage one probe on path 0 once the handshake is confirmed, on a validated path the
+/// peer has not abandoned, with none in flight, and only when the window, pacer and
+/// `room` allow its size on top of `pending`.
 /// A PING padded to the size under test, so it carries nothing that must be resent.
-/// Returns true when a probe could be sent now but `out` or `tx` lacked room.
+/// ProbeFull: a probe could be sent now but `out` or `tx` lacked room. ProbePaced: the
+/// pacer has room for it at the given time.
 fn stage_mtu_probe(
     mut staged: List[Staged],
     mut c: Connection,
@@ -228,40 +238,44 @@ fn stage_mtu_probe(
     slot: u64,
     mtu: u64,
     pending: u64,
+    room: u64,
     ecn: u8,
     mut out: Bytes,
     mut tx: List[Output],
-) -> bool {
-    if !recovery.confirmed(c.recovery) || !c.validated || c.application.hold_data {
-        return false
+) -> ProbeTurn {
+    if !mtu_search_open(c) {
+        return ProbeHeld
     }
     if let Some(_) = c.mtu.probe {
-        return false
+        return ProbeHeld
     }
     mtu_maintenance(mut c, now)
     let Some(size) = next_probe(c, mtu) else {
-        return false
+        return ProbeHeld
     }
-    if !recovery.window_allows(c.recovery, pending, size) {
-        return false
+    if size > room || !recovery.window_allows(c.recovery, pending, size) {
+        return ProbeHeld
     }
     if let Some(at) = recovery.pacing_delay(c.recovery, now, pending, size) {
-        c.wake = earliest(c.wake, Some(at))
-        return false
+        return ProbePaced(at)
     }
     let start = list.len(out)
     if list.len(tx) == list.capacity(tx) || list.capacity(out) - start < size {
-        return true
+        return ProbeFull
+    }
+    if keys_exhausted(c) {
+        return ProbeHeld
     }
     list.clear(mut c.tx_payload)
     if let Error(_) = codec.write_frame(mut c.tx_payload, Ping, b"") {
-        return false
+        return ProbeHeld
     }
     let at = c.application.crypto_committed
     let Some(
         number,
     ) = seal_packet(
         mut c.application,
+        mut c.keys,
         OneRtt,
         c.peer_id,
         c.local_id,
@@ -269,7 +283,7 @@ fn stage_mtu_probe(
         size,
         mut out,
     ) else {
-        return false
+        return ProbeHeld
     }
     let p = StagedPacket(
         number: number,
@@ -296,12 +310,11 @@ fn stage_mtu_probe(
             to: c.peer,
             mtu_epoch: recovery.mtu_epoch(c.recovery),
             joined: false,
+            path: 0,
             packet: p,
         ),
     )
-    list.push(
-        mut tx,
-        Transmit(to: c.peer, at: start, len: list.len(out) - start, ecn: ecn, send_at: now),
-    )
-    false
+    let sent = list.len(out) - start
+    list.push(mut tx, Transmit(to: c.peer, at: start, len: sent, ecn: ecn, send_at: now))
+    ProbeSent(sent)
 }

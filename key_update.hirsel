@@ -1,157 +1,27 @@
-/// Which receive key opened a 1-RTT packet (RFC 9001 §6.3 and §6.5).
-type KeyPhase = Same | Next | Previous
-
-/// RFC 9001 §6: the application schedule kept for updates, the next and one previous
-/// receive key, and the §6.6 counts. `update_at` and `limit` are seals under one send
-/// key; `integrity` is failed opens over the connection, across all keys.
-type KeyUpdate {
-    schedule: Option[schedule.Schedule],
-    next: Option[packet.Opener],
-    previous: Option[packet.Opener],
-    previous_until: u64,
-    rx_phase: bool,
-    rx_start: u64,
-    tx_start: u64,
-    tx_acked: bool,
-    sealed: u64,
-    failed: u64,
-    update_at: u64,
-    limit: u64,
-    integrity: u64,
-    blocked: bool,
-    initiated: u64,
-    answered: u64
-}
-
-const NO_LIMIT: u64 = 0xffffffffffffffff
-
-fn no_key_update() -> KeyUpdate noalloc {
-    KeyUpdate(
-        schedule: None,
-        next: None,
-        previous: None,
-        previous_until: 0,
-        rx_phase: false,
-        rx_start: 0,
-        tx_start: 0,
-        tx_acked: false,
-        sealed: 0,
-        failed: 0,
-        update_at: NO_LIMIT,
-        limit: NO_LIMIT,
-        integrity: NO_LIMIT,
-        blocked: false,
-        initiated: 0,
-        answered: 0,
-    )
-}
-
-/// Install the application keys and keep the schedule for key updates. RFC 9001 §6.6:
-/// AES-GCM keys seal at most 2^23 packets, so a key is updated at 2^22, and fail at
-/// most 2^52 opens; ChaCha20-Poly1305 has no practical seal limit and fails 2^36.
+/// Install the 1-RTT keys. Every path seals and opens under one connection key phase held
+/// by `path_keys`: path 0 numbers from the application space's next packet, after any
+/// 0-RTT ones, and opens above the largest number already received in it. RFC 9001 §6.6
+/// limits follow the negotiated cipher.
 fn install_application(mut c: Connection, take keys: schedule.Schedule) -> bool {
-    let mut s = take keys
-    if !install_keys(mut c.application, mut s, Application) {
+    let Ok(take made) = path_keys.new(take keys, key_paths(c)) else {
         return false
     }
-    let Ok(info) = schedule.inspect(s, Application) else {
+    let mut k = take made
+    if let Error(_) = path_keys.open_path(mut k, 0, c.application.next, c.application.largest) {
         return false
     }
-    match info.cipher {
-        ChaCha20Poly1305 => {
-            c.keys.integrity = 1u64 << 36
-        },
-        _ => {
-            c.keys.update_at = 1u64 << 22
-            c.keys.limit = 1u64 << 23
-            c.keys.integrity = 1u64 << 52
-        },
+    if recovery.confirmed(c.recovery) {
+        path_keys.confirm(mut k)
     }
-    // The candidate next receive key, so a flipped phase can be tried (§6.3).
-    c.keys.next = match schedule.next_opener(s) {
-        Ok(take o) => Some(take o),
-        Error(_) => return false,
-    }
-    c.keys.schedule = Some(take s)
+    c.keys = Some(take k)
+    c.application.receive = Some(ReceivePath(0))
+    c.application.send = Some(SendPath(0))
     true
 }
 
-/// The key a 1-RTT packet with this first byte and number opens with: the current one
-/// when its phase bit matches; otherwise the previous one for a packet older than the
-/// current phase, or the next one (§6.3, §6.5).
-fn phase_of(k: KeyUpdate, h: codec.Header, first: u8, number: u64) -> KeyPhase noalloc {
-    if h.kind != OneRtt || ((first & 0x04) != 0) == k.rx_phase {
-        return Same
-    }
-    if number < k.rx_start {
-        if let Some(_) = k.previous {
-            return Previous
-        }
-    }
-    Next
-}
-
-/// Commit the next receive key after a packet under it authenticated (§6.3), keep the
-/// superseded one for three PTOs (§6.5), and answer with our own update (§6.2).
-fn commit_receive_update(mut c: Connection, now: u64, number: u64) {
-    let until = deadline_after(now, three_pto(c))
-    if let Some(mut s) = c.keys.schedule {
-        if let Error(_) = schedule.key_update(mut s, false) {
-            return
-        }
-        let Some(take next) = replace(mut c.keys.next, None) else {
-            return
-        }
-        if let Some(mut r) = c.application.receive {
-            let old = replace(mut r.opener, take next)
-            c.keys.previous = Some(take old)
-        }
-        c.keys.previous_until = until
-        c.keys.next = match schedule.next_opener(s) {
-            Ok(take o) => Some(take o),
-            Error(_) => None,
-        }
-    }
-    c.keys.rx_phase = !c.keys.rx_phase
-    c.keys.rx_start = number
-    if c.application.key_phase != c.keys.rx_phase {
-        if update_send(mut c) {
-            c.keys.answered += 1
-        }
-    }
-}
-
-/// Move the send side to the next key phase; packet numbers go on where they were.
-fn update_send(mut c: Connection) -> bool {
-    let next = c.application.next
-    if let Some(mut s) = c.keys.schedule {
-        if let Error(_) = schedule.key_update(mut s, true) {
-            return false
-        }
-        let Ok(take sealer) = schedule.sealer(mut s, Application, 0, next) else {
-            return false
-        }
-        if let Some(mut k) = c.application.send {
-            k.sealer = take sealer
-        }
-    } else {
-        return false
-    }
-    c.application.key_phase = !c.application.key_phase
-    c.keys.tx_start = next
-    c.keys.tx_acked = false
-    c.keys.sealed = 0
-    true
-}
-
-/// §6.1: an endpoint may initiate only once the handshake is confirmed and a packet of
-/// its current phase is acknowledged.
-fn note_phase_ack(mut k: KeyUpdate, ranges: List[codec.AckRange]) noalloc {
-    for r in ranges {
-        if r.largest >= k.tx_start {
-            k.tx_acked = true
-        }
-    }
+/// The paths that may hold 1-RTT keys at once: path 0 alone for plain QUIC.
+fn key_paths(c: Connection) -> u64 noalloc {
+    order.max(int.widen(c.path_offer), 1)
 }
 
 fn confirmed(c: Connection) -> bool noalloc {
@@ -162,26 +32,72 @@ fn confirmed(c: Connection) -> bool noalloc {
     established(c) && handshake_gone
 }
 
-/// Before 1-RTT packets are staged: update the send key at `update_at` when allowed, and
-/// at `limit` stop with AEAD_LIMIT_REACHED (0x0f) if no update was made (§6.6).
+/// §6.6: one seal is left under the current send key, kept for the CONNECTION_CLOSE that
+/// reports AEAD_LIMIT_REACHED.
+fn last_seal(k: path_keys.PathKeys) -> bool noalloc {
+    int.saturating_add(path_keys.counts(k).sealed, 1) >= path_keys.limits(k).confidentiality
+}
+
+fn keys_exhausted(c: Connection) -> bool noalloc {
+    seal_reserved(c.keys)
+}
+
+fn seal_reserved(keys: Option[path_keys.PathKeys]) -> bool noalloc {
+    match keys {
+        Some(k) => last_seal(k),
+        None => false,
+    }
+}
+
+/// Before 1-RTT packets are staged: update the send key of every path at `update_at` when
+/// allowed, and close with AEAD_LIMIT_REACHED (0x0f) when no update leaves room (§6.6).
 fn key_maintenance(mut c: Connection, now: u64) {
     if !open_life(c) {
         return
     }
-    if c.keys.sealed >= c.keys.update_at && !c.keys.blocked && c.keys.tx_acked && confirmed(c) {
-        if update_send(mut c) {
-            c.keys.initiated += 1
+    let mut code = 0u64
+    if let Some(mut k) = c.keys {
+        match path_keys.maintain(mut k) {
+            Ok(_) => {
+                if last_seal(k) {
+                    code = 0x0f
+                }
+            },
+            Error(e) => {
+                code = match path_keys.transport_code(e) {
+                    Some(n) => n,
+                    None => 0x01,
+                }
+            },
         }
     }
-    if c.keys.sealed >= c.keys.limit {
-        start_closing(mut c, now, transport_close(0x0f, 0))
+    if code != 0 {
+        start_closing(mut c, now, transport_close(code, 0))
     }
 }
 
-/// §6.6: count a packet that failed to open; past the integrity limit, close.
-fn note_failed_open(mut c: Connection, now: u64, mut events: List[Event]) {
-    c.keys.failed = int.saturating_add(c.keys.failed, 1)
-    if c.keys.failed > c.keys.integrity && open_life(c) {
+/// §6.6: a packet failed to open. 1-RTT failures are counted by the path keys; Initial and
+/// Handshake ones here. Past the integrity limit over all of them, close.
+fn note_failed_open(mut c: Connection, now: u64, kind: codec.PacketKind, mut events: List[Event]) {
+    if kind == Initial || kind == Handshake {
+        c.failed_opens = int.saturating_add(c.failed_opens, 1)
+    }
+    let over = match c.keys {
+        Some(
+            k,
+        ) => int.saturating_add(c.failed_opens, path_keys.counts(k).failed)
+            > path_keys.limits(k).integrity,
+        None => false,
+    }
+    if over && open_life(c) {
         refuse(mut c, now, 0x0f, 0, Transport(code: 0x0f, frame: 0), mut events)
+    }
+}
+
+/// An authenticated 1-RTT packet refused by the path keys: an invalid key update
+/// (KEY_UPDATE_ERROR) or the integrity limit (AEAD_LIMIT_REACHED).
+fn key_failure(mut c: Connection, now: u64, code: u64, mut events: List[Event]) {
+    if open_life(c) {
+        refuse(mut c, now, code, 0, Transport(code: code, frame: 0), mut events)
     }
 }

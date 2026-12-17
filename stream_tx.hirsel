@@ -450,6 +450,7 @@ fn control_frames(
         }
     }
     cid_frames(mut st, is_confirmed, cap, mut payload, mut frames)
+    path_frames(mut st, cap, mut payload, mut frames)
     if list.len(st.seam) > 0 && cap - list.len(payload) >= list.len(st.seam) {
         list.append(mut payload, st.seam)
         list.clear(mut st.seam)
@@ -615,6 +616,16 @@ fn ack_frame(
             settle_retire(mut st.cids, seq, true)
             return 0
         },
+        PathControlSent(sent) => {
+            if let Some(mut reg) = st.paths {
+                multipath.on_control_frame_acked(mut reg, sent)
+            }
+            return 0
+        },
+        PathAbandonSent(path) => {
+            abandon_acked(mut st, path)
+            return 0
+        },
         ResetSent(id) => id,
         _ => return 0,
     }
@@ -685,6 +696,7 @@ fn ack_frame(
 fn settle_streams(
     mut st: Streams,
     handle: ConnectionHandle,
+    path: u32,
     acked: List[u64],
     lost: List[u64],
     mut events: List[Event],
@@ -699,6 +711,9 @@ fn settle_streams(
         let mut ack_i = 0u64
         for i in 0u64 .. count {
             let p = st.inflight[i]
+            if p.path != path {
+                continue
+            }
             while ack_i < ack_n && acked[ack_i] < p.number {
                 ack_i += 1
             }
@@ -718,15 +733,16 @@ fn settle_streams(
     let mut write_frame = 0u64
     for i in 0u64 .. count {
         let p = st.inflight[i]
-        while ack_i < ack_n && acked[ack_i] < p.number {
+        let mine = p.path == path
+        while mine && ack_i < ack_n && acked[ack_i] < p.number {
             ack_i += 1
         }
-        while lost_i < lost_n && lost[lost_i] < p.number {
+        while mine && lost_i < lost_n && lost[lost_i] < p.number {
             lost_i += 1
         }
-        if ack_i < ack_n && acked[ack_i] == p.number {
+        if mine && ack_i < ack_n && acked[ack_i] == p.number {
             ack_i += 1
-        } else if lost_i < lost_n && lost[lost_i] == p.number {
+        } else if mine && lost_i < lost_n && lost[lost_i] == p.number {
             lost_i += 1
             for j in p.start .. p.start + p.len {
                 let f = st.inflight_frames[j]
@@ -738,7 +754,9 @@ fn settle_streams(
                     st.inflight_frames[write_frame + k] = st.inflight_frames[p.start + k]
                 }
             }
-            st.inflight[write_pkt] = SentPacket(number: p.number, start: write_frame, len: p.len)
+            st.inflight[
+                write_pkt
+            ] = SentPacket(number: p.number, start: write_frame, len: p.len, path: p.path)
             write_frame += p.len
             write_pkt += 1
         }
@@ -771,6 +789,9 @@ fn has_pending_streams(st: Streams) -> bool {
         if c.pending {
             return true
         }
+    }
+    if path_frames_pending(st) {
+        return true
     }
     for id in st.active_send {
         if let Some(i) = find(st, id) {
@@ -839,7 +860,9 @@ fn probe_streams(mut st: Streams) {
                 kept += 1
             }
         }
-        st.inflight[i] = SentPacket(number: p.number, start: p.start, len: kept - p.start)
+        st.inflight[
+            i
+        ] = SentPacket(number: p.number, start: p.start, len: kept - p.start, path: p.path)
         if queued && has_pending_streams(st) {
             return
         }
@@ -922,6 +945,12 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
         },
         NewCidSent(seq) => resend_new_cid(mut st.cids, seq),
         RetireSent(seq) => settle_retire(mut st.cids, seq, false),
+        PathControlSent(sent) => {
+            if let Some(mut reg) = st.paths {
+                multipath.on_control_frame_lost(mut reg, sent)
+            }
+        },
+        PathAbandonSent(path) => abandon_lost(mut st, path),
         DataBlockedSent => (),
         StreamsBlockedSent(bidi: bidi, limit: limit) => {
             if bidi {

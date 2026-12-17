@@ -416,10 +416,10 @@ fn simulated_first_flights(
     ) = std.sim.udp.start(tasks, config, take plan, take world, clock, list.new(), 1048576)
     let other_addr = std.net.localhost(24104)
     let replay_addr = std.net.localhost(24105)
-    let (take a, _) = result.unwrap(host.udp_bind(network, CLIENT_ADDR, SIM_SOCKET))
-    let (take b, _) = result.unwrap(host.udp_bind(network, replay_addr, SIM_SOCKET))
-    let (take issuing, _) = result.unwrap(host.udp_bind(network, SERVER_ADDR, SIM_SOCKET))
-    let (take ingress, _) = result.unwrap(host.udp_bind(network, other_addr, SIM_SOCKET))
+    let (take a, _) = result.unwrap(host.udp_bind(network, CLIENT_ADDR, sim_socket()))
+    let (take b, _) = result.unwrap(host.udp_bind(network, replay_addr, sim_socket()))
+    let (take issuing, _) = result.unwrap(host.udp_bind(network, SERVER_ADDR, sim_socket()))
+    let (take ingress, _) = result.unwrap(host.udp_bind(network, other_addr, sim_socket()))
     let mut source = take a
     let mut replay = take b
     let mut first = take issuing

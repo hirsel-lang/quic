@@ -24,7 +24,9 @@ pub type TransportParameters {
     disable_active_migration: bool,
     active_cid_limit: u64,
     max_datagram_frame: u64,
-    reset_stream_at: bool
+    reset_stream_at: bool,
+    /// draft-ietf-quic-multipath initial_max_path_id; None leaves multipath off.
+    initial_max_path_id: Option[u32]
 }
 
 /// RFC 9000 §18.2 receive defaults. Set advertised limits before writing.
@@ -49,6 +51,7 @@ pub fn default_parameters(take initial_source: Bytes) -> TransportParameters {
         active_cid_limit: 2,
         max_datagram_frame: 0,
         reset_stream_at: false,
+        initial_max_path_id: None,
     )
 }
 
@@ -165,6 +168,15 @@ fn read_parameter(
                     p.max_datagram_frame = n
                 },
             }
+        },
+        _ if kind == multipath.TP_INITIAL_MAX_PATH_ID => {
+            let mut ext = multipath.empty_params()
+            if let Error(
+                _,
+            ) = multipath.decode_parameter_value(mut ext, kind, data, value.at, value.end) {
+                return Error(TransportParameterError)
+            }
+            p.initial_max_path_id = ext.initial_max_path_id
         },
         _ => (),
     }
@@ -321,6 +333,15 @@ fn append_parameters(
     parameter(mut out, 0x1d, b"")?
     if p.max_datagram_frame != 0 {
         put_numeric_parameter(mut out, 0x20, p.max_datagram_frame)?
+    }
+    if let Some(id) = p.initial_max_path_id {
+        let offer = multipath.ExtensionParams(
+            initial_max_path_id: Some(id),
+            max_remote_nat_traversal_addresses: None,
+        )
+        if let Error(_) = multipath.encode_parameters(mut out, offer) {
+            return Error(LocalFailure)
+        }
     }
     Ok(())
 }

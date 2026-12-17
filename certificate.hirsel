@@ -156,6 +156,99 @@ fn certificate_message(chain: List[Bytes]) -> Result[Bytes, Error] {
     encode_message(CERTIFICATE, body)
 }
 
+// RFC 8410 §4: the SubjectPublicKeyInfo of an Ed25519 key, before its 32 bytes.
+const ED25519_SPKI: FrozenBytes = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00"
+
+fn raw_spki(public: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(44)
+    list.append(mut out, bytebuf.as_bytes(ED25519_SPKI))
+    list.append(mut out, public)
+    take out
+}
+
+/// Whether `public` is a 32-byte Ed25519 key that signature verification can accept.
+pkg fn raw_key_valid(public: Bytes) -> bool noalloc {
+    !ed25519.weak_point(public)
+}
+
+fn raw_identity(public: Bytes, key: Secret) -> Identity {
+    let mut chain: List[Bytes] = list.with_capacity(1)
+    list.push(mut chain, raw_spki(public))
+    Identity(chain: take chain, key: secret.share(key), alg: Ed25519)
+}
+
+/// The serving identity of an Ed25519 raw public key. `key` must hold tls_serve and be
+/// the private half of `public`: one server CertificateVerify signature over a digest no
+/// transcript produces proves both.
+pkg fn raw_server_identity(random: Random, public: Bytes, key: Secret) -> Result[Identity, Error] {
+    if !raw_key_valid(public) {
+        return Error(LocalFailure)
+    }
+    let mut probe: Bytes = list.with_capacity(32)
+    for _ in 0u64 .. 32 {
+        list.push(mut probe, 0)
+    }
+    let mut signature: Bytes = list.with_capacity(SIGNATURE_BYTES)
+    if let Error(_) = secret.sign_tls_server_verify(key, Ed25519, random, probe, mut signature) {
+        return Error(LocalFailure)
+    }
+    if !ed25519.verify(public, verify_content(Server, probe), signature) {
+        return Error(LocalFailure)
+    }
+    Ok(raw_identity(public, key))
+}
+
+/// The client identity of an Ed25519 raw public key. `key` must allow sign(ed25519),
+/// and its public half must be `public`.
+pkg fn raw_client_identity(public: Bytes, key: Secret) -> Result[Identity, Error] {
+    if !raw_key_valid(public) {
+        return Error(LocalFailure)
+    }
+    let mut derived: Bytes = list.with_capacity(32)
+    if let Error(_) = secret.public_key(key, Ed25519, mut derived) {
+        return Error(LocalFailure)
+    }
+    if derived != public {
+        return Error(LocalFailure)
+    }
+    Ok(raw_identity(public, key))
+}
+
+/// RFC 7250 §3: one entry holding an Ed25519 SubjectPublicKeyInfo. Returns its key.
+fn read_raw_certificate(data: Bytes, of: schedule.Side) -> Result[Bytes, Error] {
+    let mut r = reader(data)
+    let context = read_vector(data, mut r, 1)?
+    if remaining(context) != 0 {
+        return Error(IllegalParameter)
+    }
+    let mut entries = read_vector(data, mut r, 3)?
+    exact(r)?
+    if remaining(entries) == 0 {
+        if let Client = of {
+            return Error(CertificateRequired)
+        }
+        return Error(BadCertificate)
+    }
+    let entry = read_vector(data, mut entries, 3)?
+    let ext = extensions(data, mut entries)?
+    if map.len(ext) != 0 {
+        return Error(UnsupportedExtension)
+    }
+    if remaining(entries) != 0 {
+        return Error(BadCertificate)
+    }
+    let prefix = bytebuf.as_bytes(ED25519_SPKI)
+    let n = list.len(prefix)
+    if remaining(entry) != n + 32 || list.slice(data, entry.at, entry.at + n) != prefix {
+        return Error(BadCertificate)
+    }
+    let public = bytes_at(data, Reader(at: entry.at + n, end: entry.end))
+    if !raw_key_valid(public) {
+        return Error(BadCertificate)
+    }
+    Ok(take public)
+}
+
 fn read_certificate(data: Bytes) -> Result[Option[Bytes], Error] {
     let mut r = reader(data)
     let context = read_vector(data, mut r, 1)?
@@ -181,9 +274,14 @@ fn read_certificate(data: Bytes) -> Result[Option[Bytes], Error] {
     Ok(take leaf)
 }
 
-fn certificate_request() -> Result[Bytes, Error] {
+fn certificate_request(raw: bool) -> Result[Bytes, Error] {
     let mut ext: Bytes = list.new()
-    extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
+    let schemes = if raw {
+        ED25519_SCHEMES
+    } else {
+        SIGNATURE_SCHEMES
+    }
+    extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(schemes))?
     let mut body: Bytes = list.with_capacity(3 + list.len(ext))
     list.push(mut body, 0)
     push_vector(mut body, ext, 2)?

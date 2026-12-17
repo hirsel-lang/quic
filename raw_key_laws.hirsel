@@ -1,0 +1,690 @@
+// RFC 8032 §7.1 TEST 1, 2 and 3: each seed and the public key it derives.
+fn server_public() -> Bytes {
+    hex_bytes(b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+}
+
+fn client_public() -> Bytes {
+    hex_bytes(b"3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+}
+
+fn other_public() -> Bytes {
+    hex_bytes(b"fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025")
+}
+
+// RFC 8410 §7 wraps an RFC 8032 seed in PKCS #8.
+fn rfc8032_key(seed: Bytes, policy: String) -> Secret {
+    let mut pkcs8 = hex_bytes(b"302e020100300506032b657004220420")
+    list.append(mut pkcs8, hex_bytes(seed))
+    result.unwrap(secret.seal(take pkcs8, policy))
+}
+
+fn server_key(policy: String) -> Secret {
+    rfc8032_key(b"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", policy)
+}
+
+fn client_key(policy: String) -> Secret {
+    rfc8032_key(b"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", policy)
+}
+
+fn other_key(policy: String) -> Secret {
+    rfc8032_key(b"c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", policy)
+}
+
+// RFC 8410 §4 SubjectPublicKeyInfo for an Ed25519 key.
+fn spki_of(public: Bytes) -> Bytes {
+    let mut out = hex_bytes(b"302a300506032b6570032100")
+    list.append(mut out, public)
+    take out
+}
+
+fn raw_transport() -> quic.TransportConfig {
+    let mut t = stream_transport(65536, 32768, 32768)
+    t.alpn[0] = "raw"
+    t.max_idle_ms = 30000
+    take t
+}
+
+fn x509_transport() -> quic.TransportConfig {
+    let mut t = stream_transport(65536, 32768, 32768)
+    t.max_idle_ms = 30000
+    take t
+}
+
+/// A listener serving "raw" by raw public key beside an X.509 "h3" profile.
+fn raw_server(random: Random) -> quic.Endpoint {
+    let mut profiles: List[quic.ListenerProfile] = list.with_capacity(2)
+    list.push(mut profiles, quic.ListenerProfile(identity: None, transport: raw_transport()))
+    list.push(
+        mut profiles,
+        quic.ListenerProfile(identity: Some(p256_identity(false)), transport: x509_transport()),
+    )
+    let mut e = result.unwrap(quic.endpoint(random, endpoint_config(), take profiles))
+    result.unwrap(quic.listen_raw(mut e, "raw", server_public(), server_key("tls_serve")))
+    take e
+}
+
+fn dialer(random: Random) -> quic.Endpoint {
+    result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
+}
+
+fn exchange(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    from_ms: u64,
+    to_ms: u64,
+    mut at_client: List[quic.Event],
+    mut at_server: List[quic.Event],
+) {
+    for i in from_ms .. to_ms {
+        let at = i * MS
+        quic.timeout(mut client, mut at_client, at)
+        quic.timeout(mut server, mut at_server, at)
+        pipe(mut client, mut server, CLIENT_ADDR, at, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, at, mut at_client)
+    }
+}
+
+fn connected_with(events: List[quic.Event], protocol: String) -> Option[quic.ConnectionHandle] {
+    for event in events {
+        if let Connected(c: c, alpn: alpn) = event {
+            if alpn == protocol {
+                return Some(c)
+            }
+        }
+    }
+    None
+}
+
+fn any_connected(events: List[quic.Event]) -> bool {
+    for event in events {
+        if let Connected(..) = event {
+            return true
+        }
+    }
+    false
+}
+
+fn any_delivery(events: List[quic.Event]) -> bool {
+    for event in events {
+        match event {
+            Opened(..) => return true,
+            Readable(..) => return true,
+            _ => (),
+        }
+    }
+    false
+}
+
+fn closed_by(events: List[quic.Event]) -> Option[quic.CloseReason] {
+    for event in events {
+        if let Closed(_, reason) = event {
+            return Some(clone(reason))
+        }
+    }
+    None
+}
+
+fn same_key(got: Option[Bytes], want: Bytes) -> bool {
+    match got {
+        Some(key) => key == want,
+        None => false,
+    }
+}
+
+fn assert_raw_evidence(e: handshake.PeerEvidence) {
+    assert(
+        e.profile == BridgeHybrid1
+            && e.group == X25519MlKem768
+            && e.tls_version == 0x0304
+            && e.alpn == b"raw",
+    )
+    assert(
+        e.authentication == RawKey
+            && e.validation == KeyVerified
+            && e.leaf_signature == Scheme(0x0807),
+    )
+    if let Aes256GcmSha384 = e.suite {} else {
+        fail("raw key routes use TLS_AES_256_GCM_SHA384")
+    }
+    if let NoIssuerCertificate = e.issuer_signature {} else {
+        fail("a raw key has no issuer")
+    }
+    assert(option.is_none(e.verified_name) && !e.resumed && !e.early_data)
+}
+
+/// bug: A raw public key handshake fails to connect, reports a key other than the one the
+/// peer proved, falls back to a classical group or suite, leaks a ticket or a server name,
+/// drops application data; or enabling a raw profile disturbs an X.509 profile beside it.
+/// oracle: RFC 8032 §7.1 key pairs, RFC 7250 negotiation, the BridgeHybrid1 profile
+/// (X25519MLKEM768 and TLS_AES_256_GCM_SHA384 only, no tickets), and the X.509 pin of the
+/// served P-256 leaf for the control dial that also shows this endpoint issues tickets.
+@test
+fn raw_keys_authenticate_both_ends(random: Random) -> Result[(), ()] {
+    let mut server = raw_server(random)
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    result.unwrap(quic.enable_tickets(mut server, clock, handshake.ticket_defaults()))
+    install_ticket_keys(mut server, result.unwrap(secret.ticket_key(random)), KEY_EPOCH, None)
+    let mut client = dialer(random)
+    let c = result
+        .unwrap(quic.connect_raw(
+        mut client,
+        0,
+        SERVER_ADDR,
+        server_public(),
+        client_public(),
+        client_key("sign(ed25519)"),
+        raw_transport(),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 1, 200, mut at_client, mut at_server)
+    let Some(peer) = connected_with(at_server, "raw") else {
+        fail("the server did not connect the raw key client")
+    }
+    assert(connected_with(at_client, "raw") == Some(c))
+    assert(same_key(quic.peer_raw_key(client, c), server_public()))
+    assert(same_key(quic.peer_raw_key(server, peer), client_public()))
+    assert_raw_evidence(option.unwrap(quic.peer_evidence(client, c)))
+    assert_raw_evidence(option.unwrap(quic.peer_evidence(server, peer)))
+    assert(option.is_none(quic.peer_pin(client, c)) && option.is_none(quic.peer_pin(server, peer)))
+    assert(option.is_none(quic.server_name(server, peer)))
+    assert(option.is_none(quic.take_session_ticket(mut client, c)))
+    let s = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, s, b"over raw keys", true)) == 13)
+    let mut later: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 200, 260, mut at_client, mut later)
+    let mut delivered = false
+    for event in later {
+        if let Readable(c: on, s: stream, ..) = event {
+            let mut data: Bytes = list.with_capacity(32)
+            let _ = result.unwrap(quic.read(mut server, on, stream, mut data))
+            assert(on == peer && data == b"over raw keys")
+            delivered = true
+        }
+    }
+    assert(delivered)
+
+    let mut x509 = dialer(random)
+    let d = result
+        .unwrap(quic.connect(
+        mut x509,
+        260 * MS,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        x509_transport(),
+    ))
+    let mut at_x509: List[quic.Event] = list.new()
+    let mut at_x509_server: List[quic.Event] = list.new()
+    exchange(mut x509, mut server, 260, 400, mut at_x509, mut at_x509_server)
+    assert(connected_with(at_x509, "h3") == Some(d))
+    let Some(Cert(digest)) = quic.peer_pin(x509, d) else {
+        fail("the X.509 profile lost its pinned certificate")
+    }
+    assert(digest == old_digest())
+    assert(option.is_none(quic.peer_raw_key(x509, d)))
+    if let None = quic.take_session_ticket(mut x509, d) {
+        fail("the classical X.509 control was issued no ticket")
+    }
+    Ok(())
+}
+
+type Presented = Expecting(Bytes) | Presenting(handshake.Identity)
+
+fn raw_refusal(random: Random, take presented: Presented) -> (List[quic.Event], List[quic.Event]) {
+    let mut server = raw_server(random)
+    let mut client = dialer(random)
+    let c = match take presented {
+        Expecting(take expected) => result
+            .unwrap(quic.connect_raw(
+            mut client,
+            0,
+            SERVER_ADDR,
+            expected,
+            client_public(),
+            client_key("sign(ed25519)"),
+            raw_transport(),
+        )),
+        Presenting(take identity) => result
+            .unwrap(quic.connect_raw_presenting(
+            mut client,
+            0,
+            SERVER_ADDR,
+            server_public(),
+            take identity,
+            raw_transport(),
+        )),
+    }
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut wrote = false
+    for i in 1u64 .. 200 {
+        let at = i * MS
+        quic.timeout(mut client, mut at_client, at)
+        quic.timeout(mut server, mut at_server, at)
+        pipe(mut client, mut server, CLIENT_ADDR, at, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, at, mut at_client)
+        // A client that finished first sends application data beside its proof.
+        if !wrote && connected_with(at_client, "raw") == Some(c) {
+            let s = result.unwrap(quic.open(mut client, c, true))
+            let _ = result.unwrap(quic.write(mut client, c, s, b"must not arrive", true))
+            wrote = true
+        }
+    }
+    if any_connected(at_server) || any_delivery(at_server) {
+        fail("the server connected or delivered data without a valid client key proof")
+    }
+    (take at_client, take at_server)
+}
+
+fn refused_as(events: List[quic.Event], code: u64) -> bool {
+    match closed_by(events) {
+        Some(Transport(code: got, frame: 0)) => got == code,
+        _ => false,
+    }
+}
+
+/// bug: A client accepts a server key other than the expected one; a server accepts a
+/// client whose CertificateVerify was made by another key, that answers its request with
+/// no certificate, or that sends an X.509 certificate or a non-Ed25519 key info for a raw
+/// key; or application data sent beside a refused proof is delivered.
+/// oracle: RFC 8446 alerts (bad_certificate 42, decrypt_error 51, certificate_required
+/// 116) as RFC 9001 §4.8 CRYPTO_ERROR codes, RFC 7250 §3 (a raw key Certificate entry is
+/// exactly one SubjectPublicKeyInfo) and the RFC 8410 §3 algorithm OIDs.
+@test
+fn raw_keys_refuse_wrong_or_missing_proof(random: Random) -> Result[(), ()] {
+    let (wrong_server, wrong_seen) = raw_refusal(random, Expecting(other_public()))
+    if let Some(Refused(Pin)) = closed_by(wrong_server) {} else {
+        fail("the client accepted an unexpected server key")
+    }
+    assert(!any_connected(wrong_server) && refused_as(wrong_seen, 0x012a))
+
+    let mut forged: List[Bytes] = list.with_capacity(1)
+    list.push(mut forged, spki_of(client_public()))
+    let (forged_client, forged_seen) = raw_refusal(random, Presenting(Identity(
+        chain: take forged,
+        key: other_key("sign(ed25519)"),
+        alg: Ed25519,
+    )))
+    assert(any_connected(forged_client))
+    assert(refused_as(forged_seen, 0x0133) && refused_as(forged_client, 0x0133))
+
+    let mut absent: List[Bytes] = list.with_capacity(1)
+    list.push(mut absent, spki_of(client_public()))
+    let Identity(key: p256, ..) = p256_identity_for(true, "sign(p256)")
+    let (absent_client, absent_seen) = raw_refusal(random, Presenting(Identity(
+        chain: take absent,
+        key: p256,
+        alg: P256,
+    )))
+    if let Some(Refused(Certificate)) = closed_by(absent_seen) {} else {
+        fail("an empty client Certificate was not refused as certificate_required")
+    }
+    assert(refused_as(absent_client, 0x0174))
+
+    // An X.509 certificate for the signing key, and an RFC 8410 X25519 key info (OID
+    // 1.3.101.110) of the same length holding the signing key's bytes.
+    let mut x25519_info = hex_bytes(b"302a300506032b656e032100")
+    list.append(mut x25519_info, client_public())
+    refuses_entry(random, cert_ed25519(), server_key("sign(ed25519)"))
+    refuses_entry(random, take x25519_info, client_key("sign(ed25519)"))
+    Ok(())
+}
+
+fn refuses_entry(random: Random, take entry: Bytes, take key: Secret) {
+    let mut chain: List[Bytes] = list.with_capacity(1)
+    list.push(mut chain, take entry)
+    let (client, seen) = raw_refusal(random, Presenting(Identity(chain: take chain, key: take key, alg: Ed25519)))
+    if let Some(Refused(Certificate)) = closed_by(seen) {} else {
+        fail("a certificate entry other than an Ed25519 key info was accepted")
+    }
+    assert(refused_as(client, 0x012a))
+}
+
+/// bug: A raw key listener serves a client that did not negotiate raw public keys, or a raw
+/// key client accepts a server that answered with X.509, even one holding the expected key.
+/// oracle: RFC 7250 §4.2 negotiation and the RFC 8446 handshake_failure alert (40, code
+/// 0x128); the X.509 server's leaf carries the expected key (RFC 8032 §7.1 TEST 1).
+@test
+fn raw_keys_refuse_x509_peers(random: Random) -> Result[(), ()] {
+    let mut server = raw_server(random)
+    let mut client = dialer(random)
+    let _ = result
+        .unwrap(quic.connect_with_policy(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(std.sha256.hash(cert_ed25519())),
+        None,
+        raw_transport(),
+        None,
+        None,
+        false,
+        handshake.TlsPolicy(profile: BridgeHybrid1, epoch: 0, public_classical: false),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 1, 200, mut at_client, mut at_server)
+    assert(!any_connected(at_server) && !any_connected(at_client))
+    assert(refused_as(at_server, 0x0128) && refused_as(at_client, 0x0128))
+
+    let mut transport = raw_transport()
+    let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
+    list.push(
+        mut profiles,
+        quic.ListenerProfile(identity: Some(ed25519_identity("tls_serve")), transport: take transport),
+    )
+    let mut x509 = result.unwrap(quic.endpoint(random, endpoint_config(), take profiles))
+    result
+        .unwrap(quic.set_tls_policy(
+        mut x509,
+        "raw",
+        handshake.TlsPolicy(profile: BridgeHybrid1, epoch: 0, public_classical: false),
+    ))
+    let mut raw_client = dialer(random)
+    let _ = result
+        .unwrap(quic.connect_raw(
+        mut raw_client,
+        0,
+        SERVER_ADDR,
+        server_public(),
+        client_public(),
+        client_key("sign(ed25519)"),
+        raw_transport(),
+    ))
+    let mut at_raw: List[quic.Event] = list.new()
+    let mut at_x509: List[quic.Event] = list.new()
+    exchange(mut raw_client, mut x509, 1, 200, mut at_raw, mut at_x509)
+    assert(!any_connected(at_raw) && !any_connected(at_x509) && !any_delivery(at_x509))
+    assert(refused_as(at_raw, 0x0128) && refused_as(at_x509, 0x0128))
+    Ok(())
+}
+
+fn raw_client_config() -> handshake.ClientConfig {
+    let mut protocols: List[Bytes] = list.with_capacity(1)
+    list.push(mut protocols, b"raw")
+    let mut p = handshake.default_parameters(b"\xc1")
+    p.max_udp_payload = 1200
+    handshake.ClientConfig(
+        name: b"",
+        protocols: take protocols,
+        pins: list.new(),
+        identity: Some(result.unwrap(handshake.raw_client_identity(
+            client_public(),
+            client_key("sign(ed25519)"),
+        ))),
+        group: X25519,
+        parameters: take p,
+    )
+}
+
+fn raw_server_config(random: Random) -> handshake.ServerConfig {
+    let mut suites: List[schedule.Suite13] = list.with_capacity(1)
+    list.push(mut suites, Aes256GcmSha384)
+    let mut p = handshake.default_parameters(b"\xa1")
+    p.original_destination = Some(b"\xab")
+    p.max_udp_payload = 1200
+    handshake.ServerConfig(
+        protocol: b"raw",
+        suites: take suites,
+        identity: result.unwrap(handshake.raw_server_identity(
+            random,
+            server_public(),
+            server_key("tls_serve"),
+        )),
+        client_pins: None,
+        parameters: take p,
+    )
+}
+
+fn messages(wire: Bytes) -> List[Bytes] {
+    let mut out: List[Bytes] = list.new()
+    let mut at = 0u64
+    while at < list.len(wire) {
+        let start = at
+        let _ = result.unwrap(handshake.read_message(wire, mut at))
+        list.push(mut out, clone(list.slice(wire, start, at)))
+    }
+    take out
+}
+
+fn find(wire: Bytes, part: Bytes) -> Option[u64] {
+    let n = list.len(part)
+    if n > list.len(wire) {
+        return None
+    }
+    for i in 0u64 .. list.len(wire) - n + 1 {
+        if list.slice(wire, i, i + n) == part {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn carries(wire: Bytes, part: Bytes) -> bool {
+    !option.is_none(find(wire, part))
+}
+
+/// Replace the one occurrence of `old` and resize the enclosing length fields, each given
+/// as (offset, width) and each enclosing the replaced bytes.
+fn splice(wire: Bytes, old: Bytes, new: Bytes, fields: List[(u64, u64)]) -> Bytes {
+    let at = option.unwrap(find(wire, old))
+    let mut out: Bytes = list.with_capacity(list.len(wire) + list.len(new))
+    list.append(mut out, list.slice(wire, 0, at))
+    list.append(mut out, new)
+    list.append(mut out, list.slice(wire, at + list.len(old), list.len(wire)))
+    for (offset, width) in fields {
+        let mut value = 0u64
+        for k in 0u64 .. width {
+            value = value * 256 + int.widen(out[offset + k])
+        }
+        value = value + list.len(new) - list.len(old)
+        for k in 0u64 .. width {
+            out[offset + width - 1 - k] = int.narrow(value % 256)
+            value = value / 256
+        }
+    }
+    take out
+}
+
+// RFC 8446 §4.1.2: the extensions length follows the version, random, session ID,
+// cipher suites and compression methods.
+fn hello_fields(wire: Bytes) -> List[(u64, u64)] {
+    let mut at = 4u64 + 2 + 32
+    at += 1 + int.widen(wire[at])
+    at += 2 + int.widen(wire[at]) * 256 + int.widen(wire[at + 1])
+    at += 1 + int.widen(wire[at])
+    let mut fields: List[(u64, u64)] = list.with_capacity(2)
+    list.push(mut fields, (1, 3))
+    list.push(mut fields, (at, 2))
+    take fields
+}
+
+// RFC 8446 §4.3.1: EncryptedExtensions is the extensions vector alone.
+fn extension_fields() -> List[(u64, u64)] {
+    let mut fields: List[(u64, u64)] = list.with_capacity(2)
+    list.push(mut fields, (1, 3))
+    list.push(mut fields, (4, 2))
+    take fields
+}
+
+fn served(random: Random, hello: Bytes) -> Result[(), handshake.Error] {
+    let offer = handshake.read_offer(hello)?
+    let _ = handshake.accept_raw_client(random, raw_server_config(random), client_ids(), hello, offer)?
+    Ok(())
+}
+
+fn client_sees(random: Random, extensions: Bytes) -> Result[(), handshake.Error] {
+    let (take pending, take first) = result
+        .unwrap(handshake.start_raw_client(random, raw_client_config(), server_public()))
+    let mut client = take pending
+    let offer = result.unwrap(handshake.read_offer(first.initial))
+    let (_, take flight) = result
+        .unwrap(handshake.accept_raw_client(random, raw_server_config(random), client_ids(), first.initial, offer))
+    let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
+    let _ = handshake.receive(mut client, Handshake, server_ids(), extensions)?
+    Ok(())
+}
+
+/// bug: The raw key ClientHello, EncryptedExtensions, CertificateRequest or Certificate
+/// differ from RFC 7250 and RFC 8446 on the wire (so a stock peer refuses them); a server
+/// accepts a ClientHello that does not offer RawPublicKey for both certificate types or
+/// refuses one that offers it beside X.509; or a client accepts an EncryptedExtensions or
+/// CertificateRequest that selects another certificate type or signature scheme.
+/// oracle: Hand-encoded RFC 7250 §4.1 and §4.2 extensions (types 19 and 20, RawPublicKey
+/// = 2), RFC 8446 §4.2.3 ed25519 = 0x0807, §4.3.2 and §4.4.2 layouts, and the RFC 8410
+/// SubjectPublicKeyInfo of the RFC 8032 TEST 1 and TEST 2 public keys.
+@test
+fn raw_key_wire_follows_rfc7250(random: Random) -> Result[(), ()] {
+    let (take pending, take first) = result
+        .unwrap(handshake.start_raw_client(random, raw_client_config(), server_public()))
+    let mut client = take pending
+    let hello = clone(first.initial)
+    assert(carries(hello, hex_bytes(b"001300020102")) && carries(hello, hex_bytes(b"001400020102")))
+    assert(carries(hello, hex_bytes(b"000d000400020807")))
+    let offer = result.unwrap(handshake.read_offer(hello))
+    assert(option.is_none(offer.name) && option.is_none(offer.psk) && !offer.early_data)
+
+    let (take accepted, take flight) = result
+        .unwrap(handshake.accept_raw_client(random, raw_server_config(random), client_ids(), hello, offer))
+    let mut server = take accepted
+    let sent = messages(flight.encrypted)
+    assert(list.len(sent) == 5)
+    assert(carries(sent[0], hex_bytes(b"0013000102")) && carries(sent[0], hex_bytes(b"0014000102")))
+    assert(sent[1] == hex_bytes(b"0d00000b000008000d000400020807"))
+    let mut certificate = hex_bytes(b"0b0000350000003100002c")
+    list.append(mut certificate, spki_of(server_public()))
+    list.append(mut certificate, b"\x00\x00")
+    assert(sent[2] == certificate)
+
+    let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
+    let answer = result.unwrap(feed_flight(mut client, server_ids(), flight.encrypted))
+    let mut own = hex_bytes(b"0b0000350000003100002c")
+    list.append(mut own, spki_of(client_public()))
+    list.append(mut own, b"\x00\x00")
+    assert(messages(answer)[0] == own)
+    let _ = result.unwrap(feed_flight(mut server, client_ids(), answer))
+    assert(handshake.connected(client) && handshake.connected(server))
+
+    let fields = hello_fields(hello)
+    let missing_client = splice(hello, hex_bytes(b"001300020102"), b"", fields)
+    let missing_server = splice(hello, hex_bytes(b"001400020102"), b"", fields)
+    let x509_only = splice(hello, hex_bytes(b"001300020102"), hex_bytes(b"001300020100"), fields)
+    let both = splice(hello, hex_bytes(b"001300020102"), hex_bytes(b"00130003020002"), fields)
+    for refused in [missing_client, missing_server, x509_only] {
+        if let Error(HandshakeFailure) = served(random, refused) {} else {
+            fail("a server accepted a ClientHello without RawPublicKey for both types")
+        }
+    }
+    result.unwrap(served(random, both))
+
+    let echo = sent[0]
+    let ee = extension_fields()
+    result.unwrap(client_sees(random, echo))
+    let x509_client = splice(echo, hex_bytes(b"0013000102"), hex_bytes(b"0013000100"), ee)
+    let x509_server = splice(echo, hex_bytes(b"0014000102"), hex_bytes(b"0014000100"), ee)
+    let unechoed = splice(echo, hex_bytes(b"0013000102"), b"", ee)
+    for refused in [x509_client, x509_server, unechoed] {
+        if let Error(HandshakeFailure) = client_sees(random, refused) {} else {
+            fail("a client accepted EncryptedExtensions without RawPublicKey selected")
+        }
+    }
+
+    let mut p256_request = clone(sent[1])
+    let last = list.len(p256_request) - 2
+    p256_request[last] = 0x04
+    p256_request[last + 1] = 0x03
+    let (take later, take again) = result
+        .unwrap(handshake.start_raw_client(random, raw_client_config(), server_public()))
+    let mut requested = take later
+    let _ = result.unwrap(handshake.receive(mut requested, Initial, server_ids(), flight.initial))
+    let _ = again
+    let _ = result.unwrap(handshake.receive(mut requested, Handshake, server_ids(), sent[0]))
+    if let Error(HandshakeFailure) = handshake.receive(mut requested, Handshake, server_ids(), p256_request) {} else {
+        fail("a raw key client answered a CertificateRequest without ed25519")
+    }
+    Ok(())
+}
+
+/// bug: A raw key profile serves with a key lacking tls_serve or not matching its public
+/// half; a client presents a serving-only key or a key that does not match; a weak or
+/// short key is expected; or a raw profile's X.509 identity, SNI, policy or client pin
+/// settings can still change, or an X.509 profile can be turned into a raw one.
+/// oracle: The key policies sealed here (tls_serve against sign(ed25519)), the RFC 8032
+/// §7.1 key pairs, and the all-zero encoding, which RFC 8032 §5.1.3 decodes to a
+/// small-order point.
+@test
+fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
+    let mut profiles: List[quic.ListenerProfile] = list.with_capacity(2)
+    list.push(mut profiles, quic.ListenerProfile(identity: None, transport: raw_transport()))
+    list.push(
+        mut profiles,
+        quic.ListenerProfile(identity: Some(p256_identity(false)), transport: x509_transport()),
+    )
+    let mut e = result.unwrap(quic.endpoint(random, endpoint_config(), take profiles))
+    let mut zero: Bytes = list.with_capacity(32)
+    for _ in 0u64 .. 32 {
+        list.push(mut zero, 0)
+    }
+    let short = list.slice(server_public(), 0, 31)
+    for refused in [
+        quic.listen_raw(mut e, "raw", client_public(), client_key("sign(ed25519)")),
+        quic.listen_raw(mut e, "raw", client_public(), server_key("tls_serve")),
+        quic.listen_raw(mut e, "raw", zero, server_key("tls_serve")),
+        quic.listen_raw(mut e, "h3", server_public(), server_key("tls_serve")),
+        quic.listen_raw(mut e, "absent", server_public(), server_key("tls_serve")),
+    ] {
+        if let Error(Config) = refused {} else {
+            fail("listen_raw accepted a wrong key, authority or profile")
+        }
+    }
+    let mut pinned = raw_transport()
+    pinned.alpn[0] = "pinned"
+    pinned.client_pins = Some(cert_pin(old_digest()))
+    let mut pinned_profiles: List[quic.ListenerProfile] = list.with_capacity(1)
+    list.push(mut pinned_profiles, quic.ListenerProfile(identity: None, transport: take pinned))
+    let mut with_pins = result.unwrap(quic.endpoint(random, endpoint_config(), take pinned_profiles))
+    if let Error(Config) = quic.listen_raw(mut with_pins, "pinned", server_public(), server_key("tls_serve")) {} else {
+        fail("listen_raw dropped a profile's client pins")
+    }
+
+    result.unwrap(quic.listen_raw(mut e, "raw", server_public(), server_key("tls_serve")))
+    for refused in [
+        quic.set_identity(mut e, "raw", Some(p256_identity(true))),
+        quic.set_sni_identity(mut e, "raw", "server", Some(p256_identity(true))),
+        quic.set_tls_policy(mut e, "raw", handshake.compatibility()),
+        quic.set_client_pins(mut e, "raw", Some(cert_pin(old_digest()))),
+    ] {
+        if let Error(Config) = refused {} else {
+            fail("an X.509 setting changed a raw key profile")
+        }
+    }
+
+    let mut client = dialer(random)
+    let mut two = raw_transport()
+    list.push(mut two.alpn, "h3")
+    for refused in [
+        quic.connect_raw(mut client, 0, SERVER_ADDR, server_public(), server_public(), server_key("tls_serve"), raw_transport()),
+        quic.connect_raw(mut client, 0, SERVER_ADDR, server_public(), other_public(), client_key("sign(ed25519)"), raw_transport()),
+        quic.connect_raw(mut client, 0, SERVER_ADDR, zero, client_public(), client_key("sign(ed25519)"), raw_transport()),
+        quic.connect_raw(mut client, 0, SERVER_ADDR, short, client_public(), client_key("sign(ed25519)"), raw_transport()),
+        quic.connect_raw(mut client, 0, SERVER_ADDR, server_public(), client_public(), client_key("sign(ed25519)"), take two),
+    ] {
+        if let Error(Config) = refused {} else {
+            fail("connect_raw accepted a wrong key, authority or ALPN list")
+        }
+    }
+    let _ = result
+        .unwrap(quic.connect_raw(
+        mut client,
+        0,
+        SERVER_ADDR,
+        server_public(),
+        client_public(),
+        client_key("sign(ed25519)"),
+        raw_transport(),
+    ))
+    Ok(())
+}

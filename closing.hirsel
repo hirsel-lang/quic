@@ -61,6 +61,7 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
     if server || !handshake_keys {
         let _ = tx_space(
             mut c.initial,
+            mut c.keys,
             mut c.streams,
             false,
             is_confirmed,
@@ -83,6 +84,7 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
     }
     let _ = tx_space(
         mut c.encrypted,
+        mut c.keys,
         mut c.streams,
         false,
         is_confirmed,
@@ -105,6 +107,7 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
     if !c.early_send {
         let _ = tx_space(
             mut c.application,
+            mut c.keys,
             mut c.streams,
             false,
             is_confirmed,
@@ -158,12 +161,17 @@ fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
     let mut cids: List[
         CidKey,
     ] = list.with_capacity(
-        list.len(gone.streams.cids.issued) + list.len(gone.streams.cids.released),
+        list.len(gone.streams.cids.issued)
+            + list.len(gone.streams.cids.released)
+            + list.len(gone.path_cids),
     )
     for x in gone.streams.cids.issued {
         list.push(mut cids, x.id)
     }
     for id in gone.streams.cids.released {
+        list.push(mut cids, id)
+    }
+    for id in gone.path_cids {
         list.push(mut cids, id)
     }
     let mut initial: Option[CidKey] = None

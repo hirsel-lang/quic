@@ -24,6 +24,7 @@ fn start_client(
     now: u64,
     early: bool,
     policy: handshake.TlsPolicy,
+    raw: Option[Bytes],
 ) -> Result[(), QuicError] {
     let config = handshake.ClientConfig(
         name: string.into_bytes(take name),
@@ -37,9 +38,14 @@ fn start_client(
             mtu,
             c.local_ack_delay_ms,
             c.streams.cids.limit,
+            c.path_offer,
         ),
     )
-    match handshake.start_client_with_policy(random, take config, policy, take ticket, now, early) {
+    let started = match raw {
+        Some(expected) => handshake.start_raw_client(random, take config, expected),
+        None => handshake.start_client_with_policy(random, take config, policy, take ticket, now, early),
+    }
+    match started {
         Ok((take state, take flight)) => {
             let mut h = take state
             if let Some(p) = handshake.early_parameters(h) {
@@ -51,7 +57,7 @@ fn start_client(
                     ?=> |_| Handshake(LocalFailure)
                 let sealer = schedule.sealer(mut keys, Application, 0, c.application.next)
                     ?=> |_| Handshake(LocalFailure)
-                c.application.send = Some(SendKeys(sealer: take sealer, mask: take mask))
+                c.application.send = Some(Sealing(SealKeys(sealer: take sealer, mask: take mask)))
                 c.early_send = true
                 start_streams(mut c.streams, c.transport, p, false)
             }
@@ -116,6 +122,9 @@ fn accept_tls(
         return Error(Tls(NoApplicationProtocol))
     }
     let profile = profiles[chosen]
+    if profile.raw {
+        return accept_raw(mut c, now, profile, random, mtu, ids, wire, offer)
+    }
     let name = match offer.name {
         Some(offered) => {
             let sni = string.from_utf8(clone(offered)) ?=> |_| Tls(UnrecognizedName)
@@ -126,25 +135,7 @@ fn accept_tls(
     let Some(take identity) = select_identity(profile, name) else {
         return Error(Tls(UnrecognizedName))
     }
-    if let Error(_) = reserve_pool(mut c.streams, profile.receive_pages) {
-        start_draining(mut c, now)
-        return Error(Lost(ReceiveBuffer))
-    }
-    c.transport = clone(profile.transport)
-    recovery.set_algorithm(mut c.recovery, controller(c.transport.flow))
-    recovery.reserve_application(mut c.recovery, inflight_capacity(c.transport.send_bytes))
-    let mut p = parameters(
-        c.transport,
-        clone(c.local_id),
-        mtu,
-        c.local_ack_delay_ms,
-        c.streams.cids.limit,
-    )
-    p.original_destination = Some(clone(c.original_id))
-    p.retry_source = clone(c.retry_source)
-    if list.len(c.reset) == 16 {
-        p.stateless_reset_token = Some(clone(c.reset))
-    }
+    let p = apply_profile(mut c, now, profile, mtu)?
     let config = handshake.ServerConfig(
         protocol: clone(profile.alpn),
         suites: suites(),
@@ -177,7 +168,7 @@ fn accept_tls(
     if let Some(take keys) = handshake.take_early_keys(mut h) {
         let opener = schedule.opener(keys, Application) ?=> |_| Tls(LocalFailure)
         let mask = schedule.header_mask(keys, Application, false) ?=> |_| Tls(LocalFailure)
-        c.early_receive = Some(ReceiveKeys(opener: take opener, mask: take mask))
+        c.early_receive = Some(Opening(OpenKeys(opener: take opener, mask: take mask)))
         let Some(peer) = handshake.client_parameters(h) else {
             return Error(Tls(LocalFailure))
         }
@@ -185,6 +176,69 @@ fn accept_tls(
     }
     c.tls = Some(take h)
     c.server_name = take name
+    queue_flight(mut c, take flight)
+    Ok(())
+}
+
+// The profile's transport and receive pool apply from the selecting ClientHello on.
+fn apply_profile(
+    mut c: Connection,
+    now: u64,
+    profile: Listener,
+    mtu: u16,
+) -> Result[handshake.TransportParameters, ConnectionFailure] {
+    if let Error(_) = reserve_pool(mut c.streams, profile.receive_pages) {
+        start_draining(mut c, now)
+        return Error(Lost(ReceiveBuffer))
+    }
+    c.transport = clone(profile.transport)
+    recovery.set_algorithm(mut c.recovery, controller(c.transport.flow))
+    recovery.reserve_application(mut c.recovery, inflight_capacity(c.transport.send_bytes))
+    let mut p = parameters(
+        c.transport,
+        clone(c.local_id),
+        mtu,
+        c.local_ack_delay_ms,
+        c.streams.cids.limit,
+        c.path_offer,
+    )
+    p.original_destination = Some(clone(c.original_id))
+    p.retry_source = clone(c.retry_source)
+    if list.len(c.reset) == 16 {
+        p.stateless_reset_token = Some(clone(c.reset))
+    }
+    Ok(take p)
+}
+
+// A raw public key profile ignores any offered server name and never resumes.
+fn accept_raw(
+    mut c: Connection,
+    now: u64,
+    profile: Listener,
+    random: Random,
+    mtu: u16,
+    ids: handshake.PeerConnectionIds,
+    wire: Bytes,
+    offer: handshake.ClientOffer,
+) -> Result[(), ConnectionFailure] {
+    let Some(identity) = profile.default_identity else {
+        return Error(Tls(UnrecognizedName))
+    }
+    let p = apply_profile(mut c, now, profile, mtu)?
+    let config = handshake.ServerConfig(
+        protocol: clone(profile.alpn),
+        suites: suites(),
+        identity: share_identity(identity),
+        client_pins: None,
+        parameters: take p,
+    )
+    let (initial_state, flight) = handshake.accept_raw_client(random, config, ids, wire, offer)
+        ?=> Tls
+    let mut h = take initial_state
+    if !install_handshake(mut c.encrypted, mut h) {
+        return Error(Tls(LocalFailure))
+    }
+    c.tls = Some(take h)
     queue_flight(mut c, take flight)
     Ok(())
 }
@@ -244,6 +298,7 @@ fn advance_tls(
                 int.saturating_mul(params.max_ack_delay_ms, 1000000),
             )
             c.peer_reset = clone(params.stateless_reset_token)
+            negotiate_paths(mut c, params, now)?
             let server = match c.side {
                 Server => true,
                 Client => false,
