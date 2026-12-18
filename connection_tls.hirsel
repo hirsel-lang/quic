@@ -42,8 +42,15 @@ fn start_client(
         ),
     )
     let started = match raw {
-        Some(expected) => handshake.start_raw_client(random, take config, expected),
-        None => handshake.start_client_with_policy(random, take config, policy, take ticket, now, early),
+        Some(expected) => handshake.start_raw_client(random, take config, expected, policy),
+        None => handshake.start_client_with_policy(
+            random,
+            take config,
+            policy,
+            take ticket,
+            now,
+            early,
+        ),
     }
     match started {
         Ok((take state, take flight)) => {
@@ -232,8 +239,10 @@ fn accept_raw(
         client_pins: None,
         parameters: take p,
     )
-    let (initial_state, flight) = handshake.accept_raw_client(random, config, ids, wire, offer)
-        ?=> Tls
+    let (
+        initial_state,
+        flight,
+    ) = handshake.accept_raw_client(random, config, ids, wire, offer, profile.policy) ?=> Tls
     let mut h = take initial_state
     if !install_handshake(mut c.encrypted, mut h) {
         return Error(Tls(LocalFailure))

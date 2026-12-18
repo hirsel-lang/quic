@@ -700,7 +700,24 @@ pub fn connect_raw(
     key: Secret,
     take t: TransportConfig,
 ) -> Result[ConnectionHandle, QuicError] {
-    if !handshake.raw_key_valid(expected) || list.len(t.alpn) != 1 {
+    connect_raw_with_policy(mut e, now, to, expected, public, key, take t, handshake.raw_policy())
+}
+
+/// Like connect_raw with a local BridgeHybrid1 or BridgeMlKem1024 policy.
+/// The peer cannot select a different group.
+pub fn connect_raw_with_policy(
+    mut e: Endpoint,
+    now: u64,
+    to: Addr,
+    expected: Bytes,
+    public: Bytes,
+    key: Secret,
+    take t: TransportConfig,
+    policy: handshake.TlsPolicy,
+) -> Result[ConnectionHandle, QuicError] {
+    if !handshake.permits_raw(policy)
+        || !handshake.raw_key_valid(expected)
+        || list.len(t.alpn) != 1 {
         return Error(Config)
     }
     let identity = handshake.raw_client_identity(public, key) ?=> |_| Config
@@ -715,7 +732,7 @@ pub fn connect_raw(
         None,
         None,
         false,
-        handshake.raw_policy(),
+        policy,
         Some(clone(expected)),
     )
 }
@@ -733,6 +750,21 @@ pub fn listen_raw(
     public: Bytes,
     key: Secret,
 ) -> Result[(), QuicError] {
+    listen_raw_with_policy(mut e, alpn, public, key, handshake.raw_policy())
+}
+
+/// Like listen_raw with a local BridgeHybrid1 or BridgeMlKem1024 policy.
+/// An invalid policy leaves the existing identity and policy intact.
+pub fn listen_raw_with_policy(
+    mut e: Endpoint,
+    alpn: String,
+    public: Bytes,
+    key: Secret,
+    policy: handshake.TlsPolicy,
+) -> Result[(), QuicError] {
+    if !handshake.permits_raw(policy) {
+        return Error(Config)
+    }
     let i = profile_at(e, alpn)?
     if !e.profiles[i].raw {
         if let Some(_) = e.profiles[i].default_identity {
@@ -747,7 +779,7 @@ pub fn listen_raw(
     }
     let identity = handshake.raw_server_identity(e.random, public, key) ?=> |_| Config
     e.profiles[i].default_identity = Some(take identity)
-    e.profiles[i].policy = handshake.raw_policy()
+    e.profiles[i].policy = policy
     e.profiles[i].raw = true
     Ok(())
 }

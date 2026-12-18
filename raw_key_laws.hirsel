@@ -109,6 +109,7 @@ fn any_delivery(events: List[quic.Event]) -> bool {
         match event {
             Opened(..) => return true,
             Readable(..) => return true,
+            Datagram(..) => return true,
             _ => (),
         }
     }
@@ -131,12 +132,17 @@ fn same_key(got: Option[Bytes], want: Bytes) -> bool {
     }
 }
 
-fn assert_raw_evidence(e: handshake.PeerEvidence) {
+fn assert_raw_evidence(
+    e: handshake.PeerEvidence,
+    profile: handshake.TlsProfile,
+    group: handshake.Group,
+    protocol: String,
+) {
     assert(
-        e.profile == BridgeHybrid1
-            && e.group == X25519MlKem768
+        e.profile == profile
+            && e.group == group
             && e.tls_version == 0x0304
-            && e.alpn == b"raw",
+            && e.alpn == string.as_bytes(protocol),
     )
     assert(
         e.authentication == RawKey
@@ -184,8 +190,18 @@ fn raw_keys_authenticate_both_ends(random: Random) -> Result[(), ()] {
     assert(connected_with(at_client, "raw") == Some(c))
     assert(same_key(quic.peer_raw_key(client, c), server_public()))
     assert(same_key(quic.peer_raw_key(server, peer), client_public()))
-    assert_raw_evidence(option.unwrap(quic.peer_evidence(client, c)))
-    assert_raw_evidence(option.unwrap(quic.peer_evidence(server, peer)))
+    assert_raw_evidence(
+        option.unwrap(quic.peer_evidence(client, c)),
+        BridgeHybrid1,
+        X25519MlKem768,
+        "raw",
+    )
+    assert_raw_evidence(
+        option.unwrap(quic.peer_evidence(server, peer)),
+        BridgeHybrid1,
+        X25519MlKem768,
+        "raw",
+    )
     assert(option.is_none(quic.peer_pin(client, c)) && option.is_none(quic.peer_pin(server, peer)))
     assert(option.is_none(quic.server_name(server, peer)))
     assert(option.is_none(quic.take_session_ticket(mut client, c)))
@@ -236,7 +252,9 @@ fn raw_refusal(random: Random, take presented: Presented) -> (List[quic.Event], 
     let mut server = raw_server(random)
     let mut client = dialer(random)
     let c = match take presented {
-        Expecting(take expected) => result
+        Expecting(
+            take expected,
+        ) => result
             .unwrap(quic.connect_raw(
             mut client,
             0,
@@ -246,7 +264,9 @@ fn raw_refusal(random: Random, take presented: Presented) -> (List[quic.Event], 
             client_key("sign(ed25519)"),
             raw_transport(),
         )),
-        Presenting(take identity) => result
+        Presenting(
+            take identity,
+        ) => result
             .unwrap(quic.connect_raw_presenting(
             mut client,
             0,
@@ -302,22 +322,23 @@ fn raw_keys_refuse_wrong_or_missing_proof(random: Random) -> Result[(), ()] {
 
     let mut forged: List[Bytes] = list.with_capacity(1)
     list.push(mut forged, spki_of(client_public()))
-    let (forged_client, forged_seen) = raw_refusal(random, Presenting(Identity(
-        chain: take forged,
-        key: other_key("sign(ed25519)"),
-        alg: Ed25519,
-    )))
+    let (
+        forged_client,
+        forged_seen,
+    ) = raw_refusal(
+        random,
+        Presenting(Identity(chain: take forged, key: other_key("sign(ed25519)"), alg: Ed25519)),
+    )
     assert(any_connected(forged_client))
     assert(refused_as(forged_seen, 0x0133) && refused_as(forged_client, 0x0133))
 
     let mut absent: List[Bytes] = list.with_capacity(1)
     list.push(mut absent, spki_of(client_public()))
     let Identity(key: p256, ..) = p256_identity_for(true, "sign(p256)")
-    let (absent_client, absent_seen) = raw_refusal(random, Presenting(Identity(
-        chain: take absent,
-        key: p256,
-        alg: P256,
-    )))
+    let (
+        absent_client,
+        absent_seen,
+    ) = raw_refusal(random, Presenting(Identity(chain: take absent, key: p256, alg: P256)))
     if let Some(Refused(Certificate)) = closed_by(absent_seen) {} else {
         fail("an empty client Certificate was not refused as certificate_required")
     }
@@ -335,7 +356,10 @@ fn raw_keys_refuse_wrong_or_missing_proof(random: Random) -> Result[(), ()] {
 fn refuses_entry(random: Random, take entry: Bytes, take key: Secret) {
     let mut chain: List[Bytes] = list.with_capacity(1)
     list.push(mut chain, take entry)
-    let (client, seen) = raw_refusal(random, Presenting(Identity(chain: take chain, key: take key, alg: Ed25519)))
+    let (
+        client,
+        seen,
+    ) = raw_refusal(random, Presenting(Identity(chain: take chain, key: take key, alg: Ed25519)))
     if let Some(Refused(Certificate)) = closed_by(seen) {} else {
         fail("a certificate entry other than an Ed25519 key info was accepted")
     }
@@ -374,7 +398,10 @@ fn raw_keys_refuse_x509_peers(random: Random) -> Result[(), ()] {
     let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
     list.push(
         mut profiles,
-        quic.ListenerProfile(identity: Some(ed25519_identity("tls_serve")), transport: take transport),
+        quic.ListenerProfile(
+            identity: Some(ed25519_identity("tls_serve")),
+            transport: take transport,
+        ),
     )
     let mut x509 = result.unwrap(quic.endpoint(random, endpoint_config(), take profiles))
     result
@@ -411,10 +438,8 @@ fn raw_client_config() -> handshake.ClientConfig {
         name: b"",
         protocols: take protocols,
         pins: list.new(),
-        identity: Some(result.unwrap(handshake.raw_client_identity(
-            client_public(),
-            client_key("sign(ed25519)"),
-        ))),
+        identity: Some(result
+            .unwrap(handshake.raw_client_identity(client_public(), client_key("sign(ed25519)")))),
         group: X25519,
         parameters: take p,
     )
@@ -429,7 +454,8 @@ fn raw_server_config(random: Random) -> handshake.ServerConfig {
     handshake.ServerConfig(
         protocol: b"raw",
         suites: take suites,
-        identity: result.unwrap(handshake.raw_server_identity(
+        identity: result
+            .unwrap(handshake.raw_server_identity(
             random,
             server_public(),
             server_key("tls_serve"),
@@ -512,17 +538,42 @@ fn extension_fields() -> List[(u64, u64)] {
 
 fn served(random: Random, hello: Bytes) -> Result[(), handshake.Error] {
     let offer = handshake.read_offer(hello)?
-    let _ = handshake.accept_raw_client(random, raw_server_config(random), client_ids(), hello, offer)?
+    let _ = handshake.accept_raw_client(
+        random,
+        raw_server_config(random),
+        client_ids(),
+        hello,
+        offer,
+        handshake.raw_policy(),
+    )?
     Ok(())
 }
 
 fn client_sees(random: Random, extensions: Bytes) -> Result[(), handshake.Error] {
-    let (take pending, take first) = result
-        .unwrap(handshake.start_raw_client(random, raw_client_config(), server_public()))
+    let (
+        take pending,
+        take first,
+    ) = result
+        .unwrap(handshake.start_raw_client(
+        random,
+        raw_client_config(),
+        server_public(),
+        handshake.raw_policy(),
+    ))
     let mut client = take pending
     let offer = result.unwrap(handshake.read_offer(first.initial))
-    let (_, take flight) = result
-        .unwrap(handshake.accept_raw_client(random, raw_server_config(random), client_ids(), first.initial, offer))
+    let (
+        _,
+        take flight,
+    ) = result
+        .unwrap(handshake.accept_raw_client(
+        random,
+        raw_server_config(random),
+        client_ids(),
+        first.initial,
+        offer,
+        handshake.raw_policy(),
+    ))
     let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
     let _ = handshake.receive(mut client, Handshake, server_ids(), extensions)?
     Ok(())
@@ -538,8 +589,16 @@ fn client_sees(random: Random, extensions: Bytes) -> Result[(), handshake.Error]
 /// SubjectPublicKeyInfo of the RFC 8032 TEST 1 and TEST 2 public keys.
 @test
 fn raw_key_wire_follows_rfc7250(random: Random) -> Result[(), ()] {
-    let (take pending, take first) = result
-        .unwrap(handshake.start_raw_client(random, raw_client_config(), server_public()))
+    let (
+        take pending,
+        take first,
+    ) = result
+        .unwrap(handshake.start_raw_client(
+        random,
+        raw_client_config(),
+        server_public(),
+        handshake.raw_policy(),
+    ))
     let mut client = take pending
     let hello = clone(first.initial)
     assert(carries(hello, hex_bytes(b"001300020102")) && carries(hello, hex_bytes(b"001400020102")))
@@ -547,8 +606,18 @@ fn raw_key_wire_follows_rfc7250(random: Random) -> Result[(), ()] {
     let offer = result.unwrap(handshake.read_offer(hello))
     assert(option.is_none(offer.name) && option.is_none(offer.psk) && !offer.early_data)
 
-    let (take accepted, take flight) = result
-        .unwrap(handshake.accept_raw_client(random, raw_server_config(random), client_ids(), hello, offer))
+    let (
+        take accepted,
+        take flight,
+    ) = result
+        .unwrap(handshake.accept_raw_client(
+        random,
+        raw_server_config(random),
+        client_ids(),
+        hello,
+        offer,
+        handshake.raw_policy(),
+    ))
     let mut server = take accepted
     let sent = messages(flight.encrypted)
     assert(list.len(sent) == 5)
@@ -596,13 +665,23 @@ fn raw_key_wire_follows_rfc7250(random: Random) -> Result[(), ()] {
     let last = list.len(p256_request) - 2
     p256_request[last] = 0x04
     p256_request[last + 1] = 0x03
-    let (take later, take again) = result
-        .unwrap(handshake.start_raw_client(random, raw_client_config(), server_public()))
+    let (
+        take later,
+        take again,
+    ) = result
+        .unwrap(handshake.start_raw_client(
+        random,
+        raw_client_config(),
+        server_public(),
+        handshake.raw_policy(),
+    ))
     let mut requested = take later
     let _ = result.unwrap(handshake.receive(mut requested, Initial, server_ids(), flight.initial))
     let _ = again
     let _ = result.unwrap(handshake.receive(mut requested, Handshake, server_ids(), sent[0]))
-    if let Error(HandshakeFailure) = handshake.receive(mut requested, Handshake, server_ids(), p256_request) {} else {
+    if let Error(
+        HandshakeFailure,
+    ) = handshake.receive(mut requested, Handshake, server_ids(), p256_request) {} else {
         fail("a raw key client answered a CertificateRequest without ed25519")
     }
     Ok(())
@@ -645,8 +724,11 @@ fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
     pinned.client_pins = Some(cert_pin(old_digest()))
     let mut pinned_profiles: List[quic.ListenerProfile] = list.with_capacity(1)
     list.push(mut pinned_profiles, quic.ListenerProfile(identity: None, transport: take pinned))
-    let mut with_pins = result.unwrap(quic.endpoint(random, endpoint_config(), take pinned_profiles))
-    if let Error(Config) = quic.listen_raw(mut with_pins, "pinned", server_public(), server_key("tls_serve")) {} else {
+    let mut with_pins = result
+        .unwrap(quic.endpoint(random, endpoint_config(), take pinned_profiles))
+    if let Error(
+        Config,
+    ) = quic.listen_raw(mut with_pins, "pinned", server_public(), server_key("tls_serve")) {} else {
         fail("listen_raw dropped a profile's client pins")
     }
 
@@ -666,11 +748,51 @@ fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
     let mut two = raw_transport()
     list.push(mut two.alpn, "h3")
     for refused in [
-        quic.connect_raw(mut client, 0, SERVER_ADDR, server_public(), server_public(), server_key("tls_serve"), raw_transport()),
-        quic.connect_raw(mut client, 0, SERVER_ADDR, server_public(), other_public(), client_key("sign(ed25519)"), raw_transport()),
-        quic.connect_raw(mut client, 0, SERVER_ADDR, zero, client_public(), client_key("sign(ed25519)"), raw_transport()),
-        quic.connect_raw(mut client, 0, SERVER_ADDR, short, client_public(), client_key("sign(ed25519)"), raw_transport()),
-        quic.connect_raw(mut client, 0, SERVER_ADDR, server_public(), client_public(), client_key("sign(ed25519)"), take two),
+        quic.connect_raw(
+            mut client,
+            0,
+            SERVER_ADDR,
+            server_public(),
+            server_public(),
+            server_key("tls_serve"),
+            raw_transport(),
+        ),
+        quic.connect_raw(
+            mut client,
+            0,
+            SERVER_ADDR,
+            server_public(),
+            other_public(),
+            client_key("sign(ed25519)"),
+            raw_transport(),
+        ),
+        quic.connect_raw(
+            mut client,
+            0,
+            SERVER_ADDR,
+            zero,
+            client_public(),
+            client_key("sign(ed25519)"),
+            raw_transport(),
+        ),
+        quic.connect_raw(
+            mut client,
+            0,
+            SERVER_ADDR,
+            short,
+            client_public(),
+            client_key("sign(ed25519)"),
+            raw_transport(),
+        ),
+        quic.connect_raw(
+            mut client,
+            0,
+            SERVER_ADDR,
+            server_public(),
+            client_public(),
+            client_key("sign(ed25519)"),
+            take two,
+        ),
     ] {
         if let Error(Config) = refused {} else {
             fail("connect_raw accepted a wrong key, authority or ALPN list")
@@ -686,5 +808,173 @@ fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
         client_key("sign(ed25519)"),
         raw_transport(),
     ))
+    Ok(())
+}
+
+fn bridge_transport(protocol: String) -> quic.TransportConfig {
+    let mut t = raw_transport()
+    t.alpn[0] = clone(protocol)
+    take t
+}
+
+fn bridge_server(random: Random, protocol: String, policy: handshake.TlsPolicy) -> quic.Endpoint {
+    let mut profiles: List[quic.ListenerProfile] = list.new()
+    list.push(
+        mut profiles,
+        quic.ListenerProfile(identity: None, transport: bridge_transport(protocol)),
+    )
+    let mut e = result.unwrap(quic.endpoint(random, endpoint_config(), take profiles))
+    result
+        .unwrap(quic.listen_raw_with_policy(
+        mut e,
+        protocol,
+        server_public(),
+        server_key("tls_serve"),
+        policy,
+    ))
+    take e
+}
+
+fn bridge_dial(
+    mut e: quic.Endpoint,
+    protocol: String,
+    expected: Bytes,
+    policy: handshake.TlsPolicy,
+) -> Result[quic.ConnectionHandle, quic.QuicError] {
+    quic.connect_raw_with_policy(
+        mut e,
+        0,
+        SERVER_ADDR,
+        expected,
+        client_public(),
+        client_key("sign(ed25519)"),
+        bridge_transport(protocol),
+        policy,
+    )
+}
+
+@test
+fn raw_bridge_groups_bind_peer_and_protocol(random: Random) -> Result[(), ()] {
+    for protocol in ["hirsel-operator/1", "hirsel-operator-pair/3"] {
+        for (profile, group) in pq_routes() {
+            let policy = pq_policy(profile)
+            let mut server = bridge_server(random, protocol, policy)
+            let (clock, _) = provide.clock(0, KEY_EPOCH)
+            result.unwrap(quic.enable_tickets(mut server, clock, handshake.ticket_defaults()))
+            install_ticket_keys(
+                mut server,
+                result.unwrap(secret.ticket_key(random)),
+                KEY_EPOCH,
+                None,
+            )
+            let mut client = dialer(random)
+            let c = result.unwrap(bridge_dial(mut client, protocol, server_public(), policy))
+            if let Error(StreamState) = quic.open(mut client, c, true) {} else {
+                fail("raw early stream")
+            }
+            let mut ce: List[quic.Event] = list.new()
+            let mut se: List[quic.Event] = list.new()
+            exchange(mut client, mut server, 1, 200, mut ce, mut se)
+            let peer = option.unwrap(connected_with(se, protocol))
+            assert(connected_with(ce, protocol) == Some(c))
+            assert(same_key(quic.peer_raw_key(client, c), server_public()))
+            assert(same_key(quic.peer_raw_key(server, peer), client_public()))
+            assert_raw_evidence(
+                option.unwrap(quic.peer_evidence(client, c)),
+                profile,
+                group,
+                protocol,
+            )
+            assert_raw_evidence(
+                option.unwrap(quic.peer_evidence(server, peer)),
+                profile,
+                group,
+                protocol,
+            )
+            assert(option.is_none(quic.take_session_ticket(mut client, c)))
+            let stream = result.unwrap(quic.open(mut client, c, true))
+            assert(result.unwrap(quic.write(mut client, c, stream, b"bound", true)) == 5)
+            exchange(mut client, mut server, 200, 260, mut ce, mut se)
+            let mut data: Bytes = list.with_capacity(8)
+            let _ = result.unwrap(quic.read(mut server, peer, stream, mut data))
+            assert(data == b"bound")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn raw_bridge_refuses_mismatched_group_and_pin(random: Random) -> Result[(), ()] {
+    for protocol in ["hirsel-operator/1", "hirsel-operator-pair/3"] {
+        for (profile, _) in pq_routes() {
+            for (offered, _) in pq_routes() {
+                let mut server = bridge_server(random, protocol, pq_policy(profile))
+                let mut client = dialer(random)
+                let expected = if offered == profile {
+                    other_public()
+                } else {
+                    server_public()
+                }
+                let c = result
+                    .unwrap(bridge_dial(mut client, protocol, expected, pq_policy(offered)))
+                let mut ce: List[quic.Event] = list.new()
+                let mut se: List[quic.Event] = list.new()
+                exchange(mut client, mut server, 1, 200, mut ce, mut se)
+                if offered == profile {
+                    if let Some(Refused(Pin)) = closed_by(ce) {} else {
+                        fail("wrong server pin")
+                    }
+                    assert(refused_as(se, 0x012a))
+                } else {
+                    assert(refused_as(se, 0x0128) && refused_as(ce, 0x0128))
+                }
+                assert(!any_connected(ce) && !any_connected(se))
+                assert(!any_delivery(ce) && !any_delivery(se))
+                assert(option.is_none(quic.peer_evidence(client, c)))
+                assert(option.is_none(quic.peer_raw_key(client, c)))
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn raw_bridge_rejects_non_bridge_policies_atomically(random: Random) -> Result[(), ()] {
+    let strict = pq_policy(BridgeMlKem1024)
+    let mut server = bridge_server(random, "raw", strict)
+    let mut client = dialer(random)
+    for policy in [
+        handshake.compatibility(),
+        pq_policy(PublicWeb1),
+        pq_policy(OwnedHybrid1),
+        handshake.TlsPolicy(profile: BridgeHybrid1, epoch: 0, public_classical: true),
+    ] {
+        if let Error(
+            Config,
+        ) = quic.listen_raw_with_policy(
+            mut server,
+            "raw",
+            other_public(),
+            other_key("tls_serve"),
+            policy,
+        ) {} else {
+            fail("unapproved listener policy")
+        }
+        if let Error(Config) = bridge_dial(mut client, "raw", server_public(), policy) {} else {
+            fail("unapproved dial policy")
+        }
+    }
+    let c = result.unwrap(bridge_dial(mut client, "raw", server_public(), strict))
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 1, 200, mut ce, mut se)
+    assert(connected_with(ce, "raw") == Some(c))
+    assert(same_key(quic.peer_raw_key(client, c), server_public()))
+    assert_raw_evidence(
+        option.unwrap(quic.peer_evidence(client, c)),
+        BridgeMlKem1024,
+        MlKem1024,
+        "raw",
+    )
     Ok(())
 }

@@ -28,7 +28,12 @@ and an RSA encryption key. Local identities sign with Ed25519 or P-256.
 For mutual Ed25519 raw public key authentication use `quic.listen_raw` and
 `quic.connect_raw`. The client supplies the expected server key. On the server,
 authorize the authenticated `quic.peer_raw_key` before delivering application data.
-These routes require the hybrid exchange and do not resume.
+These calls require BridgeHybrid1. To provision a specific group, pass a final
+`handshake.TlsPolicy` to `quic.listen_raw_with_policy` and
+`quic.connect_raw_with_policy`. Choose BridgeHybrid1 (X25519MLKEM768) or
+BridgeMlKem1024 (MLKEM1024) with `public_classical: false`. Both sides must
+agree. Raw routes require TLS 1.3 AES-256-GCM/SHA-384 and never use tickets
+or early data. Read the negotiated group and ALPN with `quic.peer_evidence`.
 
 Call `quic.set_multipath` before connecting on both endpoints. After negotiation
 the dialer can use `quic.open_path` to validate a new address. Wait for

@@ -117,12 +117,13 @@ pub fn start_client_with_policy(
 }
 
 /// Start a client that authenticates both ends by Ed25519 raw public key (RFC 7250)
-/// under BridgeHybrid1. The server must present `expected`; `config.identity` must be
+/// under the selected bridge policy. The server must present `expected`; `config.identity` must be
 /// a raw client identity. It sends no server name, ticket or early data.
 pkg fn start_raw_client(
     random: Random,
     take config: ClientConfig,
     expected: Bytes,
+    policy: TlsPolicy,
 ) -> Result[(Handshake, Flight), Error] {
     if !raw_key_valid(expected) || list.len(config.name) != 0 || list.len(config.pins) != 0 {
         return Error(LocalFailure)
@@ -131,7 +132,7 @@ pkg fn start_raw_client(
         return Error(LocalFailure)
     }
     let raw = RawKeys(expected: Some(clone(expected)), peer: None)
-    start(random, take config, raw_policy(), None, 0, false, Some(take raw))
+    start(random, take config, policy, None, 0, false, Some(take raw))
 }
 
 fn start(
@@ -345,7 +346,7 @@ pub fn accept_client_with_policy(
 }
 
 /// Start a server that presents the raw identity in `config` and requires an Ed25519
-/// raw public key from the client (RFC 7250) under BridgeHybrid1. A client that does
+/// raw public key from the client (RFC 7250) under the selected bridge policy. A client that does
 /// not offer RawPublicKey for both certificate types is refused. It issues no ticket.
 pkg fn accept_raw_client(
     random: Random,
@@ -353,6 +354,7 @@ pkg fn accept_raw_client(
     ids: PeerConnectionIds,
     wire: Bytes,
     offer: ClientOffer,
+    policy: TlsPolicy,
 ) -> Result[(Handshake, Flight), Error] {
     if let Some(_) = config.client_pins {
         return Error(LocalFailure)
@@ -361,7 +363,7 @@ pkg fn accept_raw_client(
         return Error(HandshakeFailure)
     }
     let mut tickets: Option[TicketServer] = None
-    accept(random, config, raw_policy(), ids, wire, offer, mut tickets, false, true)
+    accept(random, config, policy, ids, wire, offer, mut tickets, false, true)
 }
 
 fn accept(

@@ -19,7 +19,11 @@ pub fn compatibility() -> TlsPolicy {
     TlsPolicy(profile: Compatibility, epoch: 0, public_classical: false)
 }
 
-/// Raw public key routes are BridgeHybrid1 at epoch 0: they never resume, so no ticket scope applies.
+pkg fn permits_raw(policy: TlsPolicy) -> bool noalloc {
+    !policy.public_classical
+        && (policy.profile == BridgeHybrid1 || policy.profile == BridgeMlKem1024)
+}
+
 pkg fn raw_policy() -> TlsPolicy {
     TlsPolicy(profile: BridgeHybrid1, epoch: 0, public_classical: false)
 }
