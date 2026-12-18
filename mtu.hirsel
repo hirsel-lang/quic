@@ -253,36 +253,71 @@ fn stage_mtu_probe(
     let Some(size) = next_probe(c, mtu) else {
         return ProbeHeld
     }
-    if size > room || !recovery.window_allows(c.recovery, pending, size) {
+    stage_padded_ping(
+        mut staged,
+        mut c.application,
+        mut c.keys,
+        c.recovery,
+        c.handle,
+        c.peer,
+        c.peer_id,
+        c.local_id,
+        0,
+        false,
+        now,
+        slot,
+        size,
+        pending,
+        room,
+        ecn,
+        mut c.tx_payload,
+        mut out,
+        mut tx,
+    )
+}
+
+fn stage_padded_ping(
+    mut staged: List[Staged],
+    mut space: Space,
+    mut keys: Option[path_keys.PathKeys],
+    rec: recovery.Recovery,
+    handle: ConnectionHandle,
+    peer: Addr,
+    dest: Bytes,
+    source: Bytes,
+    path: u32,
+    measure: bool,
+    now: u64,
+    slot: u64,
+    size: u64,
+    pending: u64,
+    room: u64,
+    ecn: u8,
+    mut payload: Bytes,
+    mut out: Bytes,
+    mut tx: List[Output],
+) -> ProbeTurn {
+    if size > room || !recovery.window_allows(rec, pending, size) {
         return ProbeHeld
     }
-    if let Some(at) = recovery.pacing_delay(c.recovery, now, pending, size) {
+    if let Some(at) = recovery.pacing_delay(rec, now, pending, size) {
         return ProbePaced(at)
     }
     let start = list.len(out)
     if list.len(tx) == list.capacity(tx) || list.capacity(out) - start < size {
         return ProbeFull
     }
-    if keys_exhausted(c) {
+    if seal_reserved(keys) {
         return ProbeHeld
     }
-    list.clear(mut c.tx_payload)
-    if let Error(_) = codec.write_frame(mut c.tx_payload, Ping, b"") {
+    list.clear(mut payload)
+    if let Error(_) = codec.write_frame(mut payload, Ping, b"") {
         return ProbeHeld
     }
-    let at = c.application.crypto_committed
+    let at = space.crypto_committed
     let Some(
         number,
-    ) = seal_packet(
-        mut c.application,
-        mut c.keys,
-        OneRtt,
-        c.peer_id,
-        c.local_id,
-        c.tx_payload,
-        size,
-        mut out,
-    ) else {
+    ) = seal_packet(mut space, mut keys, OneRtt, dest, source, payload, size, mut out) else {
         return ProbeHeld
     }
     let p = StagedPacket(
@@ -296,7 +331,8 @@ fn stage_mtu_probe(
         eliciting: true,
         challenge: false,
         path_reply: None,
-        mtu_probe: true,
+        mtu_probe: !measure,
+        measure: measure,
         stream: false,
         frame_start: 0,
         frame_len: 0,
@@ -305,16 +341,16 @@ fn stage_mtu_probe(
         mut staged,
         Packet(
             slot: slot,
-            handle: c.handle,
+            handle: handle,
             kind: OneRtt,
-            to: c.peer,
-            mtu_epoch: recovery.mtu_epoch(c.recovery),
+            to: peer,
+            mtu_epoch: recovery.mtu_epoch(rec),
             joined: false,
-            path: 0,
+            path: path,
             packet: p,
         ),
     )
     let sent = list.len(out) - start
-    list.push(mut tx, Transmit(to: c.peer, at: start, len: sent, ecn: ecn, send_at: now))
+    list.push(mut tx, Transmit(to: peer, at: start, len: sent, ecn: ecn, send_at: now))
     ProbeSent(sent)
 }

@@ -140,7 +140,12 @@ fn apply_frame(
                 ack_delay_ns(c, a.delay),
                 a.ecn,
             )
-            settle(mut c, now, index, acked, lost, mut events)
+            let ingress = AckIngress(
+                path: c.rx_path,
+                peer: path.from,
+                largest: ack_ranges[0].largest,
+            )
+            settle(mut c, now, index, Some(ingress), acked, lost, mut events)
             if let Application = level {
                 if let Client = c.side {
                     // RFC 9001 §4.1.2: a client also confirms the handshake when any
@@ -331,6 +336,7 @@ fn apply_packet_with(
                 now,
                 kind,
                 d.frame,
+                path.from,
                 mut ack_ranges,
                 mut acked,
                 mut lost,

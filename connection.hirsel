@@ -657,6 +657,7 @@ fn settle(
     mut c: Connection,
     now: u64,
     index: u64,
+    ingress: Option[AckIngress],
     acked: List[u64],
     lost: List[u64],
     mut events: List[Event],
@@ -665,7 +666,7 @@ fn settle(
         0 => settle_space(mut c.initial, acked, lost),
         1 => settle_space(mut c.encrypted, acked, lost),
         _ => {
-            settle_streams(mut c.streams, c.handle, 0, acked, lost, mut events)
+            settle_streams(mut c.streams, c.handle, 0, now, ingress, acked, lost, mut events)
             settle_space(mut c.application, acked, lost)
         },
     }
@@ -696,7 +697,7 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
     match recovery.on_timeout(mut c.recovery, mut lost, now) {
         TimeoutLost(index) => {
             let empty: List[u64] = list.new()
-            settle(mut c, now, index, empty, lost, mut events)
+            settle(mut c, now, index, None, empty, lost, mut events)
             queued = true
         },
         TimeoutProbe(index) => {

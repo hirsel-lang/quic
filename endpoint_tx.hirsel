@@ -138,6 +138,39 @@ fn staged_connection(
     let mut probed = 0u64
     let mut done = c.handshake_done
     let mut room = room_after_replies
+    if c.streams.observer.requested == Some(0) && c.validated && !c.path0_closed {
+        match stage_padded_ping(
+            mut staged,
+            mut c.application,
+            mut c.keys,
+            c.recovery,
+            handle,
+            peer,
+            c.peer_id,
+            c.local_id,
+            0,
+            true,
+            now,
+            slot,
+            BASE_MTU,
+            pending,
+            room,
+            ecn,
+            mut c.tx_payload,
+            mut out,
+            mut tx,
+        ) {
+            ProbeSent(sent) => {
+                pending += sent
+                room -= sent
+            },
+            ProbePaced(at) => {
+                c.wake = earliest(c.wake, Some(at))
+            },
+            ProbeFull => return true,
+            ProbeHeld => (),
+        }
+    }
     // Handshake packets coalesced into Initial datagrams this poll (RFC 9000 §12.2),
     // and how many of them were probes.
     let mut followed = false
@@ -804,8 +837,10 @@ fn commit_packet(
             if p.stream {
                 gate_settle(mut c.streams, p.size, true)
             }
-            if p.frame_len > 0 {
-                c.stream_packets += 1
+            if p.frame_len > 0 || p.measure {
+                if !p.measure {
+                    c.stream_packets += 1
+                }
                 let start = list.len(c.streams.inflight_frames)
                 for j in p.frame_start .. p.frame_start + p.frame_len {
                     let f = staged_frames[j]
@@ -936,6 +971,17 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
                 if let Some(mut c) = e.connections[slot] {
                     if c.handle == handle {
                         matched = true
+                        if kind == OneRtt && c.streams.observer.capacity > 0 {
+                            commit_observation(
+                                mut c.streams.observer,
+                                handle,
+                                path,
+                                to,
+                                now,
+                                p,
+                                e.staged_frames,
+                            )
+                        }
                         if path != 0 {
                             commit_path_packet(mut c, now, path, p, e.staged_frames)
                         } else if commit_packet(

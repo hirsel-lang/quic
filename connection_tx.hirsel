@@ -10,6 +10,7 @@ type StagedPacket {
     challenge: bool,
     path_reply: Option[u64],
     mtu_probe: bool,
+    measure: bool,
     stream: bool,
     frame_start: u64,
     frame_len: u64
@@ -292,6 +293,7 @@ fn tx_space(
             challenge: f.challenge,
             path_reply: None,
             mtu_probe: false,
+            measure: false,
             stream: stream,
             frame_start: frame_start,
             frame_len: frame_len,
@@ -508,7 +510,7 @@ fn commit_space(mut s: Space, p: StagedPacket) {
                 ),
             )
         }
-        if p.path_reply == None {
+        if p.path_reply == None && !p.measure {
             s.ping_owed = false
             if s.probes > 0 {
                 s.probes -= 1

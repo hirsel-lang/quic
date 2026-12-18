@@ -43,6 +43,7 @@ fn may_migrate(c: Connection, kind: codec.PacketKind) -> bool {
 /// answers a PATH_CHALLENGE (QUIC-4). The congestion controller and RTT estimate start
 /// over unless only the port changed (§9.4).
 fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random) {
+    stop_observing(mut c.streams.observer, 0)
     let prior = match c.probe {
         Some(p) => p.prior,
         None => c.peer,
@@ -232,6 +233,7 @@ fn stage_path_replies(
             challenge: false,
             path_reply: Some(i),
             mtu_probe: false,
+            measure: false,
             stream: false,
             frame_start: 0,
             frame_len: 0,

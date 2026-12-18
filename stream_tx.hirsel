@@ -697,11 +697,13 @@ fn ack_frame(
 /// QS5's verdict for application packets: frames of an acknowledged packet settle first,
 /// then frames of a lost one go back on their queues unless already acknowledged.
 /// Compacts `inflight` and `inflight_frames` in place using ascending packet-number
-/// cursors, allocating nothing.
+/// cursors. Opt-in path observations settle before the frame records disappear.
 fn settle_streams(
     mut st: Streams,
     handle: ConnectionHandle,
     path: u32,
+    now: u64,
+    ingress: Option[AckIngress],
     acked: List[u64],
     lost: List[u64],
     mut events: List[Event],
@@ -724,11 +726,16 @@ fn settle_streams(
             }
             if ack_i < ack_n && acked[ack_i] == p.number {
                 ack_i += 1
+                let mut delivered = 0u64
                 for j in p.start .. p.start + p.len {
                     let f = st.inflight_frames[j]
+                    if list.len(st.observer.pending) > 0 {
+                        delivered += new_stream_bytes(st, f)
+                    }
                     let freed = ack_frame(mut st, handle, f, mut events)
                     st.held -= freed
                 }
+                settle_observation(mut st.observer, path, p.number, now, ingress, delivered)
             }
         }
     }
@@ -749,6 +756,7 @@ fn settle_streams(
             ack_i += 1
         } else if mine && lost_i < lost_n && lost[lost_i] == p.number {
             lost_i += 1
+            settle_observation(mut st.observer, path, p.number, now, None, 0)
             for j in p.start .. p.start + p.len {
                 let f = st.inflight_frames[j]
                 requeue_frame(mut st, f, false)
@@ -858,6 +866,7 @@ fn probe_streams(mut st: Streams) {
         for j in p.start .. p.start + p.len {
             let f = st.inflight_frames[j]
             if probeable_frame(f) {
+                uncertain_copy(mut st, f)
                 requeue_frame(mut st, f, false)
                 queued = true
             } else {

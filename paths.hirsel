@@ -216,6 +216,10 @@ fn extra_room(p: ExtraPath) -> u64 noalloc {
 /// Path 0 carries no stream data while migration validates its address or while the
 /// route is another path.
 fn route_hold(mut c: Connection) {
+    if c.streams.observer.requested == Some(c.route) {
+        c.streams.observer.requested = None
+        c.streams.observer.gap = true
+    }
     let probing = match c.probe {
         Some(_) => true,
         None => false,
@@ -258,6 +262,7 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
         if p.path == path {
             for j in p.start .. p.start + p.len {
                 let f = st.inflight_frames[j]
+                uncertain_copy(mut st, f)
                 requeue_frame(mut st, f, false)
             }
         } else {
@@ -282,6 +287,7 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
 fn close_extra(mut c: Connection, now: u64, i: u64) {
     let id = c.paths[i].id
     let wait = int.saturating_mul(3, recovery.pto(c.paths[i].recovery))
+    stop_observing(mut c.streams.observer, id)
     c.paths[i].closing = Some(deadline_after(now, wait))
     c.paths[i].space.hold_data = true
     c.paths[i].space.ack_pending = false
@@ -340,6 +346,7 @@ fn peer_abandoned(mut c: Connection, now: u64, o: multipath.AbandonOutcome) {
     let id = o.path_id
     if id == 0 {
         if !c.path0_closed {
+            stop_observing(mut c.streams.observer, 0)
             c.path0_closed = true
             owe_abandon(mut c.streams, 0, 0)
             c.application.ack_pending = false
@@ -407,6 +414,7 @@ fn apply_path_frame(
     now: u64,
     kind: codec.PacketKind,
     f: multipath.ExtensionFrame,
+    from: Addr,
     mut ranges: List[codec.AckRange],
     mut acked: List[u64],
     mut lost: List[u64],
@@ -448,7 +456,7 @@ fn apply_path_frame(
             Ok(ElicitsAck)
         },
         PathAck(a) => {
-            path_ack(mut c, now, a, mut ranges, mut acked, mut lost, mut events)?
+            path_ack(mut c, now, a, from, mut ranges, mut acked, mut lost, mut events)?
             Ok(Quiet)
         },
         PathStatusBackup(path_id: id, status_seq_no: seq) => {
@@ -507,6 +515,7 @@ fn path_ack(
     mut c: Connection,
     now: u64,
     a: multipath.PathAckFields,
+    from: Addr,
     mut ranges: List[codec.AckRange],
     mut acked: List[u64],
     mut lost: List[u64],
@@ -528,6 +537,7 @@ fn path_ack(
     list.clear(mut acked)
     list.clear(mut lost)
     let delay = ack_delay_ns(c, a.delay)
+    let ingress = AckIngress(path: c.rx_path, peer: from, largest: ranges[0].largest)
     if a.path_id == 0 {
         if !valid_ack(c.application, ranges) {
             return Error(Wire(0x0a, frame))
@@ -545,7 +555,7 @@ fn path_ack(
             delay,
             ecn,
         )
-        settle(mut c, now, recovery.APPLICATION, acked, lost, mut events)
+        settle(mut c, now, recovery.APPLICATION, Some(ingress), acked, lost, mut events)
         return Ok(())
     }
     let Some(i) = path_index(c, a.path_id) else {
@@ -567,7 +577,7 @@ fn path_ack(
         delay,
         ecn,
     )
-    settle_streams(mut c.streams, c.handle, a.path_id, acked, lost, mut events)
+    settle_streams(mut c.streams, c.handle, a.path_id, now, Some(ingress), acked, lost, mut events)
     let _ = settle_space(mut c.paths[i].space, acked, lost)
     Ok(())
 }
@@ -782,6 +792,43 @@ fn note_extra_receive(mut c: Connection, now: u64, number: u64, ack: bool, ecn: 
     }
 }
 
+fn stage_extra_ping(
+    mut staged: List[Staged],
+    mut p: ExtraPath,
+    mut keys: Option[path_keys.PathKeys],
+    handle: ConnectionHandle,
+    dest: Bytes,
+    source: Bytes,
+    now: u64,
+    slot: u64,
+    room: u64,
+    mut payload: Bytes,
+    mut out: Bytes,
+    mut tx: List[Output],
+) -> ProbeTurn {
+    stage_padded_ping(
+        mut staged,
+        mut p.space,
+        mut keys,
+        p.recovery,
+        handle,
+        p.peer,
+        dest,
+        source,
+        p.id,
+        true,
+        now,
+        slot,
+        BASE_MTU,
+        0,
+        room,
+        0,
+        mut payload,
+        mut out,
+        mut tx,
+    )
+}
+
 /// Stage packets on every path past path 0, each to its own address and destination
 /// connection ID under its own congestion window. Only the route, once validated,
 /// carries stream-layer frames; the others carry acknowledgments, path validation and
@@ -825,6 +872,32 @@ fn stage_paths(
         let peer = c.paths[i].peer
         let mut room = extra_room(c.paths[i])
         let mut pending = 0u64
+        if c.streams.observer.requested == Some(id) && c.paths[i].validated {
+            match stage_extra_ping(
+                mut staged,
+                mut c.paths[i],
+                mut c.keys,
+                handle,
+                dest,
+                c.local_id,
+                now,
+                slot,
+                room,
+                mut c.tx_payload,
+                mut out,
+                mut tx,
+            ) {
+                ProbeSent(sent) => {
+                    pending += sent
+                    room -= sent
+                },
+                ProbePaced(at) => {
+                    c.wake = earliest(c.wake, Some(at))
+                },
+                ProbeFull => return true,
+                ProbeHeld => (),
+            }
+        }
         let mut probed = 0u64
         let mut rounds = 0u64
         while rounds < 64 {
@@ -929,8 +1002,10 @@ fn commit_path_packet(
     if p.stream {
         gate_settle(mut c.streams, p.size, true)
     }
-    if p.frame_len > 0 {
-        c.stream_packets += 1
+    if p.frame_len > 0 || p.measure {
+        if !p.measure {
+            c.stream_packets += 1
+        }
         let start = list.len(c.streams.inflight_frames)
         for j in p.frame_start .. p.frame_start + p.frame_len {
             let f = staged_frames[j]
@@ -1051,7 +1126,7 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
             TimeoutLost(_) => {
                 let empty: List[u64] = list.new()
                 let id = c.paths[i].id
-                settle_streams(mut c.streams, c.handle, id, empty, lost, mut events)
+                settle_streams(mut c.streams, c.handle, id, now, None, empty, lost, mut events)
                 let _ = settle_space(mut c.paths[i].space, empty, lost)
                 queued = true
             },

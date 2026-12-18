@@ -1,0 +1,379 @@
+pub type PacketOutcome: key = PacketAcked | PacketLost | Ambiguous
+
+/// A committed STREAM packet or an explicitly requested padded PING. Times use
+/// the caller's monotonic nanoseconds. Size is wire bytes. Only the largest
+/// newly acknowledged packet matching the ACK's largest has a raw RTT sample.
+pub type PathObservation: key {
+    handle: ConnectionHandle,
+    path: u32,
+    peer: Addr,
+    generation: u64,
+    number: u64,
+    sent_at: u64,
+    at: u64,
+    size: u64,
+    probe: bool,
+    outcome: PacketOutcome,
+    return_path: Option[u32],
+    return_peer: Option[Addr],
+    rtt_ns: Option[u64],
+    delivered: u64
+}
+
+pub type PathObservations {
+    gap: bool,
+    packets: List[PathObservation]
+}
+
+type AckIngress: key {
+    path: u32,
+    peer: Addr,
+    largest: u64
+}
+
+type ObservedPath: key {
+    path: u32,
+    peer: Addr,
+    generation: u64,
+    active: bool
+}
+
+type Observer {
+    capacity: u64,
+    paths: List[ObservedPath],
+    requested: Option[u32],
+    probe_in_flight: Option[(u32, u64)],
+    pending: List[PathObservation],
+    settled: List[PathObservation],
+    gap: bool
+}
+
+fn new_observer() -> Observer {
+    Observer(
+        capacity: 0,
+        paths: list.new(),
+        requested: None,
+        probe_in_flight: None,
+        pending: list.new(),
+        settled: list.new(),
+        gap: false,
+    )
+}
+
+fn observation_peer(c: Connection, path: u32) -> Result[Addr, QuicError] {
+    if !open_life(c) {
+        return Error(UnknownConnection)
+    }
+    if !recovery.confirmed(c.recovery) {
+        return Error(Path(NotConfirmed))
+    }
+    if !multipath_on(c) {
+        return Error(Path(NotNegotiated))
+    }
+    if path == 0 && !c.path0_closed {
+        if !c.validated {
+            return Error(Path(Unvalidated))
+        }
+        return Ok(c.peer)
+    }
+    if let Some(i) = path_index(c, path) {
+        if c.paths[i].closing == None {
+            if !c.paths[i].validated {
+                return Error(Path(Unvalidated))
+            }
+            return Ok(c.paths[i].peer)
+        }
+    }
+    Error(Path(UnknownPath))
+}
+
+fn observed_path(o: Observer, path: u32) -> Option[u64] {
+    for i in 0u64 .. list.len(o.paths) {
+        if o.paths[i].path == path {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn staged_for(e: Endpoint, id: ConnectionHandle) -> bool {
+    for entry in e.staged {
+        if let Packet(handle: h, ..) = entry {
+            if h == id {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Opt in after confirmation and validation. Capacity (1..1024) is fixed across
+/// paths and bounds queued, committed and settled observations together. Rebind
+/// with a higher generation. A staged batch must first be committed or abandoned.
+pub fn observe_path(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+    path: u32,
+    generation: u64,
+    capacity: u16,
+) -> Result[(), QuicError] {
+    let Some(slot) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    if staged_for(e, id) {
+        return Error(Limit)
+    }
+    if let Some(mut c) = e.connections[slot] {
+        let peer = observation_peer(c, path)?
+        let cap: u64 = int.widen(capacity)
+        let prior = c.streams.observer.capacity
+        if cap == 0 || cap > 1024 || (prior != 0 && prior != cap) {
+            return Error(Config)
+        }
+        let binding = ObservedPath(path: path, peer: peer, generation: generation, active: true)
+        if let Some(i) = observed_path(c.streams.observer, path) {
+            if generation <= c.streams.observer.paths[i].generation {
+                return Error(Config)
+            }
+            if c.streams.observer.requested == Some(path) {
+                return Error(Limit)
+            }
+            c.streams.observer.paths[i] = binding
+        } else {
+            list.push(mut c.streams.observer.paths, binding)
+        }
+        c.streams.observer.capacity = cap
+        return Ok(())
+    }
+    Error(UnknownConnection)
+}
+
+fn observation_room(o: Observer) -> bool {
+    let reserved = if o.requested == None {
+        0u64
+    } else {
+        1u64
+    }
+    list.len(o.pending) + list.len(o.settled) + reserved < o.capacity
+}
+
+/// Request one 1200-byte PING with PADDING on a bound, validated alternate. One
+/// outstanding request per connection. Never retransmitted or credited as data.
+pub fn request_path_probe(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+    path: u32,
+    generation: u64,
+    size: u64,
+) -> Result[(), QuicError] {
+    let Some(slot) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    if staged_for(e, id) {
+        return Error(Limit)
+    }
+    if let Some(mut c) = e.connections[slot] {
+        let peer = observation_peer(c, path)?
+        let Some(i) = observed_path(c.streams.observer, path) else {
+            return Error(Config)
+        }
+        let b = c.streams.observer.paths[i]
+        if path == c.route
+            || size != BASE_MTU
+            || !b.active
+            || b.peer != peer
+            || generation != b.generation {
+            return Error(Config)
+        }
+        if c.streams.observer.requested != None
+            || c.streams.observer.probe_in_flight != None
+            || !observation_room(c.streams.observer) {
+            return Error(Limit)
+        }
+        c.streams.observer.requested = Some(path)
+    } else {
+        return Error(UnknownConnection)
+    }
+    enqueue_ready(mut e, slot)
+    Ok(())
+}
+
+/// Drain each result once. A gap invalidates the interval and returns no rows.
+/// Discard stale generations. Ambiguous rows carry neither progress nor RTT.
+pub fn take_path_observations(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+) -> Result[PathObservations, QuicError] {
+    let Some(slot) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    if let Some(mut c) = e.connections[slot] {
+        if !open_life(c) {
+            return Error(UnknownConnection)
+        }
+        let gap = replace(mut c.streams.observer.gap, false)
+        if gap {
+            list.clear(mut c.streams.observer.settled)
+            list.clear(mut c.streams.observer.pending)
+        }
+        return Ok(PathObservations(
+            gap: gap,
+            packets: replace(mut c.streams.observer.settled, list.new()),
+        ))
+    }
+    Error(UnknownConnection)
+}
+
+fn stop_observing(mut o: Observer, path: u32) {
+    let Some(i) = observed_path(o, path) else {
+        return
+    }
+    if path == 0 {
+        o.paths[i].active = false
+    } else {
+        let _ = list.swap_remove(mut o.paths, i)
+    }
+    if o.requested == Some(path) {
+        o.requested = None
+    }
+    if let Some((id, _)) = o.probe_in_flight {
+        if id == path {
+            o.probe_in_flight = None
+        }
+    }
+    o.gap = true
+}
+
+fn commit_observation(
+    mut o: Observer,
+    handle: ConnectionHandle,
+    path: u32,
+    peer: Addr,
+    now: u64,
+    p: StagedPacket,
+    frames: List[SentFrame],
+) {
+    let Some(i) = observed_path(o, path) else {
+        return
+    }
+    let b = o.paths[i]
+    if !b.active || b.peer != peer {
+        return
+    }
+    if p.measure {
+        o.probe_in_flight = Some((path, p.number))
+        o.requested = None
+    } else {
+        let mut data = false
+        for j in p.frame_start .. p.frame_start + p.frame_len {
+            if let Data(len: len, ..) = frames[j] {
+                data = data || len > 0
+            }
+        }
+        if !data {
+            return
+        }
+    }
+    if !observation_room(o) {
+        o.gap = true
+        return
+    }
+    list.push(
+        mut o.pending,
+        PathObservation(
+            handle: handle,
+            path: path,
+            peer: peer,
+            generation: b.generation,
+            number: p.number,
+            sent_at: now,
+            at: now,
+            size: p.size,
+            probe: p.measure,
+            outcome: Ambiguous,
+            return_path: None,
+            return_peer: None,
+            rtt_ns: None,
+            delivered: 0,
+        ),
+    )
+}
+
+fn settle_observation(
+    mut o: Observer,
+    path: u32,
+    number: u64,
+    now: u64,
+    ingress: Option[AckIngress],
+    delivered: u64,
+) {
+    if o.probe_in_flight == Some((path, number)) {
+        o.probe_in_flight = None
+    }
+    for i in 0u64 .. list.len(o.pending) {
+        if o.pending[i].path != path || o.pending[i].number != number {
+            continue
+        }
+        let mut row = list.swap_remove(mut o.pending, i)
+        row.at = now
+        let Some(j) = observed_path(o, path) else {
+            o.gap = true
+            return
+        }
+        let current = o.paths[j].generation == row.generation && now > row.sent_at
+        if let Some(a) = ingress {
+            row.return_path = Some(a.path)
+            row.return_peer = Some(a.peer)
+            if current && a.path == path && a.peer == row.peer && (row.probe || delivered > 0) {
+                row.outcome = PacketAcked
+                row.delivered = delivered
+                if a.largest == number {
+                    row.rtt_ns = Some(now - row.sent_at)
+                }
+            }
+        } else if current {
+            row.outcome = PacketLost
+        }
+        list.push(mut o.settled, row)
+        return
+    }
+}
+
+/// PTO and path retirement can move STREAM ranges before recovery has
+/// determined which copy arrived. Withhold credit through the moved prefix.
+fn uncertain_copy(mut st: Streams, f: SentFrame) {
+    if let Data(stream: id, offset: offset, len: len, ..) = f {
+        if let Some(i) = find(st, id) {
+            if let Some(mut s) = st.list[i].send {
+                s.uncertain_end = order.max(s.uncertain_end, offset + len)
+            }
+        }
+    }
+}
+
+/// Compute progress before ack_frame changes the contiguous floor and sparse runs.
+/// The memory charge released by ack_frame is unrelated to payload size.
+fn new_stream_bytes(st: Streams, f: SentFrame) -> u64 {
+    let Data(stream: id, offset: offset, len: len, ..) = f else {
+        return 0
+    }
+    let Some(i) = find(st, id) else {
+        return 0
+    }
+    if let Some(s) = st.list[i].send {
+        if let Some(_) = s.reset {
+            return 0
+        }
+        let start = order.max(offset, order.max(s.floor, s.uncertain_end))
+        let end = order.min(offset + len, s.written)
+        let mut fresh = int.saturating_sub(end, start)
+        for run in s.acked {
+            if run.start >= end {
+                break
+            }
+            fresh -= int.saturating_sub(order.min(run.end, end), order.max(run.start, start))
+        }
+        return fresh
+    }
+    0
+}

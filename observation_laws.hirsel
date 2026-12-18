@@ -1,0 +1,429 @@
+fn no_samples(mut ep: quic.Endpoint, id: quic.ConnectionHandle) {
+    let rows = result.unwrap(quic.take_path_observations(mut ep, id))
+    assert(!rows.gap && list.len(rows.packets) == 0)
+}
+
+fn send_observed(
+    mut ep: quic.Endpoint,
+    id: quic.ConnectionHandle,
+    payload: Bytes,
+) -> quic.StreamId {
+    let stream = result.unwrap(quic.open(mut ep, id, true))
+    assert(result.unwrap(quic.write(mut ep, id, stream, payload, false)) == list.len(payload))
+    stream
+}
+
+fn acknowledge_flight(
+    mut server: quic.Endpoint,
+    mut client: quic.Endpoint,
+    from: Addr,
+    at: u64,
+    mut ce: List[quic.Event],
+) -> FlightPackets {
+    let reply = ticket_flight(mut server, at)
+    assert(list.len(reply.wire) > 0)
+    ticket_deliver(reply, mut client, from, at + MS, mut ce)
+    take reply
+}
+
+@test
+fn observations_follow_committed_stream_across_routes(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let (take a, take b, c, s, now) = raw_pair(random, 3, mut net, mut ce, mut se)
+    let mut client = take a
+    let mut server = take b
+    result.unwrap(quic.observe_path(mut client, c, 0, 7, 32))
+    result.unwrap(quic.observe_path(mut server, s, 0, 20, 32))
+    let t = open_alt(mut client, mut server, mut net, c, s, now, mut ce, mut se)
+    no_samples(mut client, c)
+    result.unwrap(quic.observe_path(mut client, c, 1, 13, 32))
+    let data = pattern(4096, 9)
+    let stream = send_observed(mut client, c, data)
+    let mut wire: Bytes = list.with_capacity(16000)
+    let mut tx: List[quic.Output] = list.with_capacity(16)
+    let _ = quic.poll(mut client, mut wire, mut tx, t)
+    let Transmit(to: peer, at: start, len: size, ..) = tx[0] else {
+        fail("missing first packet")
+    }
+    assert(peer == SERVER_ADDR && size == 1200)
+    assert(list.len(wire) > 2 * size)
+    if let Ok(()) = quic.observe_path(mut client, c, 0, 8, 32) {
+        fail("staged batch relabelled")
+    }
+    quic.committed(mut client, t + MS, 1)
+    no_samples(mut client, c)
+    result.unwrap(quic.select_route(mut client, c, 1))
+    quic.receive_datagram(mut server, mut se, t + 2 * MS, CLIENT_ADDR, 0, mut wire, start, size)
+    let reply = acknowledge_flight(mut server, mut client, SERVER_ADDR, t + 3 * MS, mut ce)
+    let first = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!first.gap && list.len(first.packets) == 1)
+    let row = first.packets[0]
+    assert(row.handle == c && row.path == 0 && row.peer == SERVER_ADDR && row.generation == 7)
+    assert(row.return_path == Some(0) && row.return_peer == Some(SERVER_ADDR))
+    assert(row.sent_at == t + MS && row.at == t + 4 * MS && row.rtt_ns == Some(3 * MS))
+    assert(!row.probe && row.size == size && row.outcome == PacketAcked)
+    assert(row.delivered > 0 && row.delivered < size)
+    ticket_deliver(reply, mut client, SERVER_ADDR, t + 5 * MS, mut ce)
+    no_samples(mut client, c)
+    let rest = ticket_flight(mut client, t + 6 * MS)
+    ticket_deliver(rest, mut server, CLIENT_ALT, t + 7 * MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ALT, t + 8 * MS, mut ce)
+    let rows = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!rows.gap && list.len(rows.packets) >= 2)
+    let mut total = row.delivered
+    let mut samples = 0u64
+    for p in rows.packets {
+        assert(p.handle == c && p.path == 1 && p.peer == SERVER_ALT && p.generation == 13)
+        assert(p.return_path == Some(1) && p.return_peer == Some(SERVER_ALT))
+        assert(p.sent_at == t + 6 * MS && p.at == t + 9 * MS)
+        assert(!p.probe && p.outcome == PacketAcked && p.delivered > 0)
+        if let Some(rtt) = p.rtt_ns {
+            assert(rtt == 3 * MS && p.number == rows.packets[list.len(rows.packets) - 1].number)
+            samples += 1
+        }
+        total += p.delivered
+    }
+    assert(samples == 1 && total == 4096)
+    let mut received: Bytes = list.with_capacity(4096)
+    assert(!result.unwrap(quic.read(mut server, s, stream, mut received)))
+    assert(received == data)
+    no_samples(mut server, s)
+    no_samples(mut client, c)
+    Ok(())
+}
+
+@test
+fn observations_distinguish_real_loss_and_retransmission(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let (take a, take b, c, s, t) = raw_pair(random, 3, mut net, mut ce, mut se)
+    let mut client = take a
+    let mut server = take b
+    result.unwrap(quic.observe_path(mut client, c, 0, 7, 16))
+    let data = pattern(4096, 3)
+    let stream = send_observed(mut client, c, data)
+    let mut first = ticket_flight(mut client, t)
+    let mut count = 0u64
+    for p in first.packets {
+        if let Transmit(at: at, len: len, ..) = p {
+            if count > 0 {
+                quic.receive_datagram(
+                    mut server,
+                    mut se,
+                    t + MS,
+                    CLIENT_ADDR,
+                    0,
+                    mut first.wire,
+                    at,
+                    len,
+                )
+            }
+            count += 1
+        }
+    }
+    assert(count == 4)
+    no_samples(mut client, c)
+    let reply = acknowledge_flight(mut server, mut client, SERVER_ADDR, t + 2 * MS, mut ce)
+    let rows = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!rows.gap && list.len(rows.packets) == count)
+    let mut total = 0u64
+    let mut losses = 0u64
+    let mut lost = 0u64
+    for p in rows.packets {
+        assert(!p.probe && p.path == 0 && p.generation == 7 && p.peer == SERVER_ADDR)
+        assert(p.sent_at == t && p.at == t + 3 * MS)
+        if p.outcome == PacketLost {
+            assert(p.return_path == None && p.return_peer == None && p.rtt_ns == None)
+            assert(p.delivered == 0 && p.size == 1200)
+            losses += 1
+            lost = p.number
+        } else {
+            assert(p.outcome == PacketAcked)
+            total += p.delivered
+        }
+    }
+    assert(losses == 1 && total > 0 && total < 4096)
+    ticket_deliver(reply, mut client, SERVER_ADDR, t + 4 * MS, mut ce)
+    no_samples(mut client, c)
+    let resent = ticket_flight(mut client, t + 5 * MS)
+    ticket_deliver(resent, mut server, CLIENT_ADDR, t + 6 * MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ADDR, t + 7 * MS, mut ce)
+    let retry = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!retry.gap && list.len(retry.packets) > 0)
+    for p in retry.packets {
+        assert(p.outcome == PacketAcked && p.number > lost && p.sent_at == t + 5 * MS)
+        total += p.delivered
+    }
+    assert(total == 4096)
+    ticket_deliver(first, mut server, CLIENT_ADDR, t + 9 * MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ADDR, t + 10 * MS, mut ce)
+    no_samples(mut client, c)
+    let mut received: Bytes = list.with_capacity(8192)
+    assert(!result.unwrap(quic.read(mut server, s, stream, mut received)))
+    assert(received == data)
+    Ok(())
+}
+
+@test
+fn padded_probe_is_explicit_and_never_credits_payload(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let (take a, take b, c, s, now) = raw_pair(random, 3, mut net, mut ce, mut se)
+    let mut client = take a
+    let mut server = take b
+    let t = open_alt(mut client, mut server, mut net, c, s, now, mut ce, mut se)
+    result.unwrap(quic.observe_path(mut client, c, 1, 21, 4))
+    if let Ok(()) = quic.request_path_probe(mut client, c, 1, 22, 1200) {
+        fail("wrong generation")
+    }
+    if let Ok(()) = quic.request_path_probe(mut client, c, 1, 21, 1201) {
+        fail("oversize probe")
+    }
+    if let Ok(()) = quic.request_path_probe(mut client, c, 1, 21, 1199) {
+        fail("undersize probe")
+    }
+    assert(list.len(ticket_flight(mut client, t).wire) == 0)
+    result.unwrap(quic.request_path_probe(mut client, c, 1, 21, 1200))
+    let mut wire: Bytes = list.with_capacity(16000)
+    let mut tx: List[quic.Output] = list.with_capacity(16)
+    let _ = quic.poll(mut client, mut wire, mut tx, t)
+    assert(list.len(wire) == 1200)
+    quic.committed(mut client, t, 0)
+    no_samples(mut client, c)
+    if let Ok(()) = quic.request_path_probe(mut client, c, 1, 21, 1200) {
+        fail("queued twice")
+    }
+    let probe = ticket_flight(mut client, t + MS)
+    let Transmit(to: addr, len: len, ..) = probe.packets[0] else {
+        fail("missing probe")
+    }
+    assert(addr == SERVER_ALT && len == 1200 && list.len(probe.wire) == len)
+    if let Ok(()) = quic.request_path_probe(mut client, c, 1, 21, 1200) {
+        fail("already in flight")
+    }
+    no_samples(mut client, c)
+    ticket_deliver(probe, mut server, CLIENT_ALT, t + 2 * MS, mut se)
+    let (stream, ack, credit) = quic.received_frames(server)
+    assert(!stream && !ack && !credit)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ALT, t + 3 * MS, mut ce)
+    let rows = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!rows.gap && list.len(rows.packets) == 1)
+    let p = rows.packets[0]
+    assert(p.probe && p.delivered == 0 && p.path == 1 && p.peer == SERVER_ALT)
+    assert(p.return_peer == Some(SERVER_ALT) && p.return_path == Some(1) && p.generation == 21)
+    assert(p.outcome == PacketAcked && p.size == 1200 && p.rtt_ns == Some(3 * MS))
+    assert(option.unwrap(path_of(quic.paths(client, c), 0)).route)
+    assert(list.len(ticket_flight(mut client, t + 5 * MS).wire) == 0)
+    result.unwrap(quic.request_path_probe(mut client, c, 1, 21, 1200))
+    let old = ticket_flight(mut client, t + 6 * MS)
+    result.unwrap(quic.observe_path(mut client, c, 1, 22, 4))
+    ticket_deliver(old, mut server, CLIENT_ALT, t + 7 * MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ALT, t + 8 * MS, mut ce)
+    let late = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!late.gap && list.len(late.packets) == 1)
+    let stale = late.packets[0]
+    assert(stale.generation == 21 && stale.probe && stale.outcome == Ambiguous)
+    assert(stale.rtt_ns == None && stale.delivered == 0)
+    result.unwrap(quic.select_route(mut client, c, 1))
+    let _ = send_observed(mut client, c, b"same stream direction")
+    let flight = ticket_flight(mut client, t + 10 * MS)
+    ticket_deliver(flight, mut server, CLIENT_ALT, t + 11 * MS, mut se)
+    let number = stale.number + 1
+    let mut ranges: List[multipath.AckRange] = list.new()
+    list.push(mut ranges, multipath.AckRange(smallest: number, largest: number))
+    let mut frame: Bytes = list.with_capacity(100)
+    let _ = result.unwrap(multipath.write_path_ack_ranges(mut frame, 1, 0, ranges, None, 100))
+    result.unwrap(quic.send_frames(mut server, s, frame))
+    let mut replies = ticket_flight(mut server, t + 12 * MS)
+    for output in replies.packets {
+        if let Transmit(to: to, at: at, len: n, ..) = output {
+            if to == CLIENT_ADDR {
+                quic.receive_datagram(
+                    mut client,
+                    mut ce,
+                    t + 13 * MS,
+                    SERVER_ADDR,
+                    0,
+                    mut replies.wire,
+                    at,
+                    n,
+                )
+            }
+        }
+    }
+    let cross = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!cross.gap && list.len(cross.packets) == 1)
+    let q = cross.packets[0]
+    assert(!q.probe && q.path == 1 && q.generation == 22 && q.number == number)
+    assert(q.return_path == Some(0) && q.return_peer == Some(SERVER_ADDR))
+    assert(q.outcome == Ambiguous && q.delivered == 0 && q.rtt_ns == None)
+    ticket_deliver(replies, mut client, SERVER_ALT, t + 14 * MS, mut ce)
+    no_samples(mut client, c)
+    Ok(())
+}
+
+@test
+fn observation_limits_and_lifecycle_fail_closed(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let mut server = mp_raw_server(random, 3, endpoint_config())
+    let mut client = mp_dialer(random, 3, endpoint_config())
+    let c = result
+        .unwrap(quic.connect_raw(
+        mut client,
+        0,
+        SERVER_ADDR,
+        server_public(),
+        client_public(),
+        client_key("sign(ed25519)"),
+        mp_transport("raw"),
+    ))
+    assert(close_refused(quic.observe_path(mut client, c, 0, 1, 1), NotConfirmed))
+    assert(close_refused(quic.request_path_probe(mut client, c, 0, 1, 1200), NotConfirmed))
+    let now = run_for(mut client, mut server, mut net, MS, 5, MS, mut ce, mut se)
+    let s = option.unwrap(connected_with(se, "raw"))
+    if let Ok(()) = quic.observe_path(mut client, c, 0, 1, 0) {
+        fail("zero cap")
+    }
+    if let Ok(()) = quic.observe_path(mut client, c, 0, 1, 1025) {
+        fail("excess cap")
+    }
+    result.unwrap(quic.observe_path(mut client, c, 0, 1, 1))
+    if let Ok(()) = quic.observe_path(mut client, c, 0, 1, 1) {
+        fail("reused generation")
+    }
+    if let Ok(()) = quic.observe_path(mut client, c, 0, 2, 2) {
+        fail("changed cap")
+    }
+    if let Ok(()) = quic.request_path_probe(mut client, c, 0, 1, 1200) {
+        fail("selected route")
+    }
+    assert(close_refused(quic.observe_path(mut client, c, 1, 1, 1), UnknownPath))
+    assert(result.unwrap(quic.open_path(mut client, c, SERVER_ALT, now)) == 1)
+    assert(close_refused(quic.observe_path(mut client, c, 1, 1, 1), Unvalidated))
+    assert(close_refused(quic.request_path_probe(mut client, c, 1, 1, 1200), Unvalidated))
+    let t = run_for(mut client, mut server, mut net, now, 5, MS, mut ce, mut se)
+    result.unwrap(quic.observe_path(mut client, c, 1, 1, 1))
+    no_samples(mut client, c)
+    let data = pattern(4096, 8)
+    let id = send_observed(mut client, c, data)
+    let batch = ticket_flight(mut client, t)
+    if let Ok(()) = quic.request_path_probe(mut client, c, 1, 1, 1200) {
+        fail("unfunded probe")
+    }
+    let lost = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(lost.gap && list.len(lost.packets) == 0)
+    ticket_deliver(batch, mut server, CLIENT_ADDR, t + MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ADDR, t + 2 * MS, mut ce)
+    no_samples(mut client, c)
+    let mut received: Bytes = list.with_capacity(4096)
+    assert(!result.unwrap(quic.read(mut server, s, id, mut received)))
+    assert(received == data)
+    result.unwrap(quic.request_path_probe(mut client, c, 1, 1, 1200))
+    result.unwrap(quic.select_route(mut client, c, 1))
+    assert(result.unwrap(quic.take_path_observations(mut client, c)).gap)
+    assert(list.len(ticket_flight(mut client, t + 4 * MS).wire) == 0)
+    result.unwrap(quic.request_path_probe(mut client, c, 0, 1, 1200))
+    let ping = ticket_flight(mut client, t + 5 * MS)
+    assert(list.len(ping.wire) == 1200)
+    ticket_deliver(ping, mut server, CLIENT_ADDR, t + 6 * MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ADDR, t + 7 * MS, mut ce)
+    let rows = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!rows.gap && list.len(rows.packets) == 1)
+    let p = rows.packets[0]
+    assert(p.probe && p.path == 0 && p.outcome == PacketAcked && p.delivered == 0)
+    result.unwrap(quic.close_path(mut client, c, 1, 0, t + 9 * MS))
+    assert(close_refused(quic.observe_path(mut client, c, 1, 2, 1), UnknownPath))
+    assert(close_refused(quic.request_path_probe(mut client, c, 1, 1, 1200), UnknownPath))
+    assert(result.unwrap(quic.take_path_observations(mut client, c)).gap)
+    quic.close(mut client, c, 0, b"")
+    if let Ok(_) = quic.take_path_observations(mut client, c) {
+        fail("retired handle")
+    }
+    list.clear(mut ce)
+    list.clear(mut se)
+    let (take x, take y, fixed, other, _) = raw_pair(random, 0, mut net, mut ce, mut se)
+    let mut single = take x
+    assert(!quic.multipath_negotiated(y, other))
+    assert(close_refused(quic.observe_path(mut single, fixed, 0, 1, 1), NotNegotiated))
+    assert(close_refused(quic.request_path_probe(mut single, fixed, 0, 1, 1200), NotNegotiated))
+    Ok(())
+}
+
+@test
+fn loss_timer_settles_only_committed_missing_packet(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let (take a, take b, c, s, now) = raw_pair(random, 3, mut net, mut ce, mut se)
+    let mut client = take a
+    let mut server = take b
+    let t = open_alt(mut client, mut server, mut net, c, s, now, mut ce, mut se)
+    result.unwrap(quic.observe_path(mut client, c, 1, 21, 4))
+    result.unwrap(quic.select_route(mut client, c, 1))
+    let _ = send_observed(mut client, c, pattern(1600, 7))
+    let mut flight = ticket_flight(mut client, t)
+    let Transmit(to: addr, at: start, len: size, ..) = flight.packets[1] else {
+        fail("missing successor")
+    }
+    assert(addr == SERVER_ALT && start == 1200 && size < 1200)
+    quic.receive_datagram(mut server, mut se, t + MS, CLIENT_ALT, 0, mut flight.wire, start, size)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ALT, t + 2 * MS, mut ce)
+    let acked = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!acked.gap && list.len(acked.packets) == 1)
+    let p = acked.packets[0]
+    assert(p.outcome == PacketAcked && p.size == size && p.delivered > 0)
+    quic.timeout(mut client, mut ce, t + 10 * MS)
+    let timeout = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!timeout.gap && list.len(timeout.packets) == 1)
+    let q = timeout.packets[0]
+    assert(q.number + 1 == p.number && q.peer == SERVER_ALT && q.size == 1200)
+    assert(q.outcome == PacketLost && q.at == t + 10 * MS && q.sent_at == t)
+    assert(q.delivered == 0 && q.rtt_ns == None && q.return_path == None && !q.probe)
+    quic.timeout(mut client, mut ce, t + 11 * MS)
+    no_samples(mut client, c)
+    Ok(())
+}
+
+@test
+fn pto_copies_do_not_prove_distinct_progress(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let (take a, take b, c, s, t) = raw_pair(random, 3, mut net, mut ce, mut se)
+    let mut client = take a
+    let mut server = take b
+    result.unwrap(quic.observe_path(mut client, c, 0, 7, 8))
+    let stream = send_observed(mut client, c, b"once")
+    let original = ticket_flight(mut client, t)
+    ticket_deliver(original, mut server, CLIENT_ADDR, t + MS, mut se)
+    let delayed = ticket_flight(mut server, t + 2 * MS)
+    let later = t + 500 * MS
+    quic.timeout(mut client, mut ce, later)
+    let repeated = ticket_flight(mut client, later)
+    assert(list.len(repeated.wire) > 0)
+    no_samples(mut client, c)
+    ticket_deliver(delayed, mut client, SERVER_ADDR, later + MS, mut ce)
+    ticket_deliver(repeated, mut server, CLIENT_ADDR, later + 2 * MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ADDR, later + 3 * MS, mut ce)
+    let rows = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!rows.gap && list.len(rows.packets) == 2)
+    for p in rows.packets {
+        assert(!p.probe && p.outcome == Ambiguous && p.delivered == 0 && p.rtt_ns == None)
+    }
+    let mut received: Bytes = list.with_capacity(32)
+    assert(!result.unwrap(quic.read(mut server, s, stream, mut received)))
+    assert(received == b"once")
+    assert(result.unwrap(quic.write(mut client, c, stream, b"new", false)) == 3)
+    let fresh = ticket_flight(mut client, later + 5 * MS)
+    ticket_deliver(fresh, mut server, CLIENT_ADDR, later + 6 * MS, mut se)
+    let _ = acknowledge_flight(mut server, mut client, SERVER_ADDR, later + 7 * MS, mut ce)
+    let next = result.unwrap(quic.take_path_observations(mut client, c))
+    assert(!next.gap && list.len(next.packets) == 1 && next.packets[0].delivered == 3)
+    Ok(())
+}
