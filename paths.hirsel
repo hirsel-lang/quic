@@ -1139,8 +1139,8 @@ type NatOffer: key {
 }
 
 /// Set the n0 NAT traversal offer for future connections. Zero addresses disables it.
-/// A nonzero offer requires a positive receive queue bound. Exhaustion closes the
-/// connection with INTERNAL_ERROR. Only mutual multipath and NAT offers enable frames.
+/// A nonzero offer requires a positive frame bound per direction. Receive overflow
+/// closes the connection with INTERNAL_ERROR. A full send queue refuses new frames.
 pub fn set_nat_traversal(
     mut e: Endpoint,
     max_remote_addresses: u8,
@@ -1169,6 +1169,116 @@ pub fn negotiated_extensions(
         return None
     }
     c.extensions
+}
+
+type NatOut {
+    frames: List[multipath.ExtensionFrame],
+    outstanding: bool,
+    advertised: List[u64],
+    next_seq: u64,
+    reached: List[Addr],
+    round: u64
+}
+
+/// Queue a caller-approved 1-RTT hint after confirmation. Only servers advertise
+/// or withdraw addresses. Only clients request reach-out. No path is opened.
+/// Limit leaves both the queue and negotiated address budget unchanged.
+pub fn send_nat_frame(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+    frame: multipath.ExtensionFrame,
+) -> Result[(), QuicError] {
+    let Some(i) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    if let Some(mut c) = e.connections[i] {
+        if !open_life(c) {
+            return Error(UnknownConnection)
+        }
+        if !recovery.confirmed(c.recovery) {
+            return Error(Path(NotConfirmed))
+        }
+        let Some(n) = c.extensions else {
+            return Error(Path(NotNegotiated))
+        }
+        let Some(limits) = n.nat_traversal else {
+            return Error(Path(NotNegotiated))
+        }
+        if let Error(_) = multipath.validate_send_frame(n, multipath.OneRtt, frame) {
+            return Error(Unsupported)
+        }
+        queue_nat(
+            mut c.streams.nat_out,
+            frame,
+            int.widen(limits.max_local_addresses),
+            int.widen(c.nat.pending),
+        )?
+    } else {
+        return Error(UnknownConnection)
+    }
+    enqueue_ready(mut e, i)
+    Ok(())
+}
+
+fn queue_nat(
+    mut out: NatOut,
+    frame: multipath.ExtensionFrame,
+    addresses: u64,
+    capacity: u64,
+) -> Result[(), QuicError] {
+    match frame {
+        AddAddress(..) | RemoveAddress(..) | ReachOut(..) => (),
+        _ => return Error(Unsupported),
+    }
+    if let Error(_) = multipath.frame_encoded_len(frame) {
+        return Error(Config)
+    }
+    if list.len(out.frames) >= capacity {
+        return Error(Limit)
+    }
+    match frame {
+        AddAddress(seq_no: seq, ..) => {
+            if seq < out.next_seq {
+                return Error(Config)
+            }
+            if list.len(out.advertised) >= addresses {
+                return Error(Limit)
+            }
+            list.push(mut out.advertised, seq)
+            out.next_seq = seq + 1
+        },
+        RemoveAddress(seq_no: seq) => {
+            let mut i = 0u64
+            while i < list.len(out.advertised) && out.advertised[i] != seq {
+                i += 1
+            }
+            if i == list.len(out.advertised) {
+                return Error(Config)
+            }
+            let _ = list.swap_remove(mut out.advertised, i)
+        },
+        ReachOut(round: round, addr: addr) => {
+            if round == 0 || round < out.round {
+                return Error(Config)
+            }
+            if round > out.round {
+                list.clear(mut out.reached)
+                out.round = round
+            }
+            for previous in out.reached {
+                if previous == addr {
+                    return Error(Config)
+                }
+            }
+            if list.len(out.reached) >= addresses {
+                return Error(Limit)
+            }
+            list.push(mut out.reached, addr)
+        },
+        _ => return Error(Unsupported),
+    }
+    list.push(mut out.frames, clone(frame))
+    Ok(())
 }
 
 /// Drain validated 1-RTT NAT frames in receipt order. The caller must authorize
@@ -1402,6 +1512,27 @@ fn route_to(mut c: Connection, path: u32) -> Result[(), QuicError] {
     Ok(())
 }
 
+// Keep only the head in flight so a withdrawal cannot overtake its advertisement.
+// Probe, loss and abandoned batches transfer the same obligation back to the queue.
+fn nat_pending(out: NatOut) -> bool noalloc {
+    !out.outstanding && list.len(out.frames) > 0
+}
+
+fn write_nat(mut out: NatOut, cap: u64, mut payload: Bytes, mut frames: List[SentFrame]) {
+    if !nat_pending(out) {
+        return
+    }
+    let Ok(size) = multipath.frame_encoded_len(out.frames[0]) else {
+        return
+    }
+    if size <= cap - order.min(cap, list.len(payload)) {
+        if let Ok(_) = multipath.encode_frame(mut payload, out.frames[0]) {
+            out.outstanding = true
+            list.push(mut frames, NatSent)
+        }
+    }
+}
+
 fn path_frames(mut st: Streams, cap: u64, mut payload: Bytes, mut frames: List[SentFrame]) {
     for i in 0u64 .. list.len(st.abandons) {
         if !st.abandons[i].pending {
@@ -1420,6 +1551,7 @@ fn path_frames(mut st: Streams, cap: u64, mut payload: Bytes, mut frames: List[S
             list.push(mut frames, PathAbandonSent(path))
         }
     }
+    write_nat(mut st.nat_out, cap, mut payload, mut frames)
     if let Some(mut reg) = st.paths {
         if multipath.has_pending_control_frames(reg) {
             let space: multipath.PacketSpace = OneRtt
@@ -1443,6 +1575,9 @@ fn path_frames(mut st: Streams, cap: u64, mut payload: Bytes, mut frames: List[S
 }
 
 fn path_frames_pending(st: Streams) -> bool {
+    if nat_pending(st.nat_out) {
+        return true
+    }
     for a in st.abandons {
         if a.pending {
             return true

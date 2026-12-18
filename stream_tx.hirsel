@@ -622,6 +622,11 @@ fn ack_frame(
             }
             return 0
         },
+        NatSent => {
+            let _ = list.remove(mut st.nat_out.frames, 0)
+            st.nat_out.outstanding = false
+            return 0
+        },
         PathAbandonSent(path) => {
             abandon_acked(mut st, path)
             return 0
@@ -949,6 +954,9 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
             if let Some(mut reg) = st.paths {
                 multipath.on_control_frame_lost(mut reg, sent)
             }
+        },
+        NatSent => {
+            st.nat_out.outstanding = false
         },
         PathAbandonSent(path) => abandon_lost(mut st, path),
         DataBlockedSent => (),

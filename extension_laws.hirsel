@@ -385,3 +385,201 @@ fn unchanged_nat_offer_preserves_classical_resumption(random: Random) -> Result[
     assert(option.unwrap(actual.nat_traversal).max_local_addresses == 3)
     Ok(())
 }
+
+fn nat_offer(mut ep: quic.Endpoint, paths: u32, addresses: u8, pending: u16) {
+    result.unwrap(quic.set_multipath(mut ep, paths))
+    result.unwrap(quic.set_nat_traversal(mut ep, addresses, pending))
+}
+
+@test
+fn nat_send_requires_confirmation_and_both_offers(random: Random) -> Result[(), ()] {
+    let offers: List[
+        (u32, u32, u8, u8),
+    ] = [(3, 3, 1, 2), (3, 3, 0, 2), (3, 3, 1, 0), (0, 3, 1, 2), (3, 0, 1, 2), (0, 0, 0, 0)]
+    let policy = pq_policy(BridgeHybrid1)
+    let protocol = "hirsel-operator/1"
+    let add = multipath.AddAddress(seq_no: 0, addr: SERVER_ALT)
+    let reach = multipath.ReachOut(round: 1, addr: CLIENT_ALT)
+    for (cp, sp, ca, sa) in offers {
+        let both = cp > 0 && sp > 0 && ca > 0 && sa > 0
+        let mut server = bridge_server(random, protocol, policy)
+        let mut client = dialer(random)
+        nat_offer(mut client, cp, ca, 4)
+        nat_offer(mut server, sp, sa, 4)
+        let c = result.unwrap(bridge_dial(mut client, protocol, server_public(), policy))
+        if let Error(Path(NotConfirmed)) = quic.send_nat_frame(mut client, c, reach) {} else {
+            fail("accepted before handshake")
+        }
+        let mut ce: List[quic.Event] = list.new()
+        let mut se: List[quic.Event] = list.new()
+        let mut tick = 1u64
+        while tick < 100 && !any_connected(ce) {
+            exchange(mut client, mut server, tick, tick + 1, mut ce, mut se)
+            tick += 1
+        }
+        assert(connected_with(ce, protocol) == Some(c) && !any_connected(se))
+        assert((option.unwrap(quic.negotiated_extensions(client, c)).nat_traversal != None) == both)
+        if let Error(Path(NotConfirmed)) = quic.send_nat_frame(mut client, c, reach) {} else {
+            fail("accepted after Finished but before confirmation")
+        }
+        exchange(mut client, mut server, tick, 200, mut ce, mut se)
+        let s = option.unwrap(connected_with(se, protocol))
+        assert_raw_evidence(
+            option.unwrap(quic.peer_evidence(client, c)),
+            BridgeHybrid1,
+            X25519MlKem768,
+            protocol,
+        )
+        assert_raw_evidence(
+            option.unwrap(quic.peer_evidence(server, s)),
+            BridgeHybrid1,
+            X25519MlKem768,
+            protocol,
+        )
+        assert(!any_delivery(ce) && !any_delivery(se))
+        let stream = result.unwrap(quic.open(mut client, c, true))
+        let body = pattern(4096, 781)
+        assert(result.unwrap(quic.write(mut client, c, stream, body, true)) == 4096)
+        if both {
+            assert(list.len(result.unwrap(quic.take_nat_frames(mut server, s))) == 0)
+            assert(list.len(result.unwrap(quic.take_nat_frames(mut client, c))) == 0)
+            result.unwrap(quic.send_nat_frame(mut server, s, add))
+            result.unwrap(quic.send_nat_frame(mut client, c, reach))
+        } else {
+            if let Error(Path(NotNegotiated)) = quic.send_nat_frame(mut server, s, add) {} else {
+                fail("unnegotiated advertisement")
+            }
+            if let Error(Path(NotNegotiated)) = quic.send_nat_frame(mut client, c, reach) {} else {
+                fail("unnegotiated request")
+            }
+        }
+        exchange(mut client, mut server, 200, 300, mut ce, mut se)
+        let mut received: Bytes = list.with_capacity(4096)
+        assert(result.unwrap(quic.read(mut server, s, stream, mut received)) && received == body)
+        assert(result.unwrap(quic.write(mut server, s, stream, received, true)) == 4096)
+        exchange(mut client, mut server, 300, 400, mut ce, mut se)
+        list.clear(mut received)
+        assert(result.unwrap(quic.read(mut client, c, stream, mut received)) && received == body)
+        if both {
+            let hints = result.unwrap(quic.take_nat_frames(mut client, c))
+            let requests = result.unwrap(quic.take_nat_frames(mut server, s))
+            assert(list.len(hints) == 1 && hints[0] == add)
+            assert(list.len(requests) == 1 && requests[0] == reach)
+        }
+        let ours = quic.paths(client, c)
+        let theirs = quic.paths(server, s)
+        assert(list.len(ours) == 1 && ours[0].route && ours[0].peer == SERVER_ADDR)
+        assert(list.len(theirs) == 1 && theirs[0].route && theirs[0].peer == CLIENT_ADDR)
+        assert(!closed(se) && !closed(ce))
+        quic.close(mut client, c, 0, b"")
+        if let Error(UnknownConnection) = quic.send_nat_frame(mut client, c, reach) {} else {
+            fail("retired handle")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn nat_send_checks_direction_and_address_budgets() -> Result[(), ()] {
+    let mut server = stream_server(mp_transport("h3"))
+    let mut client = qs3_client()
+    nat_offer(mut client, 3, 1, 8)
+    nat_offer(mut server, 3, 2, 8)
+    let (c, s) = handshake_pair(mut client, mut server, mp_transport("h3"))
+    let add = multipath.AddAddress(seq_no: 0, addr: SERVER_ALT)
+    let remove = multipath.RemoveAddress(seq_no: 0)
+    let next = multipath.AddAddress(seq_no: 1, addr: SERVER_ADDR)
+    let reach = multipath.ReachOut(round: 1, addr: CLIENT_ALT)
+    let other = multipath.ReachOut(round: 1, addr: CLIENT_ADDR)
+    let excess = multipath.ReachOut(round: 1, addr: STRANGER)
+    let later = multipath.ReachOut(round: 2, addr: CLIENT_ALT)
+    for frame in [clone(add), clone(remove), multipath.MaxPathId(max_path_id: 7)] {
+        if let Error(Unsupported) = quic.send_nat_frame(mut client, c, frame) {} else {
+            fail("client sent a server or path frame")
+        }
+    }
+    if let Error(Unsupported) = quic.send_nat_frame(mut server, s, reach) {} else {
+        fail("server sent reach-out")
+    }
+    for invalid in [
+        clone(remove),
+        multipath.AddAddress(seq_no: multipath.MAX_VARINT + 1, addr: SERVER_ADDR),
+    ] {
+        if let Error(Config) = quic.send_nat_frame(mut server, s, invalid) {} else {
+            fail("unknown removal or unencodable sequence")
+        }
+    }
+    result.unwrap(quic.send_nat_frame(mut server, s, add))
+    result.unwrap(quic.send_nat_frame(mut client, c, reach))
+    result.unwrap(quic.send_nat_frame(mut client, c, other))
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 2, 150, mut ce, mut se)
+    if let Error(Limit) = quic.send_nat_frame(mut server, s, next) {} else {
+        fail("ACK released an active advertisement")
+    }
+    if let Error(Limit) = quic.send_nat_frame(mut client, c, excess) {} else {
+        fail("exceeded round budget")
+    }
+    result.unwrap(quic.send_nat_frame(mut server, s, remove))
+    if let Error(Config) = quic.send_nat_frame(mut server, s, add) {} else {
+        fail("reused a retired sequence")
+    }
+    result.unwrap(quic.send_nat_frame(mut server, s, next))
+    result.unwrap(quic.send_nat_frame(mut client, c, later))
+    for invalid in [clone(reach), clone(later), multipath.ReachOut(round: 0, addr: CLIENT_ADDR)] {
+        if let Error(Config) = quic.send_nat_frame(mut client, c, invalid) {} else {
+            fail("stale, duplicate or invalid request")
+        }
+    }
+    exchange(mut client, mut server, 150, 300, mut ce, mut se)
+    let hints = result.unwrap(quic.take_nat_frames(mut client, c))
+    let requests = result.unwrap(quic.take_nat_frames(mut server, s))
+    assert(list.len(hints) == 3 && hints[0] == add && hints[1] == remove && hints[2] == next)
+    assert(
+        list.len(requests) == 3
+            && requests[0] == reach
+            && requests[1] == other
+            && requests[2] == later,
+    )
+    assert(!any_delivery(ce) && !any_delivery(se) && !closed(ce) && !closed(se))
+    Ok(())
+}
+
+@test
+fn nat_send_retains_queue_charge_through_abandonment_and_loss() -> Result[(), ()] {
+    let mut server = stream_server(mp_transport("h3"))
+    let mut client = qs3_client()
+    nat_offer(mut client, 3, 2, 4)
+    nat_offer(mut server, 3, 2, 1)
+    let (c, s) = handshake_pair(mut client, mut server, mp_transport("h3"))
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 2, 100, mut ce, mut se)
+    let add = multipath.AddAddress(seq_no: 42, addr: SERVER_ALT)
+    let remove = multipath.RemoveAddress(seq_no: 42)
+    result.unwrap(quic.send_nat_frame(mut server, s, add))
+    if let Error(Limit) = quic.send_nat_frame(mut server, s, remove) {} else {
+        fail("overfilled send queue")
+    }
+    let mut wire: Bytes = list.with_capacity(8192)
+    let mut tx: List[quic.Output] = list.with_capacity(8)
+    let (_, owners) = quic.poll_with_origins(mut server, mut wire, mut tx, 100 * MS)
+    assert(list.len(owners) > 0 && owners[0] == ConnectionPacket(s))
+    quic.committed(mut server, 100 * MS, 0)
+    let lost = ticket_flight(mut server, 101 * MS)
+    assert(flight_bytes(lost) > 0)
+    if let Error(Limit) = quic.send_nat_frame(mut server, s, remove) {} else {
+        fail("commit released send queue before ACK")
+    }
+    assert(list.len(result.unwrap(quic.take_nat_frames(mut client, c))) == 0)
+    exchange(mut client, mut server, 102, 600, mut ce, mut se)
+    let hints = result.unwrap(quic.take_nat_frames(mut client, c))
+    assert(list.len(hints) == 1 && hints[0] == add)
+    result.unwrap(quic.send_nat_frame(mut server, s, remove))
+    exchange(mut client, mut server, 600, 700, mut ce, mut se)
+    let withdrawn = result.unwrap(quic.take_nat_frames(mut client, c))
+    assert(list.len(withdrawn) == 1 && withdrawn[0] == remove)
+    assert(!any_delivery(ce) && !any_delivery(se) && !closed(ce) && !closed(se))
+    Ok(())
+}

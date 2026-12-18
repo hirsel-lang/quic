@@ -132,6 +132,7 @@ type SentFrame =
     | RetireSent(u64)
     | PathControlSent(multipath.SentControlFrame)
     | PathAbandonSent(u32)
+    | NatSent
     | Raw
 
 /// A caller-chosen owner and a tag scoped to that owner.
@@ -230,6 +231,7 @@ type Streams {
     /// draft-ietf-quic-multipath path IDs and their connection IDs, once negotiated.
     paths: Option[multipath.PathCidRegistry],
     abandons: List[AbandonOwed],
+    nat_out: NatOut,
     address_token: Bytes,
     address_token_pending: bool,
     gate: Option[Gate],
@@ -306,6 +308,14 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         cids: no_cids(),
         paths: None,
         abandons: list.new(),
+        nat_out: NatOut(
+            frames: list.new(),
+            outstanding: false,
+            advertised: list.new(),
+            next_seq: 0,
+            reached: list.new(),
+            round: 0,
+        ),
         address_token: b"",
         address_token_pending: false,
         gate: None,

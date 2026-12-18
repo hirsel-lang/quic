@@ -1,7 +1,7 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). Version 1.4.0 requires Hirsel 0.6.0.
+(RFC 9001) and loss recovery (RFC 9002). Version 1.7.0 requires Hirsel 0.6.0.
 
 For an offline build, pack the [multipath and path_keys packages](https://github.com/hirsel-lang/iroh/tree/7fd7f252371d98e194ca8bd062590d14d6b2eca6/libs)
 into the same package store with `hirsel pack libs/multipath -o multipath.hpkg` and
@@ -48,10 +48,23 @@ the handshake. A missing result means no live completed handshake. The result
 contains both address limits only if both peers offered both extensions.
 Changing the server address limit invalidates its classical session tickets.
 
+After handshake confirmation, call `quic.send_nat_frame(mut e, handle, frame)`
+only for a peer and addresses you have already approved. Servers can send
+`multipath.AddAddress` with increasing sequence numbers and
+`multipath.RemoveAddress` for an active sequence. Clients can send
+`multipath.ReachOut` once per address in each positive, advancing round.
+The peer's address offer limits active advertisements or addresses per round.
+
+A nonzero offer requires a positive `pending_frames` bound per direction.
+The sender returns `Limit` for a full queue or exhausted address budget.
+Queued frames stay charged through staging and loss until acknowledged.
+The next hint waits for that ACK. Success means queued. It proves neither
+delivery to the peer application nor admission by that application.
+
 Drain received 1-RTT hints with `quic.take_nat_frames(mut e, handle)`.
-A nonzero offer requires a positive frame queue bound. Overflow closes the
-connection with INTERNAL_ERROR. The caller owns admission and address policy.
-No hint authorizes a probe or opens a path.
+Receive overflow closes the connection with INTERNAL_ERROR. Check sequence
+and round freshness even for authenticated hints, since retransmissions can
+arrive late. No hint authorizes a probe or opens a path.
 
 Use `quic.poll_with_origins(mut e, mut out, mut tx, now)` to get the deadline
 and one origin for each newly appended output, in order. Match
