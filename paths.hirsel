@@ -103,31 +103,21 @@ fn negotiate_paths(
     params: handshake.TransportParameters,
     now: u64,
 ) -> Result[(), ConnectionFailure] {
-    if c.path_offer == 0 {
-        return Ok(())
-    }
     let role: multipath.Role = match c.side {
         Client => Client,
         Server => Server,
     }
-    let local = multipath.ExtensionParams(
-        initial_max_path_id: multipath.initial_max_path_id_from_max_paths(c.path_offer),
-        max_remote_nat_traversal_addresses: None,
-    )
-    let remote = multipath.ExtensionParams(
-        initial_max_path_id: params.initial_max_path_id,
-        max_remote_nat_traversal_addresses: None,
-    )
     let negotiated = match multipath.negotiate(
         role,
-        local,
-        remote,
+        multipath.config_params(c.path_offer, c.nat.addresses),
+        handshake.extension_params(params),
         list.len(c.local_id),
         list.len(c.peer_id),
     ) {
         Ok(n) => n,
         Error(e) => return Error(path_wire_failure(e)),
     }
+    c.extensions = Some(negotiated)
     if negotiated.multipath == None {
         return Ok(())
     }
@@ -157,7 +147,6 @@ fn negotiate_paths(
         Error(e) => return Error(path_registry_failure(e, 0)),
     }
     c.streams.paths = Some(take reg)
-    c.extensions = Some(negotiated)
     Ok(())
 }
 
@@ -451,6 +440,13 @@ fn apply_path_frame(
         return Error(path_wire_failure(e))
     }
     match f {
+        AddAddress(..) | RemoveAddress(..) | ReachOut(..) => {
+            if list.len(c.nat_frames) >= int.widen(c.nat.pending) {
+                return Error(Wire(0x01, t))
+            }
+            list.push(mut c.nat_frames, clone(f))
+            Ok(ElicitsAck)
+        },
         PathAck(a) => {
             path_ack(mut c, now, a, mut ranges, mut acked, mut lost, mut events)?
             Ok(Quiet)
@@ -1135,6 +1131,64 @@ pub fn set_multipath(mut e: Endpoint, max_paths: u32) -> Result[(), QuicError] {
     }
     e.max_paths = max_paths
     Ok(())
+}
+
+type NatOffer: key {
+    addresses: u8,
+    pending: u16
+}
+
+/// Set the n0 NAT traversal offer for future connections. Zero addresses disables it.
+/// A nonzero offer requires a positive receive queue bound. Exhaustion closes the
+/// connection with INTERNAL_ERROR. Only mutual multipath and NAT offers enable frames.
+pub fn set_nat_traversal(
+    mut e: Endpoint,
+    max_remote_addresses: u8,
+    pending_frames: u16,
+) -> Result[(), QuicError] {
+    if max_remote_addresses != 0 && pending_frames == 0 {
+        return Error(Config)
+    }
+    e.nat = NatOffer(addresses: max_remote_addresses, pending: pending_frames)
+    Ok(())
+}
+
+/// The authenticated handshake result, including each side's initial path and address
+/// limits. None means there is no completed live handshake for this handle.
+pub fn negotiated_extensions(
+    e: Endpoint,
+    id: ConnectionHandle,
+) -> Option[multipath.NegotiatedExtensions] {
+    let Some(i) = slot_at(e, id) else {
+        return None
+    }
+    let Some(c) = e.connections[i] else {
+        return None
+    }
+    if !established(c) || !open_life(c) {
+        return None
+    }
+    c.extensions
+}
+
+/// Drain validated 1-RTT NAT frames in receipt order. The caller must authorize
+/// addresses and admit a round before probing. Receiving a frame opens no path.
+pub fn take_nat_frames(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+) -> Result[List[multipath.ExtensionFrame], QuicError] {
+    let Some(i) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    if let Some(mut c) = e.connections[i] {
+        if let Some(n) = c.extensions {
+            if n.nat_traversal != None && established(c) && open_life(c) {
+                return Ok(replace(mut c.nat_frames, list.new()))
+            }
+        }
+        return Error(Path(NotNegotiated))
+    }
+    Error(UnknownConnection)
 }
 
 /// Whether connection `id` negotiated multipath.

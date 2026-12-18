@@ -213,7 +213,12 @@ fn supports_early(p: TransportParameters, remembered: Inline[u64, 10]) -> bool n
     true
 }
 
-fn ticket_scope(name: Bytes, alpn: Bytes, policy: TlsPolicy) -> Result[Bytes, Error] {
+fn ticket_scope(
+    name: Bytes,
+    alpn: Bytes,
+    policy: TlsPolicy,
+    nat: Option[u8],
+) -> Result[Bytes, Error] {
     let mut out: Bytes = clone(b"hirsel quic v1 resumption v2\x00")
     push_uint(mut out, profile_code(policy.profile), 1)
     push_uint(mut out, policy.epoch, 8)
@@ -227,6 +232,9 @@ fn ticket_scope(name: Bytes, alpn: Bytes, policy: TlsPolicy) -> Result[Bytes, Er
     )
     push_vector(mut out, name, 2)?
     push_vector(mut out, alpn, 1)?
+    if let Some(limit) = nat {
+        list.push(mut out, limit)
+    }
     Ok(take out)
 }
 
@@ -291,7 +299,12 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
         push_uint(mut metadata, value, 8)
     }
     let psk = tls.ticket_psk(master, ticket_nonce) ?=> |_| LocalFailure
-    let scope = ticket_scope(h.name, h.alpn, h.policy)?
+    let scope = ticket_scope(
+        h.name,
+        h.alpn,
+        h.policy,
+        parameters.max_remote_nat_traversal_addresses,
+    )?
     let mut ticket: Bytes = list.with_capacity(TICKET_METADATA_BYTES + TICKET_SEAL_OVERHEAD)
     let _ = secret.ticket_seal(selected_key.protector.key, psk, scope, metadata, mut ticket)
         ?=> |_| LocalFailure
@@ -432,7 +445,12 @@ fn accept_psk(
         Some(n) => clone(n),
         None => b"",
     }
-    let scope = ticket_scope(name, c.protocol, policy)?
+    let scope = ticket_scope(
+        name,
+        c.protocol,
+        policy,
+        c.parameters.max_remote_nat_traversal_addresses,
+    )?
     let wall = host.wall_ms(s.clock)
     for i in 0u64 .. list.len(psk.identities) {
         let id = psk.identities[i]

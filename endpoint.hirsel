@@ -7,7 +7,7 @@ type Stateless {
 /// datagram of the entry before it (RFC 9000 §12.2).
 type Staged =
     StatelessReply
-    | CloseReply(record: u64, serial: u64)
+    | CloseReply(record: u64, serial: u64, handle: ConnectionHandle)
     | Packet(
         slot: u64,
         handle: ConnectionHandle,
@@ -172,6 +172,7 @@ pub opaque type Endpoint {
     keep_alive: u64,
     /// The multipath offer given to new connections, zero when off.
     max_paths: u32,
+    nat: NatOffer,
     tickets: Option[handshake.TicketServer],
     profiles: List[Listener],
     listen_idle_ms: u32,
@@ -325,6 +326,7 @@ pub fn endpoint(
         address_token_life: None,
         keep_alive: 0,
         max_paths: 0,
+        nat: NatOffer(addresses: 0, pending: 0),
         tickets: None,
         profiles: take served,
         listen_idle_ms: idle,
@@ -828,6 +830,7 @@ fn dial(
     }
     c.keep_alive = e.keep_alive
     c.path_offer = e.max_paths
+    c.nat = e.nat
     c.initial.token = take incoming_token
     if let None = raw {
         c.server_name = Some(clone(name))

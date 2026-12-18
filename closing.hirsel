@@ -3,6 +3,7 @@
 /// (empty while draining) and when the period ends. Nothing else of the connection stays.
 type CloseRecord {
     serial: u64,
+    handle: ConnectionHandle,
     peer: Addr,
     cids: List[CidKey],
     initial: Option[CidKey],
@@ -185,6 +186,7 @@ fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
     e.closing_serial += 1
     let record = CloseRecord(
         serial: e.closing_serial,
+        handle: gone.handle,
         peer: gone.peer,
         cids: take cids,
         initial: initial,
@@ -360,7 +362,10 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
                         mut tx,
                         Transmit(to: record.peer, at: at, len: len, ecn: 0, send_at: now),
                     )
-                    list.push(mut e.staged, CloseReply(record: r, serial: serial))
+                    list.push(
+                        mut e.staged,
+                        CloseReply(record: r, serial: serial, handle: record.handle),
+                    )
                     keep = true
                 }
             }

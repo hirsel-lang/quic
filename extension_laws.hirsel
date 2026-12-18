@@ -1,0 +1,387 @@
+@test
+fn nat_offers_are_authenticated_and_directional(random: Random) -> Result[(), ()] {
+    let offers: List[
+        (u32, u32, u8, u8),
+    ] = [(3, 5, 2, 255), (3, 5, 0, 5), (3, 5, 4, 0), (0, 5, 4, 5), (3, 0, 4, 5), (0, 0, 0, 0)]
+    for (cp, sp, ca, sa) in offers {
+        let mut server = mp_raw_server(random, sp, endpoint_config())
+        let mut client = mp_dialer(random, cp, endpoint_config())
+        result.unwrap(quic.set_nat_traversal(mut client, ca, 2))
+        result.unwrap(quic.set_nat_traversal(mut server, sa, 2))
+        if let Error(Config) = quic.set_nat_traversal(mut server, 1, 0) {} else {
+            fail("unbounded receive queue")
+        }
+        let c = result
+            .unwrap(quic.connect_raw(
+            mut client,
+            0,
+            SERVER_ADDR,
+            server_public(),
+            client_public(),
+            client_key("sign(ed25519)"),
+            mp_transport("raw"),
+        ))
+        assert(quic.negotiated_extensions(client, c) == None)
+        result.unwrap(quic.set_nat_traversal(mut client, 0, 0))
+        let mut ce: List[quic.Event] = list.new()
+        let mut se: List[quic.Event] = list.new()
+        exchange(mut client, mut server, 1, 80, mut ce, mut se)
+        let s = option.unwrap(connected_with(se, "raw"))
+        assert(connected_with(ce, "raw") == Some(c))
+        let dial = option.unwrap(quic.negotiated_extensions(client, c))
+        let listen = option.unwrap(quic.negotiated_extensions(server, s))
+        assert(dial.role == Client && listen.role == Server)
+        if cp != 0 && sp != 0 {
+            let mine = option.unwrap(dial.multipath)
+            let theirs = option.unwrap(listen.multipath)
+            assert(mine.initial_max_path_id == 2 && theirs.initial_max_path_id == 2)
+            assert(mine.remote_max_path_id == 4 && theirs.remote_max_path_id == 2)
+        } else {
+            assert(dial.multipath == None && listen.multipath == None)
+        }
+        if cp != 0 && sp != 0 && ca != 0 && sa != 0 {
+            let a = option.unwrap(dial.nat_traversal)
+            let b = option.unwrap(listen.nat_traversal)
+            assert(a.max_local_addresses == sa && a.max_remote_addresses == ca)
+            assert(b.max_local_addresses == ca && b.max_remote_addresses == sa)
+        } else {
+            assert(dial.nat_traversal == None && listen.nat_traversal == None)
+            if let Error(Path(NotNegotiated)) = quic.take_nat_frames(mut client, c) {} else {
+                fail("NAT queue without mutual agreement")
+            }
+        }
+        quic.close(mut client, c, 0, b"")
+        assert(quic.negotiated_extensions(client, c) == None)
+    }
+    Ok(())
+}
+
+@test
+fn nat_parameter_rejects_bad_limits_and_duplicates() -> Result[(), ()] {
+    let prefix = b"\x0f\x01\xc1\xc0\x00\x3d\x7f\x91\x12\x04\x01"
+    for tail in [
+        b"\x01\x00",
+        b"\x00",
+        b"\x02\x40\x20",
+        b"\x01\x01\xc0\x00\x3d\x7f\x91\x12\x04\x01\x01\x02",
+    ] {
+        let mut bad = clone(prefix)
+        list.append(mut bad, tail)
+        if let Error(
+            TransportParameterError,
+        ) = handshake.read_parameters(bad, Client, client_ids()) {} else {
+            fail("invalid NAT transport parameter")
+        }
+    }
+    let mut valid = clone(prefix)
+    list.append(mut valid, b"\x01\x08\x3e\x01\x04")
+    let p = result.unwrap(handshake.read_parameters(valid, Client, client_ids()))
+    assert(p.initial_max_path_id == Some(4) && p.max_remote_nat_traversal_addresses == Some(8))
+    let mut local = handshake.default_parameters(b"\xc1")
+    local.max_remote_nat_traversal_addresses = Some(0)
+    let mut out = b"kept"
+    if let Error(LocalFailure) = handshake.write_parameters(mut out, local, Client) {} else {
+        fail("zero address offer encoded")
+    }
+    assert(out == b"kept")
+    Ok(())
+}
+
+@test
+fn nat_frames_require_role_agreement_and_queue_room() -> Result[(), ()] {
+    let add = b"\x80\x3d\x7f\x90\x2a\x7f\x00\x00\x01\x10\x92"
+    let remove = b"\x80\x3d\x7f\x94\x2a"
+    let reach = b"\x80\x3d\x7f\x92\x01\xc0\x00\x02\x0a\xca\x6c"
+    for mode in 0u64 .. 4 {
+        let mut server = stream_server(mp_transport("h3"))
+        let mut client = qs3_client()
+        result.unwrap(quic.set_multipath(mut client, 3))
+        result.unwrap(quic.set_multipath(mut server, 3))
+        result.unwrap(quic.set_nat_traversal(mut client, 3, 2))
+        if mode != 1 {
+            result.unwrap(quic.set_nat_traversal(mut server, 2, 1))
+        }
+        let (c, s) = handshake_pair(mut client, mut server, mp_transport("h3"))
+        let mut se: List[quic.Event] = list.new()
+        let mut ce: List[quic.Event] = list.new()
+        if mode == 2 {
+            result.unwrap(quic.send_frames(mut client, c, add))
+        } else {
+            result.unwrap(quic.send_frames(mut client, c, reach))
+        }
+        if mode == 3 {
+            result.unwrap(quic.send_frames(mut client, c, reach))
+        }
+        settle(mut client, mut server, 2, mut se, mut ce)
+        if mode == 0 {
+            let incoming = result.unwrap(quic.take_nat_frames(mut server, s))
+            assert(list.len(incoming) == 1)
+            assert(
+                incoming[0]
+                    == multipath.ReachOut(round: 1, addr: Addr(ip: V4(192, 0, 2, 10), port: 51820)),
+            )
+            result.unwrap(quic.send_frames(mut server, s, add))
+            result.unwrap(quic.send_frames(mut server, s, remove))
+            settle(mut client, mut server, 3, mut se, mut ce)
+            let hints = result.unwrap(quic.take_nat_frames(mut client, c))
+            assert(list.len(hints) == 2)
+            assert(hints[0] == multipath.AddAddress(seq_no: 42, addr: std.net.localhost(4242)))
+            assert(hints[1] == multipath.RemoveAddress(seq_no: 42))
+            assert(list.len(result.unwrap(quic.take_nat_frames(mut client, c))) == 0)
+            assert(list.len(quic.paths(client, c)) == 1 && list.len(quic.paths(server, s)) == 1)
+            assert(!closed(se) && !closed(ce))
+        } else {
+            let code = if mode == 3 {
+                1u64
+            } else {
+                0x0au64
+            }
+            let frame = if mode == 2 {
+                0x3d7f90u64
+            } else {
+                0x3d7f92u64
+            }
+            assert(transport_close(se, code, frame))
+            assert(!any_delivery(se) && !any_delivery(ce))
+            assert(quic.negotiated_extensions(server, s) == None)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn changed_nat_offer_rejects_early_delivery(random: Random) -> Result[(), ()] {
+    let key = result.unwrap(secret.ticket_key(random))
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut server = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+    result.unwrap(quic.set_multipath(mut server, 3))
+    result.unwrap(quic.set_nat_traversal(mut server, 3, 2))
+    let saved = initial_ticket(mut server, random, 0)
+    result.unwrap(quic.set_nat_traversal(mut server, 4, 2))
+    let mut client = ticket_client(random)
+    result.unwrap(quic.set_multipath(mut client, 3))
+    result.unwrap(quic.set_nat_traversal(mut client, 2, 2))
+    let c = result
+        .unwrap(quic.connect_resuming(
+        mut client,
+        100 * MS,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        ticket_transport("h3"),
+        None,
+        take saved,
+        true,
+    ))
+    write_ticket_request(mut client, c, bytebuf.as_bytes(EARLY_PAYLOAD))
+    let mut se: List[quic.Event] = list.new()
+    pipe(mut client, mut server, CLIENT_ADDR, 100 * MS, mut se)
+    assert(!any_delivery(se))
+    fallback_after_early_rejection(mut server, mut client, c, SERVER_ADDR, mut se, 101 * MS)
+    let actual = option.unwrap(quic.negotiated_extensions(client, c))
+    assert(option.unwrap(actual.nat_traversal).max_local_addresses == 4)
+    Ok(())
+}
+
+fn origin_dial(mut client: quic.Endpoint) -> quic.ConnectionHandle {
+    result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        transport_config(None),
+    ))
+}
+
+@test
+fn output_origins_distinguish_same_address_and_reused_slot() -> Result[(), ()] {
+    let mut client = qs3_client()
+    let a = origin_dial(mut client)
+    let b = origin_dial(mut client)
+    let first = quic.peer_cid(client, a)
+    let second = quic.peer_cid(client, b)
+    assert(first != second)
+    let mut wire: Bytes = list.with_capacity(8192)
+    let mut tx: List[quic.Output] = list.with_capacity(8)
+    list.push(mut tx, Wake(at: 0))
+    let (_, owners) = quic.poll_with_origins(mut client, mut wire, mut tx, 1)
+    assert(list.len(owners) + 1 == list.len(tx))
+    let mut seen_a = false
+    let mut seen_b = false
+    for i in 0u64 .. list.len(owners) {
+        match tx[i + 1] {
+            Transmit(to: addr, at: at, len: len, ..) => {
+                assert(addr == SERVER_ADDR)
+                let dcid = dcid_of(list.slice(wire, at, at + len))
+                if dcid == first {
+                    assert(owners[i] == ConnectionPacket(a))
+                    seen_a = true
+                } else {
+                    assert(dcid == second && owners[i] == ConnectionPacket(b))
+                    seen_b = true
+                }
+            },
+            Wake(..) => assert(owners[i] == WakeTimer),
+        }
+    }
+    assert(seen_a && seen_b)
+    quic.committed(mut client, 1, 2)
+    quic.close(mut client, a, 3, b"")
+    let next = origin_dial(mut client)
+    assert(next != a && next != b)
+    list.clear(mut wire)
+    list.clear(mut tx)
+    let (_, mixed) = quic.poll_with_origins(mut client, mut wire, mut tx, 2)
+    assert(list.len(mixed) == list.len(tx) && list.len(mixed) >= 2)
+    assert(mixed[0] == ClosingPacket(a) && mixed[1] == ConnectionPacket(next))
+    let Transmit(at: at, len: len, ..) = tx[1] else {
+        fail("missing replacement")
+    }
+    assert(dcid_of(list.slice(wire, at, at + len)) == quic.peer_cid(client, next))
+    quic.committed(mut client, 2, 1)
+    list.clear(mut wire)
+    list.clear(mut tx)
+    let (_, suffix) = quic.poll_with_origins(mut client, mut wire, mut tx, 3)
+    assert(list.len(suffix) == list.len(tx) && suffix[0] == ConnectionPacket(next))
+    quic.committed(mut client, 3, 1)
+    Ok(())
+}
+
+@test
+fn output_origins_count_coalesced_and_stateless_once() -> Result[(), ()] {
+    let mut server = qs3_server(None)
+    let mut retry = retry_server(47, 0, 1)
+    let mut client = qs3_client()
+    let _ = origin_dial(mut client)
+    let first = drain_datagrams(mut client, 0)
+    let mut se: List[quic.Event] = list.new()
+    let mut ce: List[quic.Event] = list.new()
+    deliver(mut retry, 1, CLIENT_ADDR, first[0], mut se)
+    deliver(mut server, 1, CLIENT_ADDR, first[0], mut se)
+    let mut wire: Bytes = list.with_capacity(8192)
+    let mut tx: List[quic.Output] = list.with_capacity(8)
+    let (_, stateless) = quic.poll_with_origins(mut retry, mut wire, mut tx, 1)
+    assert(list.len(stateless) == list.len(tx) && stateless[0] == StatelessPacket)
+    assert(quic.live_connections(retry) == 0)
+    quic.committed(mut retry, 1, 1)
+    list.clear(mut wire)
+    list.clear(mut tx)
+    let (wake, origins) = quic.poll_with_origins(mut server, mut wire, mut tx, 1)
+    assert(list.len(origins) == list.len(tx))
+    let mut count = 0u64
+    let mut joined = false
+    let mut timer = false
+    for i in 0u64 .. list.len(tx) {
+        match tx[i] {
+            Transmit(at: at, len: len, ..) => {
+                let d = list.slice(wire, at, at + len)
+                if holds(d, Initial) && holds(d, Handshake) {
+                    joined = true
+                }
+                count += 1
+            },
+            Wake(at: deadline) => {
+                assert(origins[i] == WakeTimer && wake == Some(deadline))
+                timer = true
+            },
+        }
+    }
+    assert(joined && timer)
+    quic.committed(mut server, 1, count)
+    ticket_deliver(
+        FlightPackets(wire: take wire, packets: take tx),
+        mut client,
+        SERVER_ADDR,
+        1,
+        mut ce,
+    )
+    settle(mut client, mut server, 2, mut se, mut ce)
+    let peer = option.unwrap(connected_with(se, "h3"))
+    for i in 0u64 .. count {
+        assert(origins[i] == ConnectionPacket(peer))
+    }
+    Ok(())
+}
+
+@test
+fn output_origins_keep_connection_on_another_path(random: Random) -> Result[(), ()] {
+    let mut net = open_net()
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let (take a, take b, c, s, now) = raw_pair(random, 3, mut net, mut ce, mut se)
+    let mut client = take a
+    let mut server = take b
+    let later = open_alt(mut client, mut server, mut net, c, s, now, mut ce, mut se)
+    result.unwrap(quic.select_route(mut client, c, 1))
+    let stream = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, stream, b"route", true)) == 5)
+    let mut wire: Bytes = list.with_capacity(8192)
+    let mut tx: List[quic.Output] = list.with_capacity(8)
+    let (_, origins) = quic.poll_with_origins(mut client, mut wire, mut tx, later)
+    let mut count = 0u64
+    let mut alt = false
+    assert(list.len(origins) == list.len(tx))
+    for i in 0u64 .. list.len(tx) {
+        if let Transmit(to: addr, ..) = tx[i] {
+            assert(origins[i] == ConnectionPacket(c))
+            alt = alt || addr == SERVER_ALT
+            count += 1
+        }
+    }
+    assert(alt)
+    quic.committed(mut client, later, count)
+    for packet in tx {
+        if let Transmit(to: addr, at: at, len: len, ..) = packet {
+            let from = if addr == SERVER_ALT {
+                CLIENT_ALT
+            } else {
+                CLIENT_ADDR
+            }
+            quic.receive_datagram(mut server, mut se, later, from, 0, mut wire, at, len)
+        }
+    }
+    let mut data: Bytes = list.with_capacity(8)
+    assert(result.unwrap(quic.read(mut server, s, stream, mut data)) && data == b"route")
+    Ok(())
+}
+
+@test
+fn unchanged_nat_offer_preserves_classical_resumption(random: Random) -> Result[(), ()] {
+    let key = result.unwrap(secret.ticket_key(random))
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut server = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+    result.unwrap(quic.set_multipath(mut server, 3))
+    result.unwrap(quic.set_nat_traversal(mut server, 3, 2))
+    let saved = initial_ticket(mut server, random, 0)
+    let mut client = ticket_client(random)
+    result.unwrap(quic.set_multipath(mut client, 3))
+    result.unwrap(quic.set_nat_traversal(mut client, 2, 2))
+    let c = result
+        .unwrap(quic.connect_resuming(
+        mut client,
+        100 * MS,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        ticket_transport("h3"),
+        None,
+        take saved,
+        true,
+    ))
+    assert(quic.negotiated_extensions(client, c) == None)
+    write_ticket_request(mut client, c, bytebuf.as_bytes(EARLY_PAYLOAD))
+    let mut se: List[quic.Event] = list.new()
+    let mut ce: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 100, 160, mut ce, mut se)
+    let evidence = option.unwrap(quic.peer_evidence(client, c))
+    assert(evidence.resumed && evidence.early_data)
+    assert_ticket_stream(mut server, se, bytebuf.as_bytes(EARLY_PAYLOAD), true)
+    let actual = option.unwrap(quic.negotiated_extensions(client, c))
+    assert(option.unwrap(actual.nat_traversal).max_local_addresses == 3)
+    Ok(())
+}

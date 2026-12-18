@@ -668,8 +668,15 @@ fn receive_extensions(
         if h.resumed && alpn != saved.alpn {
             return Error(IllegalParameter)
         }
-        if accepted && !supports_early(params, early_limits(saved.parameters)) {
-            return Error(TransportParameterError)
+        if accepted {
+            if !supports_early(params, early_limits(saved.parameters)) {
+                return Error(TransportParameterError)
+            }
+            multipath.validate_resumption(
+                extension_params(saved.parameters),
+                extension_params(params),
+            )
+                ?=> |_| TransportParameterError
         }
     }
     h.early_data = accepted

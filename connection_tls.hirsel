@@ -38,7 +38,7 @@ fn start_client(
             mtu,
             c.local_ack_delay_ms,
             c.streams.cids.limit,
-            c.path_offer,
+            multipath.config_params(c.path_offer, c.nat.addresses),
         ),
     )
     let started = match raw {
@@ -207,7 +207,7 @@ fn apply_profile(
         mtu,
         c.local_ack_delay_ms,
         c.streams.cids.limit,
-        c.path_offer,
+        multipath.config_params(c.path_offer, c.nat.addresses),
     )
     p.original_destination = Some(clone(c.original_id))
     p.retry_source = clone(c.retry_source)

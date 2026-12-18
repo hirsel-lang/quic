@@ -41,6 +41,26 @@ the dialer can use `quic.open_path` to validate a new address. Wait for
 Streams stay open across route changes. Use `quic.close_path` to retire a path.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
 
+For future connections, `quic.set_nat_traversal(mut e, max_remote_addresses,
+pending_frames)` offers the n0 address limit. Zero addresses disables the offer.
+Enable multipath separately. Read `quic.negotiated_extensions(e, handle)` after
+the handshake. A missing result means no live completed handshake. The result
+contains both address limits only if both peers offered both extensions.
+Changing the server address limit invalidates its classical session tickets.
+
+Drain received 1-RTT hints with `quic.take_nat_frames(mut e, handle)`.
+A nonzero offer requires a positive frame queue bound. Overflow closes the
+connection with INTERNAL_ERROR. The caller owns admission and address policy.
+No hint authorizes a probe or opens a path.
+
+Use `quic.poll_with_origins(mut e, mut out, mut tx, now)` to get the deadline
+and one origin for each newly appended output, in order. Match
+`ConnectionPacket(handle)` against the intended connection. A
+`ClosingPacket(handle)` belongs to the retired connection even if its slot
+has been reused. `StatelessPacket` and `WakeTimer` have no connection.
+A coalesced datagram counts once. Call `quic.committed` with the actual sent
+datagram prefix, excluding timers. Staging alone proves no transmission.
+
 To enable address validation on reconnect, set a lifetime with
 `quic.set_address_token_life` on the server. Address tokens are disabled by
 default. The client can retrieve a token with `quic.take_address_token` and

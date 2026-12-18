@@ -172,7 +172,18 @@ fn staged_connection(
             early_mtu = false
             if let ProbeSent(
                 sent,
-            ) = stage_mtu_probe(mut staged, mut c, now, slot, mtu, pending, room, ecn, mut out, mut tx) {
+            ) = stage_mtu_probe(
+                mut staged,
+                mut c,
+                now,
+                slot,
+                mtu,
+                pending,
+                room,
+                ecn,
+                mut out,
+                mut tx,
+            ) {
                 late_mtu = false
                 pending += sent
                 room -= order.min(room, sent)
@@ -385,7 +396,18 @@ fn staged_connection(
     c.datagram_due = datagram_wake(c.streams)
     c.release_due = gate_wake(c.streams, now)
     if late_mtu {
-        match stage_mtu_probe(mut staged, mut c, now, slot, mtu, pending, room, ecn, mut out, mut tx) {
+        match stage_mtu_probe(
+            mut staged,
+            mut c,
+            now,
+            slot,
+            mtu,
+            pending,
+            room,
+            ecn,
+            mut out,
+            mut tx,
+        ) {
             ProbePaced(at) => {
                 c.wake = earliest(c.wake, Some(at))
             },
@@ -548,6 +570,41 @@ fn abandon(mut e: Endpoint, from: u64) {
             }
         }
     }
+}
+
+/// A close keeps the original handle even after its slot has been reused.
+/// Neither a stateless reply nor a wake belongs to a connection.
+pub type OutputOrigin: key =
+    ConnectionPacket(ConnectionHandle)
+    | ClosingPacket(ConnectionHandle)
+    | StatelessPacket
+    | WakeTimer
+
+/// One origin per output appended by this poll, in order. A coalesced datagram
+/// has one origin and counts once toward the sent prefix passed to committed.
+pub fn poll_with_origins(
+    mut e: Endpoint,
+    mut out: Bytes,
+    mut tx: List[Output],
+    now: u64,
+) -> (Option[u64], List[OutputOrigin]) {
+    let start = list.len(tx)
+    let deadline = poll(mut e, mut out, mut tx, now)
+    let mut origins: List[OutputOrigin] = list.with_capacity(list.len(tx) - start)
+    for entry in e.staged {
+        match entry {
+            Packet(handle: h, joined: false, ..) => list.push(mut origins, ConnectionPacket(h)),
+            Packet(..) => (),
+            CloseReply(handle: h, ..) => list.push(mut origins, ClosingPacket(h)),
+            StatelessReply => list.push(mut origins, StatelessPacket),
+        }
+    }
+    if list.len(tx) > start {
+        if let Wake(..) = tx[list.len(tx) - 1] {
+            list.push(mut origins, WakeTimer)
+        }
+    }
+    (deadline, take origins)
 }
 
 pub fn poll(mut e: Endpoint, mut out: Bytes, mut tx: List[Output], now: u64) -> Option[u64] {
@@ -859,7 +916,7 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
             StatelessReply => {
                 replies += 1
             },
-            CloseReply(record: r, serial: serial) => {
+            CloseReply(record: r, serial: serial, ..) => {
                 close_committed(mut e, r, serial)
                 closes += 1
             },

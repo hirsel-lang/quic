@@ -309,6 +309,8 @@ pub opaque type Connection {
     ack_lost: List[u64],
     /// The most paths this end offers at once, path 0 included; zero offers no multipath.
     path_offer: u32,
+    nat: NatOffer,
+    nat_frames: List[multipath.ExtensionFrame],
     extensions: Option[multipath.NegotiatedExtensions],
     paths: List[ExtraPath],
     /// The path that carries stream data.
@@ -330,7 +332,7 @@ fn parameters(
     mtu: u16,
     max_ack_delay_ms: u64,
     active_cids: u64,
-    path_offer: u32,
+    offer: multipath.ExtensionParams,
 ) -> handshake.TransportParameters {
     let mut p = handshake.default_parameters(take local_id)
     p.max_idle_ms = int.widen(t.max_idle_ms)
@@ -345,7 +347,8 @@ fn parameters(
     p.active_cid_limit = active_cids
     p.max_ack_delay_ms = max_ack_delay_ms
     p.reset_stream_at = true
-    p.initial_max_path_id = multipath.initial_max_path_id_from_max_paths(path_offer)
+    p.initial_max_path_id = offer.initial_max_path_id
+    p.max_remote_nat_traversal_addresses = offer.max_remote_nat_traversal_addresses
     take p
 }
 
@@ -477,6 +480,8 @@ fn new_connection(
         ack_acked: list.with_capacity(order.min(cap, 128)),
         ack_lost: list.with_capacity(16),
         path_offer: 0,
+        nat: NatOffer(addresses: 0, pending: 0),
+        nat_frames: list.new(),
         extensions: None,
         paths: list.new(),
         route: 0,

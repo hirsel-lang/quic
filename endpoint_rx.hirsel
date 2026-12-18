@@ -521,6 +521,7 @@ fn admit(
             c.handle = handle
             c.keep_alive = e.keep_alive
             c.path_offer = e.max_paths
+            c.nat = e.nat
             if retried {
                 c.retry_source = Some(clone(dcid))
             }
