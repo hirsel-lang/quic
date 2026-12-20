@@ -4,7 +4,7 @@ pub type Pin = Spki(Inline[u8, 32]) | Cert(Inline[u8, 32])
 
 /// A DER certificate chain, leaf first, and its private key. Serving requires
 /// tls_serve. Client authentication requires sign for the matching algorithm.
-pub type Identity: send = Identity(chain: List[Bytes], key: Secret, alg: SignAlg)
+pub type Identity: send = Identity(chain: List[Bytes], key: Secret[Bytes], alg: SignAlg)
 
 fn check_pins(certificate: Bytes, pins: List[Pin]) -> Result[Pin, Error] {
     let mut cert: Option[Inline[u8, 32]] = None

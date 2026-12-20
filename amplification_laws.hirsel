@@ -146,8 +146,8 @@ fn amplification_never_exceeds_three(tasks: Tasks) -> Result[(), ()] waits {
         captures: list.new(),
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, sim_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, sim_socket()))
     let client_task = task.spawn(
         tasks,
         bytes 16777216,

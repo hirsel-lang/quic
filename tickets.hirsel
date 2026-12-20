@@ -1,9 +1,9 @@
 /// Seals and opens QUIC tickets with an opaque `tls_ticket` Secret.
 pub opaque type TicketProtector {
-    key: Secret
+    key: Secret[Bytes]
 }
 
-pub fn ticket_protector(key: Secret) -> Result[TicketProtector, SecretError] {
+pub fn ticket_protector(key: Secret[Bytes]) -> Result[TicketProtector, SecretError] {
     let narrowed = secret.narrow(key, "tls_ticket")?
     Ok(TicketProtector(key: take narrowed))
 }
@@ -92,7 +92,7 @@ pub fn replace_ticket_keys(mut s: TicketServer, take keys: List[TicketKey]) -> R
 }
 
 pub opaque type ClientSession {
-    psk: Secret,
+    psk: Secret[Bytes],
     ticket: Bytes,
     age_add: u64,
     received: u64,
@@ -306,7 +306,7 @@ fn issue_ticket(s: TicketServer, h: Handshake) -> Result[Bytes, Error] {
 
 type OpenTicket {
     group: Group,
-    psk: Secret,
+    psk: Secret[Bytes],
     suite: schedule.Suite13,
     issuer: Bytes,
     issued: u64,
@@ -335,7 +335,7 @@ fn open_ticket(s: TicketServer, ticket: Bytes, scope: Bytes, wall: u64) -> Optio
 
 fn read_open_ticket(
     key_issued_at: u64,
-    take psk: Secret,
+    take psk: Secret[Bytes],
     metadata: Bytes,
     wall: u64,
 ) -> Result[OpenTicket, Error] {

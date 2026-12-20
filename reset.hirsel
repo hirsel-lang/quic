@@ -1,6 +1,6 @@
 /// RFC 9000 §10.3.2's recommended construction: the token of CID `id` is the first 16
 /// bytes of HMAC-SHA256(reset_key, id). Empty when the key refuses the MAC use.
-fn reset_token(key: Secret, id: Bytes) -> Bytes {
+fn reset_token(key: Secret[Bytes], id: Bytes) -> Bytes {
     let mut out: Bytes = list.with_capacity(16)
     if let Ok(mac) = secret.hmac_sha256(key, id) {
         for i in 0u64 .. 16 {

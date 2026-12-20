@@ -294,7 +294,9 @@ const SIM_CLIENT: Addr = Addr(ip: V4(10, 0, 0, 1), port: 4433)
 
 const SIM_SERVER: Addr = Addr(ip: V4(10, 0, 0, 2), port: 4433)
 
-const SIM_SOCKET: UdpOptions = UdpOptions(slots: 64, slot_bytes: 1536, recv_bytes: 0, send_bytes: 0)
+fn sim_socket() -> UdpOptions noalloc {
+    UdpOptions(slots: 64, slot_bytes: 1536, recv_bytes: 0, send_bytes: 0, busy_poll_us: 0, stamps: None)
+}
 
 pub type SimEnd: send {
     client: bool,
@@ -450,8 +452,8 @@ fn loss_recovery_under_sim_udp(tasks: Tasks) -> Result[(), ()] waits {
         captures: list.new(),
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, SIM_SOCKET))
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, sim_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, sim_socket()))
     let client_task = task.spawn(
         tasks,
         bytes 16777216,
@@ -927,7 +929,7 @@ fn q9_end_to_end(tasks: Tasks) waits {
         captures: list.new(),
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, sim_socket()))
     let server = task.spawn(
         tasks,
         bytes 4194304,
@@ -937,7 +939,7 @@ fn q9_end_to_end(tasks: Tasks) waits {
     let mut clients: List[Task[Q9Trace]] = list.new()
     for case in 0u64 .. 3 {
         let at = Addr(ip: V4(10, 0, 0, int.narrow(16 + case)), port: 4433)
-        let (take socket, _) = result.unwrap(host.udp_bind(vnet, at, SIM_SOCKET))
+        let (take socket, _) = result.unwrap(host.udp_bind(vnet, at, sim_socket()))
         list.push(
             mut clients,
             task.spawn(

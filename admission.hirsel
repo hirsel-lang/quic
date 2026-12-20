@@ -97,7 +97,7 @@ pub fn bind_flow(settings: FlowSettings) -> FlowPolicy {
 /// The free octets form two equal strings of nibbles, even at the 3-byte routing floor.
 /// Each Feistel round (L, R) -> (R, L xor F(round, R)) is invertible on this exact domain.
 type CidIssuer {
-    key: Secret,
+    key: Secret[Bytes],
     counter: Bytes,
     spent: bool,
 }

@@ -451,9 +451,9 @@ fn port_rebind(tasks: Tasks) waits {
         captures: list.new(),
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
-    let client_socket = result.unwrap(host.udp_open(vnet, false, SIM_SOCKET))
-    let (take spare_socket, _) = result.unwrap(host.udp_bind(vnet, MOVED_SIM, SIM_SOCKET))
-    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, SIM_SOCKET))
+    let client_socket = result.unwrap(host.udp_open(vnet, false, sim_socket()))
+    let (take spare_socket, _) = result.unwrap(host.udp_bind(vnet, MOVED_SIM, sim_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, sim_socket()))
     let client_task = task.spawn(
         tasks,
         bytes 16777216,
