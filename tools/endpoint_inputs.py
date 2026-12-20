@@ -1,7 +1,7 @@
 """The CorpusManifest interop.py and qns/run.py build an endpoint from: the released
 toolchain's own core and std sources (hirsel-core-toolchain.json beside COMPILER), and
 each package's source map as that compiler reads it (`hirsel config export`).
-bitpack comes from a clone at the revision quic's hirsel.hcfg locks.
+bitpack comes from a clone at the revision quic's hirsel.hdata locks.
 """
 import argparse
 import json
@@ -17,14 +17,14 @@ def toolchain(compiler):
 
 
 def exported(compiler, package):
-    """The pkg_v1.Package record of PACKAGE/hirsel.hcfg, as the compiler reads it."""
-    out = subprocess.run([str(compiler), 'config', 'export', 'hirsel.hcfg', '--json'], cwd=package,
+    """The pkg_v1.Package record of PACKAGE/hirsel.hdata, as the compiler reads it."""
+    out = subprocess.run([str(compiler), 'config', 'export', 'hirsel.hdata', '--json'], cwd=package,
                          capture_output=True, text=True)
     if out.returncode:
-        raise SystemExit(f'{package}/hirsel.hcfg: {out.stdout}{out.stderr}')
+        raise SystemExit(f'{package}/hirsel.hdata: {out.stdout}{out.stderr}')
     description = json.loads(out.stdout)['result']
     if description['root'] != 'pkg_v1.Package':
-        raise SystemExit(f'{package}/hirsel.hcfg: expected a pkg_v1.Package')
+        raise SystemExit(f'{package}/hirsel.hdata: expected a pkg_v1.Package')
     return description['value']
 
 

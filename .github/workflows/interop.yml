@@ -2,10 +2,10 @@
 name: Interop
 on:
   push:
-    paths: ['**.hirsel', hirsel.hcfg, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
+    paths: ['**.hirsel', hirsel.hdata, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
             .github/workflows/interop.yml]
   pull_request:
-    paths: ['**.hirsel', hirsel.hcfg, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
+    paths: ['**.hirsel', hirsel.hdata, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
             .github/workflows/interop.yml]
   workflow_dispatch:
 
