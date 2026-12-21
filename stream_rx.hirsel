@@ -116,7 +116,7 @@ fn receive_stream(
             if gaps_after(r.runs, r.read, from, keep) > gaps {
                 return Ok(Some(Gaps))
             }
-            if missing_pages(r, from, keep) > list.len(st.pool.free) {
+            if missing_pages(r, from, keep) > pool_room(st.pool) {
                 return Ok(Some(ReceiveBuffer))
             }
             let before = contiguous(r)

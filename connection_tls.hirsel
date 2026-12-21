@@ -402,7 +402,11 @@ fn reject_early_streams(mut c: Connection, now: u64) {
     list.clear(mut c.application.sent)
     c.application.probes = 0
     let mut empty = no_streams(c.streams.tie_order)
-    empty.pool = replace(mut c.streams.pool, Pool(data: b"", free: list.new()))
+    // The rejected streams held the pool's pages; no stream holds one now, so every
+    // reserved page is free again and none needs to stay resident.
+    empty.pool = replace(mut c.streams.pool, Pool(data: b"", free: list.new(), pages: 0))
+    list.clear(mut empty.pool.data)
+    list.clear(mut empty.pool.free)
     empty.cids = replace(mut c.streams.cids, no_cids())
     c.streams = take empty
 }

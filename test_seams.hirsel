@@ -330,3 +330,15 @@ pub fn initial_ping(mut e: Endpoint, c: ConnectionHandle) {
     }
     enqueue_ready(mut e, i)
 }
+
+/// Receive pool seam: a connection's reserved page backing and the bytes of it zeroed so
+/// far, which are the only pages a store has touched.
+pub fn receive_pool(e: Endpoint, c: ConnectionHandle) -> Option[(u64, u64)] {
+    let Some(i) = slot_at(e, c) else {
+        return None
+    }
+    if let Some(conn) = e.connections[i] {
+        return Some((list.capacity(conn.streams.pool.data), list.len(conn.streams.pool.data)))
+    }
+    None
+}

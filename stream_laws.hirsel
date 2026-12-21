@@ -1167,6 +1167,54 @@ fn receive_reservation_precedes_tls(tasks: Tasks) -> Result[(), ()] waits {
     Ok(())
 }
 
+fn pool_is(e: quic.Endpoint, c: quic.ConnectionHandle, reserved: u64, touched: u64, what: String) {
+    if quic.receive_pool(e, c) != Some((reserved, touched)) {
+        fail(what)
+    }
+}
+
+/// bug: admission zeroes the whole receive reservation, so a connection is resident at
+/// its window before the peer sends a byte; or pages are funded only as they are used, so
+/// the reservation is not whole and a later store can fail mid-transfer.
+/// oracle: quic.md sizes the pool at w + min(w, 2 × (max_gaps + 2)) pages of 1 KiB, here
+/// 256 + 68 = 324 pages; 10,241 in-order bytes from offset 0 span pages 0 through 10. After
+/// the read, pages 0 to 9 return, and the next 10,241 bytes span pages 10 to 20, which the
+/// kept page 10 and the ten returned pages cover.
+@test
+fn receive_pool_touches_pages_on_use() -> Result[(), ()] {
+    let reserved = 324 * KIB
+    let mut server = stream_server(stream_transport(256 * KIB, 64 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (
+        c,
+        s,
+    ) = handshake_pair(mut client, mut server, stream_transport(256 * KIB, 64 * KIB, 64 * KIB))
+    pool_is(server, s, reserved, 0, "a pool was resident before any stream data")
+    pool_is(client, c, reserved, 0, "the client pool was resident before any stream data")
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let first = pattern(10241, 3)
+    if result.unwrap(quic.write(mut client, c, id, first, false)) != 10241 {
+        fail("a write within credit came back short")
+    }
+    settle(mut client, mut server, 2, mut at_server, mut at_client)
+    pool_is(server, s, reserved, 11 * KIB, "resident pages did not follow the bytes received")
+    let mut into: Bytes = list.with_capacity(16 * KIB)
+    let _ = result.unwrap(quic.read(mut server, s, id, mut into))
+    if into != first {
+        fail("the first 10,241 bytes were not delivered exactly")
+    }
+    let second = pattern(10241, 9)
+    if result.unwrap(quic.write(mut client, c, id, second, false)) != 10241 {
+        fail("a second write within credit came back short")
+    }
+    settle(mut client, mut server, 3, mut at_server, mut at_client)
+    pool_is(server, s, reserved, 11 * KIB, "returned pages were not reused before new ones")
+    pool_is(client, c, reserved, 0, "the client pool grew without receiving stream data")
+    Ok(())
+}
+
 fn route_reservation_refuses(take count: u32) -> bool {
     let mut config = endpoint_config()
     config.limits.connections = count

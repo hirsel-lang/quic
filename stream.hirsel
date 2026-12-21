@@ -163,9 +163,13 @@ type SentPacket {
     path: u32
 }
 
+/// The receive pool. Admission reserves `pages` pages of backing and index up front
+/// (MEM-21); a page is zeroed and joins `data` only when it first holds received bytes,
+/// so resident memory follows what the peer sent, not the window.
 type Pool {
     data: Bytes,
-    free: List[u32]
+    free: List[u32],
+    pages: u64
 }
 
 type Streams {
@@ -261,7 +265,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         control_pending: list.new(),
         waiting_writers: list.new(),
         retire_candidates: list.new(),
-        pool: Pool(data: b"", free: list.new()),
+        pool: Pool(data: b"", free: list.new(), pages: 0),
         max_gaps: 0,
         window: 0,
         stream_window: 0,
@@ -623,13 +627,30 @@ fn missing_pages(r: Recv, start: u64, end: u64) -> u64 {
     count
 }
 
+/// Pages a store can still place: freed pages plus reserved pages never touched.
+fn pool_room(pool: Pool) -> u64 noalloc {
+    list.len(pool.free) + pool.pages - list.len(pool.data) / PAGE
+}
+
+/// A freed page, else the next reserved one, zeroed within the reserved backing.
+fn take_page(mut pool: Pool) -> u32 {
+    if let Some(p) = list.pop(mut pool.free) {
+        return p
+    }
+    let p = list.len(pool.data) / PAGE
+    if !list.fill_within(mut pool.data, PAGE, 0) {
+        fail("receive pool page outside its reservation")
+    }
+    int.narrow(p)
+}
+
 fn store(mut pool: Pool, mut r: Recv, start: u64, data: Bytes) {
     let mut at = start
     let end = start + list.len(data)
     while at < end {
         let p = (at - r.base) / PAGE
         if r.pages[p] == NO_PAGE {
-            r.pages[p] = option.unwrap(list.pop(mut pool.free))
+            r.pages[p] = take_page(mut pool)
         }
         let within = (at - r.base) % PAGE
         let n = order.min(PAGE - within, end - at)
