@@ -8,11 +8,41 @@
 /// a full-size challenge, without delivering out-of-order bytes to the app.
 @test
 fn stalled_download_reopens_path_credit() -> Result[(), ()] {
-    download_gap(true)?
-    download_gap(false)
+    let moved = Addr(ip: CLIENT_ADDR.ip, port: 24103)
+    download_gap(true, moved)?
+    download_gap(false, moved)
 }
 
-fn download_gap(reordered: bool) -> Result[(), ()] {
+/// RFC 9000 §9.4. The late ACK of the tail sent to the old address
+/// cannot shorten the new path's PTO or grow its congestion window.
+@test
+fn rebound_download_keeps_old_packets_out_of_the_new_window() -> Result[(), ()] {
+    download_gap(false, Addr(ip: MOVED_CLIENT.ip, port: 24103))?
+    let controllers: Inline[recovery.Algorithm, 3] = [Reno, CubicHystart, Bbr2]
+    for algorithm in controllers {
+        let mut r = recovery.new(algorithm, 1200, true)
+        recovery.confirm(mut r, 0)
+        for n in 0u64 .. 4 {
+            send(mut r, MS, n, 1200)
+        }
+        recovery.new_path(mut r)
+        send(mut r, 2 * MS, 4, 1200)
+        eq("new path flight", recovery.bytes_in_flight(r), 1200)
+        let late = ack(mut r, 3 * MS, 3, 3, 0)
+        numbers("old packet lost", late.lost, 0, 1)
+        numbers("old packet delivered", late.acked, 3, 1)
+        eq("old loss cut the window", recovery.window(r), FRESH_WINDOW)
+        eq("old ACK sampled RTT", recovery.smoothed_rtt(r), FRESH_RTT)
+        let both = ack(mut r, 6 * MS, 1, 4, 0)
+        assert(list.len(both.acked) == 3)
+        assert(both.acked[0] == 1 && both.acked[1] == 2 && both.acked[2] == 4)
+        eq("new RTT sample", recovery.smoothed_rtt(r), 4 * MS)
+        eq("settled flight", recovery.bytes_in_flight(r), 0)
+    }
+    Ok(())
+}
+
+fn download_gap(reordered: bool, moved: Addr) -> Result[(), ()] {
     let (client0, server0, c, s) = key_pair()
     let mut client = client0
     let mut server = server0
@@ -21,7 +51,6 @@ fn download_gap(reordered: bool) -> Result[(), ()] {
     let id = result.unwrap(quic.open(mut client, c, true))
     let _ = result.unwrap(quic.write(mut client, c, id, b"GET /f\r\n", true))
     pipe(mut client, mut server, CLIENT_ADDR, 2 * MS, mut at_server)
-    let moved = Addr(ip: CLIENT_ADDR.ip, port: 24103)
     let _ = result.unwrap(quic.write(mut server, s, id, b"first", false))
     pipe(mut server, mut client, SERVER_ADDR, 3 * MS, mut at_client)
     let _ = result.unwrap(quic.write(mut server, s, id, b"middle", false))
@@ -38,6 +67,11 @@ fn download_gap(reordered: bool) -> Result[(), ()] {
     let mut body: Bytes = list.with_capacity(32)
     assert(!result.unwrap(quic.read(mut client, c, id, mut body)) && body == b"first")
     pipe(mut client, mut server, moved, 9 * MS, mut at_server)
+    if moved.ip != CLIENT_ADDR.ip {
+        let (_, _, _, window, rtt) = server_path(server, s)
+        eq("old download ACK changed the new path RTT", rtt, FRESH_RTT)
+        eq("old download ACK changed the new path window", window, FRESH_WINDOW)
+    }
     let Some(credit) = quic.unvalidated_credit(server, moved) else {
         fail("rebound path validated without a response")
     }

@@ -109,6 +109,7 @@ pub opaque type Recovery {
     bbr: Bbr,
     ecn: Ecn,
     next_seq: u64,
+    path_start: u64,
     tokens: u64,
     refilled: Option[u64],
     collapsed: bool,
@@ -170,6 +171,7 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         bbr: bbr_new(0, initial),
         ecn: Testing,
         next_seq: 0,
+        path_start: 0,
         tokens: BURST_PACKETS * mss,
         refilled: None,
         collapsed: false,
@@ -198,9 +200,12 @@ pub fn reserve_application(mut r: Recovery, packets: u64) {
     list.reserve(mut r.lost_buf, 16)
 }
 
-/// RFC 9002 §9.4 for RFC 9000 §9.4: a peer at a new address (more than a new port)
-/// starts again from the initial window and RTT. Packets in flight stay tracked.
+/// RFC 9000 §9.4: old packets still settle their frames, but their bytes,
+/// delivery times and losses belong to the previous congestion controller.
 pub fn new_path(mut r: Recovery) {
+    r.path_start = r.next_seq
+    r.in_flight = 0
+    r.app_limited = false
     r.latest_rtt = 0
     r.smoothed_rtt = INITIAL_RTT
     r.rttvar = INITIAL_RTT / 2
@@ -454,6 +459,7 @@ pub fn on_ack(
         },
     )
     list.clear(mut r.newly_buf)
+    let mut previous_path = false
     let mut write = 0u64
     let mut r_rem = list.len(ranges)
     let sent_len = list.len(r.tracks[space].sent)
@@ -471,7 +477,11 @@ pub fn on_ack(
                 is_acked = true
             }
         }
-        if is_acked {
+        if is_acked && p.seq < r.path_start {
+            previous_path = true
+            forget(mut r, space, p)
+            list.push(mut acked, p.number)
+        } else if is_acked {
             list.push(mut r.newly_buf, p)
         } else {
             r.tracks[space].sent[write] = p
@@ -481,11 +491,22 @@ pub fn on_ack(
     list.truncate(mut r.tracks[space].sent, write)
     let newly_len = list.len(r.newly_buf)
     if newly_len == 0 {
+        if previous_path {
+            // ECN counts are cumulative across paths, even when the
+            // acknowledgement cannot signal congestion on this path.
+            if let Some(counts) = ecn {
+                let reported = counts.ect0 + counts.ce
+                r.tracks[space].ect_reported = order.max(r.tracks[space].ect_reported, reported)
+                r.tracks[space].ce = order.max(r.tracks[space].ce, counts.ce)
+            }
+        }
         // ACK-only packets are validated against the sent ranges but do not
         // occupy the flight list. A newly acknowledged one still exposes a
         // gap (RFC 9002 §6.1), without providing an RTT or delivery sample.
         if previous_largest != r.tracks[space].largest && write > 0 {
             losses_on_ack(mut r, mut lost, now, space)
+        }
+        if previous_path || (previous_largest != r.tracks[space].largest && write > 0) {
             set_timer(mut r, now)
         }
         return
@@ -623,6 +644,9 @@ fn on_lost(mut r: Recovery, now: u64) {
     let mut last_bbr_loss: Option[u64] = None
     for i in 0u64 .. list.len(r.lost_buf) {
         let p = r.lost_buf[i]
+        if p.seq < r.path_start {
+            continue
+        }
         note_mtu_loss(mut r, p)
         if p.in_flight {
             r.in_flight -= p.size
@@ -655,7 +679,7 @@ fn on_lost(mut r: Recovery, now: u64) {
     let mut start: Option[(u64, bool)] = None
     for i in 0u64 .. list.len(r.lost_buf) {
         let p = r.lost_buf[i]
-        if p.time <= first {
+        if p.seq < r.path_start || p.time <= first {
             previous = None
             start = None
             continue
@@ -1130,7 +1154,7 @@ pub fn on_timeout(mut r: Recovery, mut lost: List[u64], now: u64) -> TimeoutOutc
 /// A.11 and B.9.
 pub fn discard(mut r: Recovery, now: u64, space: u64) {
     for p in r.tracks[space].sent {
-        if p.in_flight {
+        if p.in_flight && p.seq >= r.path_start {
             r.in_flight -= p.size
         }
     }
