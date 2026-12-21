@@ -10,6 +10,59 @@ fn server_initial() -> Bytes {
     )
 }
 
+/// RFC 9001 A.3, before header protection. Refused capacity must not
+/// consume the packet number, and rejected input must not append data.
+fn initial_packet_tag_room_and_delivery() {
+    let dcid = hex_bytes(b"8394c8f03e515708")
+    let header = hex_bytes(b"c1000000010008f067a5502a4262b50040750001")
+    let plain = hex_bytes(
+        b"02000000000600405a020000560303eefce7f7b37ba1d1632e96677825ddf73988cfc79825df566dc5430b9a045a1200130100002e00330024001d00209d3c940d89690b84d08a60993c144eca684d1081287c834d5311bcf32bb9da1a002b00020304",
+    )
+    let mut keys = result.unwrap(schedule.quic_initial(Server, dcid))
+    let mut sender = result.unwrap(schedule.sealer(mut keys, Initial, 0, 1))
+    let at = list.len(header)
+    let end = at + list.len(plain)
+    let mut short: Bytes = list.with_capacity(end + 15)
+    list.append(mut short, header)
+    list.append(mut short, plain)
+    let Error(Capacity(room)) = packet.seal(mut sender, 1, mut short, 0, at, b"") else {
+        fail("seal must refuse a partial tag")
+    }
+    assert(room.requested == 16 && room.available == 15)
+    assert(list.len(short) == end && list.slice(short, 0, at) == header)
+    assert(list.slice(short, at, end) == plain)
+    let mut wire: Bytes = list.with_capacity(end + 16)
+    list.append(mut wire, short)
+    assert(list.capacity(wire) - list.len(wire) == 16)
+    assert(result.unwrap(packet.seal(mut sender, 1, mut wire, 0, at, b"")) == 16)
+    let expected = server_initial()
+    assert(list.len(wire) == list.len(expected) && list.slice(wire, 0, at) == header)
+    assert(list.slice(wire, at, list.len(wire)) == list.slice(expected, at, list.len(expected)))
+    let Error(Reused) = packet.seal(mut sender, 1, mut wire, 0, at, b"") else {
+        fail("seal reused a packet number")
+    }
+    let peer = result.unwrap(schedule.quic_initial(Client, dcid))
+    let receiver = result.unwrap(schedule.opener(peer, Initial))
+    let mut delivered: Bytes = list.with_capacity(1 + list.len(plain))
+    list.push(mut delivered, 0x7f)
+    let mut damaged = clone(wire)
+    damaged[end] = damaged[end] ^ 1
+    let rejected = packet.open_into(receiver, 0, 1, damaged, 0, at, b"", mut delivered)
+    let Error(Tampered) = rejected else {
+        fail("accepted a damaged tag")
+    }
+    assert(delivered == b"\x7f")
+    assert(
+        result.unwrap(packet.open_into(receiver, 0, 1, wire, 0, at, b"", mut delivered))
+            == list.len(plain),
+    )
+    assert(delivered[0] == 0x7f && list.slice(delivered, 1, list.len(delivered)) == plain)
+    assert(result.unwrap(packet.open(receiver, 0, 1, mut wire, 0, at, b"")) == list.len(plain))
+    assert(
+        wire == short && list.slice(wire, at, end) == list.slice(delivered, 1, list.len(delivered)),
+    )
+}
+
 fn open_initial(
     mut wire: Bytes,
     receiver: schedule.Side,
@@ -281,13 +334,14 @@ fn parameter_sink_prefix() {
     }
 }
 
-/// bug: Misparse either published Initial, accept an invalid QUIC transport parameter, or write
-/// the parameter block over an existing sink prefix or leave half a block on failure.
+/// bug: Misparse either Initial, consume a packet number on short tag space, deliver rejected
+/// plaintext, accept an invalid transport parameter or overwrite a parameter sink on failure.
 /// oracle: RFC 9001 A.2–A.4, RFC 9000 §7.3 and §18.2, RFC 9221 §3; the empty-sink block.
 @test
 fn rfc9001_client_initial_parses() -> Result[(), ()] {
     client_vector()
     server_vector()
+    initial_packet_tag_room_and_delivery()
     retry_vector()
     invalid_parameter_vectors()
     parameter_sink_prefix()
