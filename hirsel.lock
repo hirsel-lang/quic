@@ -5,7 +5,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.1.0",
                 root: "sha256:b6d1d3d7d874d5b52da18e06d1849a47140833cc071ba9ae295b9b292e9f1eb5",
-                source: Store,
+                source: Git(url: "https://github.com/hirsel-lang/bitpack", rev: "5ff00efa6d3eda4a9b9acc9011947a9250e8f645"),
             ),
             edges: ["std@1"],
         )),
@@ -13,7 +13,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.0",
                 root: "sha256:487e37708a435831792249fbb1b836d2884008f931009d8a61659007a004f6dd",
-                source: Store,
+                source: Git(url: "https://github.com/hirsel-lang/iroh", rev: "16efcc4fada89d256c11546853962d6f0edac189", dir: Some("libs/multipath")),
             ),
             edges: ["std@1"],
         )),
@@ -21,7 +21,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.0",
                 root: "sha256:95c990d3922ec930b6bf64d65637e643009ac709acb30872d2a18e59beb05c80",
-                source: Store,
+                source: Git(url: "https://github.com/hirsel-lang/iroh", rev: "16efcc4fada89d256c11546853962d6f0edac189", dir: Some("libs/path_keys")),
             ),
             edges: ["std@1"],
         )),
