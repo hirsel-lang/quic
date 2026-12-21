@@ -115,6 +115,7 @@ fn staged_connection(
         return false
     }
     keep_alive_due(mut c, now)
+    download_probe_due(mut c, now)
     let limit = packet_limit(c, mtu)
     let handle = c.handle
     let peer = c.peer

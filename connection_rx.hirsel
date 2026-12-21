@@ -366,6 +366,7 @@ fn apply_packet_with(
     let mut r = take frame_reader
     let mut ack = false
     let mut dup_crypto = false
+    let mut download: Option[u64] = None
     let crypto_at = if kind == Initial {
         c.initial.crypto_in.at
     } else {
@@ -413,6 +414,9 @@ fn apply_packet_with(
                 }
             }
         }
+        if let Stream(stream: id, ..) = f {
+            download = Some(id)
+        }
         match apply_frame(
             mut c,
             now,
@@ -439,6 +443,11 @@ fn apply_packet_with(
     }
     let level = packet_level(kind)
     drain_tls(mut c, now, profiles, random, mtu, level, mut tickets, mut events)?
+    if let Some(id) = download {
+        if kind == OneRtt && c.rx_path == 0 && recovery.confirmed(c.recovery) {
+            note_download(mut c, id, now, opened.number)
+        }
+    }
     note_receive(mut c, now, level, opened.number, ack, ecn)
     if dup_crypto && kind == Handshake {
         early_handshake_resend(mut c)

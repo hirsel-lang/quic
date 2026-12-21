@@ -217,7 +217,7 @@ type Space {
     token: Bytes,
     challenge_out: Bytes,
     hold_data: bool,
-    /// Report a gap at the start of this space in an ack-eliciting packet.
+    /// Report a gap in an ack-eliciting packet.
     gap_ping: bool,
     /// A Handshake probe or keep-alive is due until an ack-eliciting packet commits.
     ping_owed: bool
@@ -284,6 +284,8 @@ pub opaque type Connection {
     /// Keep-alive interval in nanoseconds, zero when off.
     keep_alive: u64,
     keep_alive_at: Option[u64],
+    /// Client stream and wake time for one stalled download probe.
+    download_probe: Option[(u64, u64)],
     recovery: recovery.Recovery,
     wake: Option[u64],
     streams: Streams,
@@ -459,6 +461,7 @@ fn new_connection(
         idle_rearmed: false,
         keep_alive: 0,
         keep_alive_at: None,
+        download_probe: None,
         recovery: take rec,
         wake: None,
         streams: no_streams(path.stream_tie_order),

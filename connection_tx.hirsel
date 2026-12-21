@@ -465,6 +465,11 @@ fn fill_packet(
             if (probe || ping || (report_gap && ack)) && !eliciting && list.len(buf) < end {
                 if let Ok(()) = codec.write_frame(mut buf, Ping, b"") {
                     eliciting = true
+                    if report_gap && ack && kind == OneRtt && !server {
+                        // Fund a full PATH_CHALLENGE even when all prior
+                        // path credit has been spent (RFC 9000 §8.2.1).
+                        padding = order.min(BASE_MTU, limit)
+                    }
                 }
             }
         }
