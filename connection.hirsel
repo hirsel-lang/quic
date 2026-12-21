@@ -217,6 +217,8 @@ type Space {
     token: Bytes,
     challenge_out: Bytes,
     hold_data: bool,
+    /// Report a gap at the start of this space in an ack-eliciting packet.
+    gap_ping: bool,
     /// A keep-alive PING is owed: the next ack-eliciting packet of this space pays it.
     ping_owed: bool
 }

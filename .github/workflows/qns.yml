@@ -1,11 +1,11 @@
 # Law Q5: the QUIC Interop Runner's cases against quinn, quiche and msquic, with Hirsel as
-# server and as client. Nightly, and on changes to the endpoint or this workflow.
+# server and as client. Nightly, and on transport, endpoint or workflow changes.
 name: QUIC Interop Runner
 on:
   schedule:
     - cron: '17 3 * * *'
   push:
-    paths: [qns/**, hirsel.hdata, hirsel.lock, .github/workflows/qns.yml]
+    paths: ["*.hirsel", qns/**, hirsel.hdata, hirsel.lock, .github/workflows/qns.yml]
   workflow_dispatch:
 
 permissions:

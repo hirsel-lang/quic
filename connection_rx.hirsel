@@ -16,14 +16,34 @@ fn received_number(c: Connection, level: packet.Space, n: u64) -> bool {
 fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, ack: bool, ecn: u8) {
     match level {
         Initial => note_in_space(mut c.initial, now, number, ack, ecn, 0),
-        Handshake => note_in_space(mut c.encrypted, now, number, ack, ecn, 0),
+        Handshake => {
+            note_in_space(mut c.encrypted, now, number, ack, ecn, 0)
+            if let Server = c.side {
+                note_opening_gap(mut c.encrypted, number, ack)
+            }
+        },
         _ => {
             if c.rx_path != 0 {
                 note_extra_receive(mut c, now, number, ack, ecn)
             } else {
                 note_in_space(mut c.application, now, number, ack, ecn, c.ack_wait_ns)
+                if let Server = c.side {
+                    note_opening_gap(mut c.application, number, ack)
+                }
             }
         },
+    }
+}
+
+/// A lost Finished or first request can leave only ACKs arriving, with the
+/// client's PTO already backed off. Report the gap on a congestion-controlled
+/// PING, never an ACK-only reply (RFC 9000 §13.2.1). Only new packet numbers
+/// 1 through 3 can trigger this, up to RFC 9002 §6.1.1's packet threshold.
+fn note_opening_gap(mut s: Space, number: u64, eliciting: bool) {
+    if list.len(s.received) == 0 || s.received[0].smallest == 0 {
+        s.gap_ping = false
+    } else if !eliciting && number <= 3 && s.largest == Some(number) {
+        s.gap_ping = true
     }
 }
 
@@ -58,7 +78,7 @@ fn note_in_space(mut s: Space, now: u64, number: u64, ack: bool, ecn: u8, wait_n
         s.ack_staged = false
         let out_of_order = match previous {
             Some(last) => number != last + 1,
-            None => false,
+            None => number != 0,
         }
         if wait_ns == 0 || s.ack_pending || s.ack_due != None || out_of_order || ecn & 3 == 3 {
             s.ack_pending = true

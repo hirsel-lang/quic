@@ -74,6 +74,7 @@ fn new_space(ranges: u64) -> Result[Space, Capacity] {
         token: b"",
         challenge_out: b"",
         hold_data: false,
+        gap_ping: false,
         ping_owed: false,
     ))
 }
@@ -137,6 +138,7 @@ fn discard(mut s: Space) {
     s.token = b""
     s.challenge_out = b""
     s.hold_data = false
+    s.gap_ping = false
     s.ping_owed = false
 }
 

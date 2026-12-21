@@ -548,3 +548,90 @@ fn server_serves_a_request_that_overtook_the_clients_finished() -> Result[(), ()
     }
     fail("the server did not read the request that arrived before the client's Finished")
 }
+
+/// QNS 50821849462, Quinn client: the first request is lost but the client's ACK
+/// of HANDSHAKE_DONE arrives. RFC 9000 §13.2.1 forbids answering an ACK with
+/// another ACK alone. A bounded ack-eliciting response reports the missing
+/// packet, letting the client recover the request before its backed-off PTO.
+@test
+fn server_reports_the_gap_before_an_ack_only_packet() -> Result[(), ()] {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), q9_transport()),
+    ))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        q9_transport(),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    for d in drain_datagrams(mut client, 0) {
+        hand(mut server, 10 * MS, CLIENT_ADDR, d, mut at_server)
+    }
+    for d in drain_datagrams(mut server, 10 * MS) {
+        hand(mut client, 20 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    assert(connected(at_client))
+    let stream = result.unwrap(quic.open(mut client, ch, true))
+    let _ = result.unwrap(quic.write(mut client, ch, stream, b"GET /f\r\n", true))
+    let mut lost = false
+    for d in drain_datagrams(mut client, 20 * MS) {
+        let cut = short_start(d)
+        lost = lost || cut < list.len(d)
+        if cut > 0 {
+            hand(mut server, 30 * MS, CLIENT_ADDR, list.slice(d, 0, cut), mut at_server)
+        }
+    }
+    assert(lost && connected(at_server))
+    for d in drain_datagrams(mut server, 30 * MS) {
+        hand(mut client, 40 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    let replies = drain_datagrams(mut client, 40 * MS)
+    assert(list.len(replies) > 0)
+    for d in replies {
+        hand(mut server, 50 * MS, CLIENT_ADDR, d, mut at_server)
+    }
+    let (data, ack, _) = quic.received_frames(server)
+    assert(ack && !data)
+    let _ = drain_datagrams(mut server, 50 * MS)
+    // Lose the ACK of the client's connection IDs. Its next packet only
+    // acknowledges our PING, like Quinn's ACK after a lost request.
+    let sc = option.unwrap(connected_with(at_server, "h3"))
+    result.unwrap(quic.send_frames(mut server, sc, b"\x01"))
+    pipe(mut server, mut client, SERVER_ADDR, 51 * MS, mut at_client)
+    pipe(mut client, mut server, CLIENT_ADDR, 52 * MS, mut at_server)
+    let feedback = drain_datagrams(mut server, 52 * MS)
+    if list.len(feedback) == 0 {
+        fail("the server left the first request gap unreported")
+    }
+    for d in feedback {
+        hand(mut client, 60 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    let (_, reported, _) = quic.received_frames(client)
+    assert(reported)
+    let answer = drain_datagrams(mut client, 60 * MS)
+    if list.len(answer) == 0 {
+        fail("the gap report did not elicit a response")
+    }
+    for d in answer {
+        hand(mut server, 70 * MS, CLIENT_ADDR, d, mut at_server)
+    }
+    for event in at_server {
+        if let Readable(c: c, s: s, ..) = event {
+            let mut request: Bytes = list.with_capacity(64)
+            assert(result.unwrap(quic.read(mut server, c, s, mut request)))
+            assert(request == b"GET /f\r\n")
+            return Ok(())
+        }
+    }
+    fail("the gap report did not recover the lost request before the PTO")
+}
