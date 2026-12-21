@@ -549,6 +549,78 @@ fn server_serves_a_request_that_overtook_the_clients_finished() -> Result[(), ()
     fail("the server did not read the request that arrived before the client's Finished")
 }
 
+/// An ACK of the gap report can arrive before the client retransmits
+/// its first request. If that retransmission is lost, the server has
+/// nothing left in flight to drive recovery.
+@test
+fn first_request_gap_survives_an_ack_of_the_report() -> Result[(), ()] {
+    acked_gap_report(false)?
+    acked_gap_report(true)
+}
+
+fn acked_gap_report(lose_retry: bool) -> Result[(), ()] {
+    let (client0, server0, c, s) = key_pair()
+    let mut client = client0
+    let mut server = server0
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    // Put the request beyond the initial three packet numbers.
+    for _ in 0u64 .. 4 {
+        result.unwrap(quic.send_frames(mut client, c, b"\x01"))
+        pipe(mut client, mut server, CLIENT_ADDR, MS, mut se)
+        pipe(mut server, mut client, SERVER_ADDR, MS, mut ce)
+    }
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let _ = result.unwrap(quic.write(mut client, c, id, b"GET /f\r\n", true))
+    let now = 2 * MS
+    if list.len(drain_datagrams(mut client, now)) != 1 {
+        fail("expected one initial request")
+    }
+    result.unwrap(quic.send_frames(mut server, s, b"\x01"))
+    pipe(mut server, mut client, SERVER_ADDR, now, mut ce)
+    pipe(mut client, mut server, CLIENT_ADDR, now, mut se)
+    let due = now + quic.pto_ns(server, s)
+    let report = drain_datagrams(mut server, now)
+    if list.len(report) != 1 {
+        fail("missing first gap report")
+    }
+    hand(mut client, now, SERVER_ADDR, report[0], mut ce)
+    pipe(mut client, mut server, CLIENT_ADDR, now, mut se)
+    let (data, ack, _) = quic.received_frames(server)
+    if !ack || data {
+        fail("expected a standalone ACK of the report")
+    }
+    if !list.is_empty(drain_datagrams(mut server, now)) {
+        fail("server immediately answered the in-order ACK")
+    }
+    quic.timeout(mut client, mut ce, now + 2 * MS)
+    let retry = drain_datagrams(mut client, now + 2 * MS)
+    if list.is_empty(retry) {
+        fail("expected a request retransmission")
+    }
+    if lose_retry {
+        assert(list.is_empty(drain_datagrams(mut server, due - 1)))
+        let probe = drain_datagrams(mut server, due)
+        if list.len(probe) != 1 {
+            fail("ACK of the gap report stranded the first request")
+        }
+        hand(mut client, due + MS, SERVER_ADDR, probe[0], mut ce)
+        pipe(mut client, mut server, CLIENT_ADDR, due + 2 * MS, mut se)
+        pipe(mut server, mut client, SERVER_ADDR, due + 3 * MS, mut ce)
+        pipe(mut client, mut server, CLIENT_ADDR, due + 4 * MS, mut se)
+    } else {
+        for d in retry {
+            hand(mut server, now + 3 * MS, CLIENT_ADDR, d, mut se)
+        }
+        pipe(mut server, mut client, SERVER_ADDR, now + 4 * MS, mut ce)
+        assert(list.is_empty(drain_datagrams(mut server, due)))
+    }
+    let mut body: Bytes = list.with_capacity(32)
+    assert(result.unwrap(quic.read(mut server, s, id, mut body)))
+    assert(body == b"GET /f\r\n")
+    Ok(())
+}
+
 /// QNS 50821849462, Quinn client: the first request is lost but the client's ACK
 /// of HANDSHAKE_DONE arrives. RFC 9000 §13.2.1 forbids answering an ACK with
 /// another ACK alone. A bounded ack-eliciting response reports the missing

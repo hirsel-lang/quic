@@ -66,17 +66,19 @@ jobs:
           # The runner's compose file sets interface_name (Docker Engine >= 28.1); the
           # image's Moby engine is older, so it is replaced by Docker's own packages.
           sudo apt-get -qq remove -y moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc || true
-          sudo install -m 0755 -d /etc/apt/keyrings
+          # Only refresh the signed sources this job uses. Unrelated image
+          # feeds can be unavailable on individual hosted runners.
+          sudo install -m 0755 -d /etc/apt/keyrings /etc/apt/qns.d
+          sudo add-apt-repository --no-update -y ppa:wireshark-dev/stable
+          sudo find /etc/apt/sources.list.d -maxdepth 1 \( -name 'ubuntu.*' -o -name '*wireshark-dev*' \) \
+            -exec cp -t /etc/apt/qns.d/ {} +
           sudo curl --proto '=https' --tlsv1.2 -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
           echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" |
-            sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
-          sudo apt-get -qq update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+            sudo tee /etc/apt/qns.d/docker.list >/dev/null
+          sudo apt-get -o Dir::Etc::sourceparts=/etc/apt/qns.d -qq update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/etc/apt/qns.d -qq install -y \
+            docker-ce docker-ce-cli containerd.io docker-compose-plugin tshark
           docker version --format 'docker {{.Server.Version}}'
-          # The runner needs tshark >= 4.5; Ubuntu 24.04 ships 4.2.
-          sudo add-apt-repository -y ppa:wireshark-dev/stable
-          sudo apt-get -qq update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y tshark
           tshark --version | head -1
           git clone -q https://github.com/quic-interop/quic-interop-runner /tmp/ref-quic-interop-runner
           git -C /tmp/ref-quic-interop-runner checkout -q "$(sed -n "s/^RUNNER_COMMIT = '\(.*\)'$/\1/p" qns/run.py)"

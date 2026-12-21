@@ -48,11 +48,15 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
                 note_in_space(mut c.application, now, number, ack, ecn, c.ack_wait_ns)
                 if let Server = c.side {
                     note_opening_gap(mut c.application, number, ack)
-                    // A second gap can be a lost retransmission of the first
-                    // request. Give the ACK its own recovery timer. The next
-                    // in-order ACK cannot trigger another such exchange.
-                    if new_gap && c.streams.bidi_opened == 0 && c.streams.uni_opened == 0 {
+                    // A second gap can be a lost retransmission of the first request.
+                    if c.streams.bidi_opened != 0
+                        || c.streams.uni_opened != 0
+                        || list.is_empty(c.application.received)
+                        || c.application.received[0].smallest == 0 {
+                        c.request_probe_at = None
+                    } else if new_gap {
                         c.application.gap_ping = true
+                        c.request_probe_at = Some(deadline_after(now, recovery.pto(c.recovery)))
                     }
                 }
             }

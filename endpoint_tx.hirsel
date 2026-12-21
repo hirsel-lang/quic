@@ -115,6 +115,18 @@ fn staged_connection(
         return false
     }
     keep_alive_due(mut c, now)
+    if let Some(at) = c.request_probe_at {
+        // An ACK can retire the gap report before the lost request is
+        // retransmitted. Give that retransmission one PTO to arrive.
+        if now >= at {
+            c.request_probe_at = None
+            if c.streams.bidi_opened == 0
+                && c.streams.uni_opened == 0
+                && !recovery.has_eliciting_in_flight(c.recovery, recovery.APPLICATION) {
+                c.application.gap_ping = true
+            }
+        }
+    }
     download_probe_due(mut c, now)
     let limit = packet_limit(c, mtu)
     let handle = c.handle

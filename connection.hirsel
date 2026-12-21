@@ -284,6 +284,7 @@ pub opaque type Connection {
     /// Keep-alive interval in nanoseconds, zero when off.
     keep_alive: u64,
     keep_alive_at: Option[u64],
+    request_probe_at: Option[u64],
     download_probe: Option[DownloadProbe],
     recovery: recovery.Recovery,
     wake: Option[u64],
@@ -460,6 +461,7 @@ fn new_connection(
         idle_rearmed: false,
         keep_alive: 0,
         keep_alive_at: None,
+        request_probe_at: None,
         download_probe: None,
         recovery: take rec,
         wake: None,

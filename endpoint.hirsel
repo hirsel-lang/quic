@@ -496,6 +496,7 @@ fn wake_deadline(c: Connection) -> Option[u64] {
     first = earliest(first, c.release_due)
     if open_life(c) {
         first = earliest(first, c.keep_alive_at)
+        first = earliest(first, c.request_probe_at)
         if let Some(probe) = c.download_probe {
             first = earliest(first, Some(probe.at))
         }
