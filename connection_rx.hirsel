@@ -15,7 +15,16 @@ fn received_number(c: Connection, level: packet.Space, n: u64) -> bool {
 
 fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, ack: bool, ecn: u8) {
     match level {
-        Initial => note_in_space(mut c.initial, now, number, ack, ecn, 0),
+        Initial => {
+            note_in_space(mut c.initial, now, number, ack, ecn, 0)
+            // An ACK for ClientHello can arrive without ServerHello. Report
+            // the missing Initial while we still lack Handshake keys.
+            if let Client = c.side {
+                if let None = c.encrypted.receive {
+                    note_opening_gap(mut c.initial, number, ack)
+                }
+            }
+        },
         Handshake => {
             note_in_space(mut c.encrypted, now, number, ack, ecn, 0)
             if let Server = c.side {
@@ -26,17 +35,27 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
             if c.rx_path != 0 {
                 note_extra_receive(mut c, now, number, ack, ecn)
             } else {
+                let new_gap = match c.application.largest {
+                    Some(last) => number > last + 1,
+                    None => false,
+                }
                 note_in_space(mut c.application, now, number, ack, ecn, c.ack_wait_ns)
                 if let Server = c.side {
                     note_opening_gap(mut c.application, number, ack)
+                    // A second gap can be a lost retransmission of the first
+                    // request. Give the ACK its own recovery timer. The next
+                    // in-order ACK cannot trigger another such exchange.
+                    if new_gap && c.streams.bidi_opened == 0 && c.streams.uni_opened == 0 {
+                        c.application.gap_ping = true
+                    }
                 }
             }
         },
     }
 }
 
-/// A lost Finished or first request can leave only ACKs arriving, with the
-/// client's PTO already backed off. Report the gap on a congestion-controlled
+/// A lost ServerHello, Finished or first request can leave only ACKs arriving,
+/// with the peer's PTO backed off. Report the gap on a congestion-controlled
 /// PING, never an ACK-only reply (RFC 9000 §13.2.1). Only new packet numbers
 /// 1 through 3 can trigger this, up to RFC 9002 §6.1.1's packet threshold.
 fn note_opening_gap(mut s: Space, number: u64, eliciting: bool) {

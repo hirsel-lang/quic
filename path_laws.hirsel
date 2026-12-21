@@ -993,3 +993,49 @@ fn path_mtu_probe_waits_for_window_room() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// RFC 9000 §8.2.1, §9.3.1. A receiver in a one-way transfer can reveal
+/// its new port with only a short ACK. If the current batch is full, the
+/// first packet on that path must still carry a challenge within 3x credit.
+@test
+fn rebound_ack_keeps_its_challenge_ready() -> Result[(), ()] {
+    let (client0, server0, c, s) = key_pair()
+    let mut client = client0
+    let mut server = server0
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let _ = result.unwrap(quic.write(mut client, c, id, b"GET /f\r\n", true))
+    pipe(mut client, mut server, CLIENT_ADDR, 2 * MS, mut at_server)
+    let _ = result.unwrap(quic.write(mut server, s, id, b"first", false))
+    pipe(mut server, mut client, SERVER_ADDR, 3 * MS, mut at_client)
+    let acks = drain_datagrams(mut client, 4 * MS)
+    assert(list.len(acks) == 1 && list.len(acks[0]) < 400)
+    let moved = Addr(ip: CLIENT_ADDR.ip, port: 24103)
+    hand(mut server, 5 * MS, moved, acks[0], mut at_server)
+    let (peer, validated, _, _, _) = server_path(server, s)
+    assert(peer == moved && !validated)
+    let mut full: Bytes = list.with_capacity(1)
+    let mut outputs: List[quic.Output] = list.with_capacity(2)
+    let _ = quic.poll(mut server, mut full, mut outputs, 5 * MS)
+    quic.committed(mut server, 5 * MS, 0)
+    let retry = capture_to(mut server, 5 * MS)
+    if list.len(retry) != 1 {
+        fail("rebound ACK lost its PATH_CHALLENGE when the batch filled")
+    }
+    let (to, probe) = retry[0]
+    assert(to == moved && list.len(probe) <= 3 * list.len(acks[0]))
+    hand(mut client, 6 * MS, SERVER_ADDR, probe, mut at_client)
+    pipe(mut client, mut server, moved, 7 * MS, mut at_server)
+    let (current, ok, _, _, _) = server_path(server, s)
+    assert(current == moved && ok)
+    let _ = result.unwrap(quic.write(mut server, s, id, b"last", true))
+    for (addr, d) in capture_to(mut server, 8 * MS) {
+        assert(addr == moved)
+        hand(mut client, 9 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    let mut body: Bytes = list.with_capacity(32)
+    assert(result.unwrap(quic.read(mut client, c, id, mut body)))
+    assert(body == b"firstlast")
+    Ok(())
+}

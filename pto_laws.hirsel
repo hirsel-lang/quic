@@ -882,3 +882,53 @@ fn client_resends_finished_when_server_repeats_its_flight() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// RFC 9002 §6.2.2.1: after one delivered Initial, three lost server
+/// flights can exhaust the server's credit. The client's next backed-off
+/// PTO would fire after idle expiry. Reopen credit while there is time
+/// for the handshake, keeping both the original backoff and idle deadline.
+@test
+fn initial_reopens_credit_before_idle() -> Result[(), ()] {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), long_idle()),
+    ))
+    let mut client = qs3_client()
+    let _ = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        long_idle(),
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut sent: List[Bytes] = list.new()
+    for ms in [0u64, 999u64, 2997u64, 6993u64, 14985u64] {
+        quic.timeout(mut client, mut at_client, ms * MS)
+        let flight = drain_datagrams(mut client, ms * MS)
+        if ms == 14985 {
+            hand(mut server, 15000 * MS, CLIENT_ADDR, flight[0], mut at_server)
+        }
+    }
+    for ms in [15000u64, 15999u64, 17997u64] {
+        quic.timeout(mut server, mut at_server, ms * MS)
+        let _ = drain_datagrams(mut server, ms * MS)
+    }
+    let next = script_poll(mut client, 18000 * MS, mut sent)
+    if next >= 30000 * MS || next <= 18000 * MS {
+        fail("no client wakeup before idle expiry to reopen server credit")
+    }
+    quic.timeout(mut client, mut at_client, next)
+    let deadline = script_poll(mut client, next, mut sent)
+    assert(list.len(sent) == 1 && deadline == 30000 * MS)
+    hand(mut server, next + 15 * MS, CLIENT_ADDR, sent[0], mut at_server)
+    pipe(mut server, mut client, SERVER_ADDR, next + 30 * MS, mut at_client)
+    assert(connected(at_client))
+    Ok(())
+}

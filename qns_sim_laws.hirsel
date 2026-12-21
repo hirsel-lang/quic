@@ -555,6 +555,11 @@ fn server_serves_a_request_that_overtook_the_clients_finished() -> Result[(), ()
 /// packet, letting the client recover the request before its backed-off PTO.
 @test
 fn server_reports_the_gap_before_an_ack_only_packet() -> Result[(), ()] {
+    recover_first_request(false)?
+    recover_first_request(true)
+}
+
+fn recover_first_request(lose_retransmission: bool) -> Result[(), ()] {
     let mut server = result
         .unwrap(quic.endpoint(
         provide.random(17),
@@ -618,12 +623,32 @@ fn server_reports_the_gap_before_an_ack_only_packet() -> Result[(), ()] {
     }
     let (_, reported, _) = quic.received_frames(client)
     assert(reported)
-    let answer = drain_datagrams(mut client, 60 * MS)
+    let mut answer = drain_datagrams(mut client, 60 * MS)
     if list.len(answer) == 0 {
         fail("the gap report did not elicit a response")
     }
+    if lose_retransmission {
+        // The first retransmission is lost too. A later ACK exposes a new
+        // gap past the opening three packet numbers.
+        result.unwrap(quic.send_frames(mut server, sc, b"\x01"))
+        pipe(mut server, mut client, SERVER_ADDR, 65 * MS, mut at_client)
+        pipe(mut client, mut server, CLIENT_ADDR, 70 * MS, mut at_server)
+        let again = drain_datagrams(mut server, 70 * MS)
+        if list.len(again) == 0 {
+            fail("the server left the retransmission gap unreported")
+        }
+        for d in again {
+            hand(mut client, 85 * MS, SERVER_ADDR, d, mut at_client)
+        }
+        answer = drain_datagrams(mut client, 85 * MS)
+    }
+    let arrived = if lose_retransmission {
+        95 * MS
+    } else {
+        70 * MS
+    }
     for d in answer {
-        hand(mut server, 70 * MS, CLIENT_ADDR, d, mut at_server)
+        hand(mut server, arrived, CLIENT_ADDR, d, mut at_server)
     }
     for event in at_server {
         if let Readable(c: c, s: s, ..) = event {
@@ -718,4 +743,62 @@ fn handshake_ack_reports_lost_finished() -> Result[(), ()] {
         }
     }
     fail("buffered request was not delivered after Finished")
+}
+
+/// QNS 50825073851, Quinn server. An Initial containing only an ACK
+/// overtakes a lost ServerHello. Report this gap even though ClientHello
+/// was acknowledged, so the server can retransmit Initial CRYPTO on its
+/// loss timer (RFC 9002 §6.1.2) while its PTO would probe Handshake.
+@test
+fn client_reports_server_hello_gap_before_pto() -> Result[(), ()] {
+    let mut server = qs3_server(None)
+    let mut client = qs3_client()
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        q9_transport(),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    for d in drain_datagrams(mut client, 0) {
+        hand(mut server, 10 * MS, CLIENT_ADDR, d, mut at_server)
+    }
+    let lost = drain_datagrams(mut server, 10 * MS)
+    assert(list.len(lost) == 1 && holds(lost[0], Initial) && holds(lost[0], Handshake))
+    quic.initial_ping(mut client, ch)
+    pipe(mut client, mut server, CLIENT_ADDR, 30 * MS, mut at_server)
+    pipe(mut server, mut client, SERVER_ADDR, 40 * MS, mut at_client)
+    assert(!connected(at_client))
+    let feedback = drain_datagrams(mut client, 40 * MS)
+    if list.len(feedback) != 1 || !holds(feedback[0], Initial) || list.len(feedback[0]) < 1200 {
+        fail("missing padded Initial feedback for lost ServerHello")
+    }
+    hand(mut server, 50 * MS, CLIENT_ADDR, feedback[0], mut at_server)
+    // Its receipt elicits one ACK. A duplicate gap must not drive an
+    // unbounded exchange. Deliver only the resulting CRYPTO retransmission.
+    let _ = drain_datagrams(mut server, 50 * MS)
+    quic.timeout(mut server, mut at_server, 390 * MS)
+    let resent = drain_datagrams(mut server, 390 * MS)
+    if list.len(resent) == 0 || !holds(resent[0], Initial) {
+        fail("server did not recover its Initial before the first PTO")
+    }
+    for d in resent {
+        hand(mut client, 400 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    // Deliver the reordered Handshake part of the original flight.
+    let (_, cut) = kind_bytes(lost[0], Initial)
+    hand(
+        mut client,
+        410 * MS,
+        SERVER_ADDR,
+        list.slice(lost[0], cut, list.len(lost[0])),
+        mut at_client,
+    )
+    assert(connected(at_client))
+    Ok(())
 }

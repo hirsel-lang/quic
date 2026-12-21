@@ -479,6 +479,7 @@ fn timeout_deadline(c: Connection) -> Option[u64] {
     }
     if !amplification_blocked(c) {
         first = earliest(first, recovery.timer(c.recovery))
+        first = earliest(first, initial_credit_at(c))
     }
     earliest(first, paths_deadline(c))
 }

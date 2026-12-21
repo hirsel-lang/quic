@@ -678,6 +678,28 @@ fn settle(
     settle_mtu(mut c, now, index, acked, lost)
 }
 
+/// RFC 9002 §6.2.2.1: all three copies of the server flight can be lost.
+/// If backoff leaves no more PTO before idle expiry, allow one final
+/// congestion-controlled ClientHello with a base PTO left for the reply.
+fn initial_credit_at(c: Connection) -> Option[u64] {
+    if c.authenticated || c.early_resends != 0 || !open_life(c) {
+        return None
+    }
+    if let Server = c.side {
+        return None
+    }
+    let Some(end) = c.deadline else {
+        return None
+    }
+    let Some(at) = recovery.timer(c.recovery) else {
+        return None
+    }
+    if at < end || recovery.pto_count(c.recovery) == 0 {
+        return None
+    }
+    Some(end - order.min(end, recovery.pto(c.recovery)))
+}
+
 /// Run the loss detection timer when it is due (RFC 9002 A.9). Returns true when loss or
 /// PTO queued work that must be scheduled for transmission.
 fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
@@ -691,6 +713,14 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
         return false
     }
     if at > now {
+        if let Some(credit_at) = initial_credit_at(c) {
+            if now >= credit_at {
+                c.early_resends += 1
+                let end = c.initial.crypto_committed
+                owe(mut c.initial, 0, end)
+                return true
+            }
+        }
         return false
     }
     let mut lost = replace(mut c.ack_lost, list.new())

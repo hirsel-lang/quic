@@ -320,3 +320,13 @@ pub fn peer_path_offer(e: Endpoint, c: ConnectionHandle) -> Option[u32] {
         None => None,
     }
 }
+
+/// Elicit an Initial ACK without duplicating ClientHello. A normal PTO
+/// would also retransmit CRYPTO, triggering Hirsel's immediate server resend.
+pub fn initial_ping(mut e: Endpoint, c: ConnectionHandle) {
+    let i = option.unwrap(slot_at(e, c))
+    if let Some(mut conn) = e.connections[i] {
+        conn.initial.ping_owed = true
+    }
+    enqueue_ready(mut e, i)
+}

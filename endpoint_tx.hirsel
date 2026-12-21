@@ -17,9 +17,6 @@ fn space_wants_send(
     if s.ack_pending && !s.ack_staged {
         return true
     }
-    if level == 2 && list.len(s.challenge_out) > 0 && level_limit >= 1200 {
-        return true
-    }
     let can_elicit = !(server && level == 0 && level_limit < 1200)
     if (send || probe) && can_elicit {
         if probe
@@ -38,6 +35,12 @@ fn space_wants_send(
         }
     }
     false
+}
+
+/// A short packet from a rebound port may provide less credit than
+/// BASE_MTU. RFC 9000 §8.2.1 still allows an unpadded PATH_CHALLENGE.
+fn challenge_ready(c: Connection, room: u64) -> bool {
+    !c.early_send && list.len(c.application.challenge_out) > 0 && room >= path_reply_size(c)
 }
 
 fn level_wants_send(
@@ -60,7 +63,17 @@ fn level_wants_send(
     match level {
         0 => space_wants_send(c.initial, c.streams, 0, send, probe, false, server, level_limit),
         1 => space_wants_send(c.encrypted, c.streams, 1, send, probe, false, server, level_limit),
-        _ => space_wants_send(c.application, c.streams, 2, send, probe, done, server, level_limit),
+        _ => challenge_ready(c, level_limit)
+            || space_wants_send(
+                c.application,
+                c.streams,
+                2,
+                send,
+                probe,
+                done,
+                server,
+                level_limit,
+            ),
     }
 }
 
@@ -747,9 +760,6 @@ fn space_has_immediate_work(
     if s.ack_pending && level_limit >= 32 {
         return true
     }
-    if kind == OneRtt && list.len(s.challenge_out) > 0 && level_limit >= 1200 {
-        return true
-    }
     let can_elicit = !(server && kind == Initial && level_limit < 1200)
     if can_elicit && (can_send || s.probes > 0) {
         if s.probes > 0
@@ -774,7 +784,7 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
     }
     let limit = packet_limit(c, mtu)
     let room = amplification_room(c)
-    if has_path_reply(c, room) {
+    if has_path_reply(c, room) || challenge_ready(c, order.min(limit, room)) {
         return true
     }
     let can_send = c.wake == None && recovery.window_allows(c.recovery, 0, limit)
