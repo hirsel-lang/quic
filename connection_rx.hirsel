@@ -56,7 +56,11 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
                         c.request_probe_at = None
                     } else if new_gap {
                         c.application.gap_ping = true
-                        c.request_probe_at = Some(deadline_after(now, recovery.pto(c.recovery)))
+                        // Only an ACK-only gap suggests a missing request.
+                        // A partial DATAGRAM batch also skips packet numbers.
+                        if !ack {
+                            c.request_probe_at = Some(deadline_after(now, recovery.pto(c.recovery)))
+                        }
                     }
                 }
             }
