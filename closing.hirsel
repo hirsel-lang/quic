@@ -140,12 +140,18 @@ fn retire_closed(mut e: Endpoint, slot: u64, now: u64) -> bool {
         return false
     }
     let mut closed = false
-    if let Some(c) = e.connections[slot] {
+    if let Some(mut c) = e.connections[slot] {
         closed = !open_life(c)
     }
     if !closed {
         return false
     }
+    retire_connection(mut e, slot, now)
+}
+
+/// The cold half of `retire_closed`: moving the connection out needs a frame the size of
+/// a Connection, which the per-packet open check must not pay.
+fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
     let Some(take c) = replace(mut e.connections[slot], None) else {
         return false
     }
