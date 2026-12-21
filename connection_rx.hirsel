@@ -34,12 +34,12 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
             }
         },
         Handshake => {
-            let new_gap = c.encrypted.largest != None && advances_over_gap(c.encrypted, number)
+            let new_gap = advances_over_gap(c.encrypted, number)
             note_in_space(mut c.encrypted, now, number, ack, ecn, 0)
             if let Server = c.side {
                 note_opening_gap(mut c.encrypted, number, ack)
-                // A retransmitted Finished can be lost past the opening
-                // threshold. Report each new gap, never an in-order ACK.
+                // Every Finished can be lost before the first ACK arrives, at
+                // any packet number. Report each new gap, never an in-order ACK.
                 if new_gap && !ack && c.encrypted.largest == Some(number) {
                     c.encrypted.gap_ping = true
                 }

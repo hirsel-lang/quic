@@ -12,6 +12,16 @@ cannot decrypt without a key log come back `unsupported` from the runner; Hirsel
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
 run_endpoint.sh declines (exit 127) are `unsupported` too.
 
+Two peer faults fail a cell when the simulator drops the wrong packets. Both still count
+as failures:
+- msquic server, `rebind-addr`: if its PATH_CHALLENGE to the new address is lost, no later
+  packet that reaches the client carries another. After about 0.5 s it drops the connection
+  without a CONNECTION_CLOSE and answers with a stateless reset. RFC 9000 §8.2.4 recommends
+  waiting three times the larger of the current PTO and the new path's initial PTO, about 3 s.
+- quiche client, `handshakeloss`: with its Finished unacknowledged, every other PTO probes
+  only 1-RTT, which doubles the wait for the next Finished. RFC 9002 §6.2.1 forbids an
+  Application Data PTO before the handshake is confirmed.
+
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
 Usage: run.py run --scratch DIR --peer quinn|quiche|msquic [--roles server,client]

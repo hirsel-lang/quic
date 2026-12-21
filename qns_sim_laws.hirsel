@@ -740,18 +740,29 @@ fn recover_first_request(lose_retransmission: bool) -> Result[(), ()] {
 /// before the client's next PTO, without processing the request early.
 @test
 fn handshake_ack_reports_lost_finished() -> Result[(), ()] {
-    missing_finished(false, false)?
-    missing_finished(true, false)
+    missing_finished(false, false, false)?
+    missing_finished(true, false, false)
 }
 
 /// QNS 50851906294. A second lost Finished leaves a new Handshake
 /// packet number gap after the opening packet threshold (RFC 9002 §6.1.1).
 @test
 fn handshake_reports_a_second_lost_finished() -> Result[(), ()] {
-    missing_finished(false, true)
+    missing_finished(false, true, false)
 }
 
-fn missing_finished(lose_probe: bool, lose_finished_retry: bool) -> Result[(), ()] {
+/// QNS 50869753957, quiche client. Every Finished is lost until the first
+/// Handshake packet to arrive is an ACK numbered past the packet threshold.
+@test
+fn handshake_reports_a_gap_before_its_first_packet() -> Result[(), ()] {
+    missing_finished(false, false, true)
+}
+
+fn missing_finished(
+    lose_probe: bool,
+    lose_finished_retry: bool,
+    lose_every_finished: bool,
+) -> Result[(), ()] {
     let mut server = result
         .unwrap(quic.endpoint(
         provide.random(17),
@@ -818,6 +829,19 @@ fn missing_finished(lose_probe: bool, lose_finished_retry: bool) -> Result[(), (
         fail("missing compact Handshake probe for buffered request")
     }
     let mut at = arrive + 20 * MS
+    if lose_every_finished {
+        // Three PTOs number the ACK of the server's probe at least 4.
+        for _ in 0u64 .. 3 {
+            let mut lost: List[Bytes] = list.new()
+            let due = script_poll(mut client, at, mut lost)
+            assert(due > at)
+            quic.timeout(mut client, mut at_client, due)
+            let _ = script_poll(mut client, due, mut lost)
+            assert(!list.is_empty(lost) && holds(lost[0], Handshake))
+            at = due
+        }
+        at += 10 * MS
+    }
     hand(mut client, at, SERVER_ADDR, probes[0], mut at_client)
     if lose_probe {
         let lost = drain_datagrams(mut client, at)
