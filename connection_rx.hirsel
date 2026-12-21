@@ -16,12 +16,16 @@ fn received_number(c: Connection, level: packet.Space, n: u64) -> bool {
 fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, ack: bool, ecn: u8) {
     match level {
         Initial => {
+            let gap = advances_over_gap(c.initial, number)
             note_in_space(mut c.initial, now, number, ack, ecn, 0)
             // An ACK for ClientHello can arrive without ServerHello. Report
             // the missing Initial while we still lack Handshake keys.
             if let Client = c.side {
                 if let None = c.encrypted.receive {
                     note_opening_gap(mut c.initial, number, ack)
+                    if gap && !ack {
+                        c.initial.gap_ping = true
+                    }
                 }
             }
         },
@@ -35,10 +39,8 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
             if c.rx_path != 0 {
                 note_extra_receive(mut c, now, number, ack, ecn)
             } else {
-                let new_gap = match c.application.largest {
-                    Some(last) => number > last + 1,
-                    None => false,
-                }
+                let new_gap = c.application.largest != None
+                    && advances_over_gap(c.application, number)
                 note_in_space(mut c.application, now, number, ack, ecn, c.ack_wait_ns)
                 if let Server = c.side {
                     note_opening_gap(mut c.application, number, ack)
@@ -51,6 +53,13 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
                 }
             }
         },
+    }
+}
+
+fn advances_over_gap(s: Space, number: u64) -> bool {
+    match s.largest {
+        Some(last) => number > last + 1,
+        None => number > 0,
     }
 }
 
