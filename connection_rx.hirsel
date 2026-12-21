@@ -27,6 +27,10 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
                 } else if gap && !ack {
                     c.initial.gap_ping = true
                 }
+            } else if gap && ack && c.initial.crypto_in.at == 0 {
+                // Before a complete ClientHello there is no server flight
+                // to start a PTO. Keep the ACK on the loss timer (RFC 9002 §6.2.4).
+                c.initial.gap_ping = true
             }
         },
         Handshake => {

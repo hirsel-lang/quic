@@ -883,6 +883,55 @@ fn client_resends_finished_when_server_repeats_its_flight() -> Result[(), ()] {
     Ok(())
 }
 
+/// A client can probe with PING before it resends a lost ClientHello.
+/// Lose the first reply. The server must repeat the ACK on its own
+/// timer, within the credit from the single Initial it received.
+@test
+fn initial_probe_recovers_missing_client_hello() -> Result[(), ()] {
+    let mut server = qs3_server(None)
+    let mut client = qs3_client()
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        q9_transport(),
+    ))
+    let mut ce: List[quic.Event] = list.new()
+    let mut se: List[quic.Event] = list.new()
+    let _ = drain_datagrams(mut client, 0)
+    for i in 1u64 .. 4 {
+        quic.initial_ping(mut client, ch)
+        let probes = drain_datagrams(mut client, i * MS)
+        assert(list.len(probes) == 1 && list.len(probes[0]) == 1200)
+        if i == 3 {
+            hand(mut server, 10 * MS, CLIENT_ADDR, probes[0], mut se)
+        }
+    }
+    let lost = drain_datagrams(mut server, 10 * MS)
+    assert(list.len(lost) == 1 && holds(lost[0], Initial))
+    quic.timeout(mut server, mut se, 1009 * MS)
+    let recovery = drain_datagrams(mut server, 1009 * MS)
+    if list.is_empty(recovery) {
+        fail("lost ACK left the server silent before ClientHello")
+    }
+    let mut sent = list.len(lost[0])
+    for d in recovery {
+        assert(holds(d, Initial) && list.len(d) >= 1200)
+        sent += list.len(d)
+    }
+    assert(sent <= 3600 && !connected(se))
+    hand(mut client, 1019 * MS, SERVER_ADDR, recovery[0], mut ce)
+    pipe(mut client, mut server, CLIENT_ADDR, 1029 * MS, mut se)
+    pipe(mut server, mut client, SERVER_ADDR, 1039 * MS, mut ce)
+    pipe(mut client, mut server, CLIENT_ADDR, 1049 * MS, mut se)
+    assert(connected(ce) && connected(se))
+    Ok(())
+}
+
 /// The first ClientHello to reach the server is already a late probe.
 /// Lose its reply and the first probe. The second probe must complete
 /// the same handshake within the original three-datagram allowance.
