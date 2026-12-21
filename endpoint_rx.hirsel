@@ -247,7 +247,9 @@ fn receive_existing(
             if reason == PacketProtection && h.kind != ZeroRtt {
                 note_failed_open(mut c, now, h.kind, mut events)
             }
-            if reason == KeysUnavailable && h.kind != Initial && early_initial_resend(mut c) {
+            if reason == KeysUnavailable
+                && h.kind != Initial
+                && early_initial_resend(mut c, h.kind) {
                 wake_slot = true
             }
             if reason == KeysUnavailable
@@ -384,7 +386,7 @@ fn replay_held(mut e: Endpoint, i: u64, now: u64, mut events: List[Event]) {
 /// Initial CRYPTO at once rather than at its PTO, which doubles from 1 s while no RTT
 /// sample exists. Bounded per connection, so packets it cannot process never drive an
 /// endless exchange.
-fn early_initial_resend(mut c: Connection) -> bool {
+fn early_initial_resend(mut c: Connection, kind: codec.PacketKind) -> bool {
     if let Server = c.side {
         return false
     }
@@ -394,8 +396,18 @@ fn early_initial_resend(mut c: Connection) -> bool {
     if let Some(_) = c.encrypted.receive {
         return false
     }
-    c.early_resends += 1
     resend_unacked_crypto(mut c.initial)
+    if list.is_empty(c.initial.resend) {
+        // ClientHello may already be acknowledged. A Handshake without
+        // ServerHello still needs a fresh Initial ACK from the peer.
+        if kind != Handshake
+            || c.initial.largest == None
+            || recovery.has_eliciting_in_flight(c.recovery, recovery.INITIAL) {
+            return false
+        }
+        c.initial.gap_ping = true
+    }
+    c.early_resends += 1
     true
 }
 

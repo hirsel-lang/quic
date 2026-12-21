@@ -447,10 +447,8 @@ fn apply_packet_with(
     }
     let level = packet_level(kind)
     drain_tls(mut c, now, profiles, random, mtu, level, mut tickets, mut events)?
-    if let Some(id) = download {
-        if kind == OneRtt && c.rx_path == 0 && recovery.confirmed(c.recovery) {
-            note_download(mut c, id, now, opened.number)
-        }
+    if kind == OneRtt && c.rx_path == 0 && recovery.confirmed(c.recovery) {
+        note_download(mut c, download, now, opened.number)
     }
     note_receive(mut c, now, level, opened.number, ack, ecn)
     if dup_crypto && kind == Handshake {

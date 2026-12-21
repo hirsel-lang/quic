@@ -686,6 +686,13 @@ fn ack_frame(
         }
     }
     if done {
+        if !st.side_server && !uni(id) && local_stream(st, id) {
+            if let Some(r) = st.list[i].recv {
+                if r.highest == 0 && r.final_size == None {
+                    st.unanswered = Some(id)
+                }
+            }
+        }
         list.push(mut events, Acked(handle, StreamId(id)))
     }
     if send_done(st.list[i].send) {

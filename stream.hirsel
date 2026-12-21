@@ -208,6 +208,7 @@ type Streams {
     local_bidi_limit: u64,
     local_uni_limit: u64,
     local_bidi_opened: u64,
+    unanswered: Option[u64],
     local_uni_opened: u64,
     local_bidi_notice: StreamLimitNotice,
     local_uni_notice: StreamLimitNotice,
@@ -287,6 +288,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         local_bidi_limit: 0,
         local_uni_limit: 0,
         local_bidi_opened: 0,
+        unanswered: None,
         local_uni_opened: 0,
         local_bidi_notice: NoNotice,
         local_uni_notice: NoNotice,
@@ -601,7 +603,7 @@ fn gaps_after(runs: List[Run], at: u64, start: u64, end: u64) -> u64 {
     count
 }
 
-fn contiguous(r: Recv) -> u64 {
+fn contiguous(r: Recv) -> u64 noalloc {
     if list.len(r.runs) > 0 && r.runs[0].start <= r.read {
         return r.runs[0].end
     }

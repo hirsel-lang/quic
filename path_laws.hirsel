@@ -76,6 +76,64 @@ fn download_gap(reordered: bool) -> Result[(), ()] {
     Ok(())
 }
 
+/// A lost response can precede the very first STREAM byte. Later
+/// packets beyond the same missing offset do not advance the read.
+@test
+fn response_gap_waits_for_contiguous_progress() -> Result[(), ()] {
+    for tail in [false, true] {
+        let (client0, server0, c, s) = key_pair()
+        let mut client = client0
+        let mut server = server0
+        let mut se: List[quic.Event] = list.new()
+        let mut ce: List[quic.Event] = list.new()
+        let id = result.unwrap(quic.open(mut client, c, true))
+        let _ = result.unwrap(quic.write(mut client, c, id, b"GET /f\r\n", true))
+        pipe(mut client, mut server, CLIENT_ADDR, 2 * MS, mut se)
+        if tail {
+            pipe(mut server, mut client, SERVER_ADDR, 3 * MS, mut ce)
+        }
+        let _ = result.unwrap(quic.write(mut server, s, id, b"first", !tail))
+        let missing = capture(mut server, 3 * MS)
+        assert(list.len(missing) == 1)
+        if tail {
+            let _ = result.unwrap(quic.write(mut server, s, id, b"middle", false))
+        } else {
+            result.unwrap(quic.send_frames(mut client, c, b"\x01"))
+            pipe(mut client, mut server, CLIENT_ADDR, 4 * MS, mut se)
+        }
+        pipe(mut server, mut client, SERVER_ADDR, 8 * MS, mut ce)
+        let due = 8 * MS + quic.pto_ns(client, c)
+        let _ = capture(mut client, 9 * MS)
+        if tail {
+            let _ = result.unwrap(quic.write(mut server, s, id, b"last", true))
+            pipe(mut server, mut client, SERVER_ADDR, due - 2 * MS, mut ce)
+            let _ = capture(mut client, due - MS)
+        }
+        let probe = capture(mut client, due)
+        if list.len(probe) != 1 || list.len(probe[0]) < 1200 {
+            if tail {
+                fail("out-of-order STREAM postponed the same hole")
+            }
+            fail("missing first response left no recovery timer")
+        }
+        hand(mut server, due + MS, CLIENT_ADDR, probe[0], mut se)
+        let after = due + 2 * MS + quic.pto_ns(server, s)
+        quic.timeout(mut server, mut se, after)
+        pipe(mut server, mut client, SERVER_ADDR, after + MS, mut ce)
+        let mut body: Bytes = list.with_capacity(32)
+        assert(result.unwrap(quic.read(mut client, c, id, mut body)))
+        assert(
+            body
+                == if tail {
+                    b"firstmiddlelast"
+                } else {
+                    b"first"
+                },
+        )
+    }
+    Ok(())
+}
+
 /// RFC 9002 §7.2: min(10 × 1200, max(14720, 2 × 1200)) = 12000 bytes; §6.2.2: 333 ms.
 const FRESH_WINDOW: u64 = 12000
 

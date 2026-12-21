@@ -833,12 +833,23 @@ fn missing_server_hello(late_gap: bool) -> Result[(), ()] {
     if list.len(resent) == 0 || !holds(resent[0], Initial) {
         fail("server did not recover its Initial before the first PTO")
     }
+    let (_, cut) = kind_bytes(lost[0], Initial)
     let mut recovered = 400 * MS
     if late_gap {
-        // Lose the retransmission too. Its later ACK-only successor
-        // exposes the gap beyond the opening three packet numbers.
-        quic.initial_ping(mut client, ch)
-        pipe(mut client, mut server, CLIENT_ADDR, 400 * MS, mut at_server)
+        // Only the Handshake part arrives after the retransmitted
+        // ServerHello is lost. ClientHello was already acknowledged.
+        hand(
+            mut client,
+            395 * MS,
+            SERVER_ADDR,
+            list.slice(lost[0], cut, list.len(lost[0])),
+            mut at_client,
+        )
+        let probes = drain_datagrams(mut client, 395 * MS)
+        if list.len(probes) != 1 || !holds(probes[0], Initial) || list.len(probes[0]) < 1200 {
+            fail("no Initial probe after ClientHello was acknowledged but ServerHello was lost")
+        }
+        hand(mut server, 400 * MS, CLIENT_ADDR, probes[0], mut at_server)
         pipe(mut server, mut client, SERVER_ADDR, 410 * MS, mut at_client)
         let second = drain_datagrams(mut client, 410 * MS)
         assert(list.len(second) == 1 && holds(second[0], Initial))
@@ -853,7 +864,6 @@ fn missing_server_hello(late_gap: bool) -> Result[(), ()] {
         }
     }
     // Deliver the reordered Handshake part of the original flight.
-    let (_, cut) = kind_bytes(lost[0], Initial)
     hand(
         mut client,
         recovered + 10 * MS,

@@ -280,20 +280,68 @@ fn path_maintenance(mut c: Connection, now: u64) {
     }
 }
 
-/// Only watch a stream after a packet number gap. A busy receiver
-/// postpones the check until a PTO after its most recent STREAM.
-fn note_download(mut c: Connection, id: u64, now: u64, number: u64) {
+type DownloadProbe {
+    stream: u64,
+    offset: u64,
+    at: u64
+}
+
+fn download_hole(r: Recv) -> bool noalloc {
+    r.stop == None
+        && option.is_none(r.reset)
+        && (contiguous(r) < r.highest || (r.highest == 0 && r.final_size == None))
+}
+
+/// Before the first response byte a gap can be revealed by an ACK
+/// alone. Once bytes arrive, only contiguous progress moves the timer.
+fn note_download(mut c: Connection, data: Option[u64], now: u64, number: u64) {
     if let Server = c.side {
         return
     }
-    let stream = if advances_over_gap(c.application, number) {
-        id
-    } else if let Some((prior, _)) = c.download_probe {
-        prior
+    let gap = advances_over_gap(c.application, number)
+    let Some(id) = if let Some(stream) = data {
+        if c.streams.unanswered == Some(stream) {
+            c.streams.unanswered = None
+        }
+        data
+    } else if gap {
+        replace(mut c.streams.unanswered, None)
+    } else {
+        None
     } else {
         return
     }
-    c.download_probe = Some((stream, deadline_after(now, recovery.pto(c.recovery))))
+    let watching = match c.download_probe {
+        Some(p) => p.stream == id,
+        None => false,
+    }
+    if !gap && !watching {
+        return
+    }
+    let Some(i) = find(c.streams, id) else {
+        return
+    }
+    let Some(r) = c.streams.list[i].recv else {
+        return
+    }
+    let offset = contiguous(r)
+    if !download_hole(r) {
+        if watching {
+            c.download_probe = None
+        }
+        return
+    }
+    if let Some(p) = c.download_probe {
+        if watching && p.offset == offset {
+            return
+        }
+    }
+    c
+        .download_probe = Some(DownloadProbe(
+        stream: id,
+        offset: offset,
+        at: deadline_after(now, recovery.pto(c.recovery)),
+    ))
 }
 
 /// A lost validation challenge can strand a receiver sending only ACKs.
@@ -301,12 +349,13 @@ fn note_download(mut c: Connection, id: u64, now: u64, number: u64) {
 /// ack-eliciting packet is already keeping recovery active. A single
 /// congestion-controlled PING gives the peer fresh credit (RFC 9000 §8.1).
 fn download_probe_due(mut c: Connection, now: u64) {
-    let Some((id, at)) = c.download_probe else {
+    let Some(probe) = c.download_probe else {
         return
     }
-    if now < at {
+    if now < probe.at {
         return
     }
+    let id = probe.stream
     c.download_probe = None
     if recovery.has_eliciting_in_flight(c.recovery, recovery.APPLICATION) {
         return
@@ -315,7 +364,7 @@ fn download_probe_due(mut c: Connection, now: u64) {
         return
     }
     if let Some(r) = c.streams.list[i].recv {
-        if r.stop == None && option.is_none(r.reset) && contiguous(r) < r.highest {
+        if download_hole(r) && contiguous(r) == probe.offset {
             c.application.gap_ping = true
         }
     }
