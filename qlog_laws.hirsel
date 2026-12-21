@@ -1,0 +1,95 @@
+/// One packet as both ends can describe it.
+type Seen: key {
+    kind: codec.PacketKind,
+    number: u64,
+    dcid: Bytes,
+    size: u64,
+    frames: List[quic.QlogFrame]
+}
+
+fn sent(events: List[quic.QlogEvent]) -> List[Seen] {
+    let mut out: List[Seen] = list.new()
+    for e in events {
+        if let PacketSent(kind: k, number: n, dcid: d, size: z, frames: f, ..) = e {
+            list.push(mut out, Seen(kind: k, number: n, dcid: clone(d), size: z, frames: clone(f)))
+        }
+    }
+    out
+}
+
+fn received(events: List[quic.QlogEvent]) -> List[Seen] {
+    let mut out: List[Seen] = list.new()
+    for e in events {
+        if let PacketReceived(kind: k, number: n, dcid: d, size: z, frames: f, ..) = e {
+            list.push(mut out, Seen(kind: k, number: n, dcid: clone(d), size: z, frames: clone(f)))
+        }
+    }
+    out
+}
+
+/// Every packet `by` logged as received is one `from` logged as sent, field for field.
+fn all_sent(by: List[Seen], from: List[Seen]) -> u64 {
+    for r in by {
+        let mut found = false
+        for s in from {
+            if s == r {
+                found = true
+                break
+            }
+        }
+        if !found {
+            fail("a received packet does not match any packet its peer logged as sent")
+        }
+    }
+    list.len(by)
+}
+
+/// bug: qlog misreports a packet: the destination CID read from the wrong header offset,
+/// a committed packet matched to another sealed one, the size taken before padding or
+/// the tag, or frames summarised from the wrong bytes; or it misses the migration.
+/// oracle: both ends describe the same wire bytes, so every packet the server logs as
+/// received is one the client logged as sent, and the reverse; RFC 9000 §9.3 and §9.4
+/// make the first non-probing packet from a new IP a migration to a new path.
+@test
+fn qlog_ends_agree_across_a_rebind() -> Result[(), ()] {
+    let mut server = stream_server(key_transport())
+    let mut client = qs3_client()
+    result.unwrap(quic.set_qlog(mut server, Some(65536)))
+    result.unwrap(quic.set_qlog(mut client, Some(65536)))
+    let (c, s) = handshake_pair(mut client, mut server, key_transport())
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let _ = result.unwrap(quic.write(mut client, c, id, b"GET /f\r\n", true))
+    pipe(mut client, mut server, MOVED_CLIENT, 2 * MS, mut at_server)
+    for round in 0u64 .. 8 {
+        pipe(mut server, mut client, SERVER_ADDR, (3 + 2 * round) * MS, mut at_client)
+        pipe(mut client, mut server, MOVED_CLIENT, (4 + 2 * round) * MS, mut at_server)
+    }
+    let at_c = result.unwrap(quic.take_qlog(mut client, c))
+    let at_s = result.unwrap(quic.take_qlog(mut server, s))
+    assert(at_c.dropped == 0 && at_s.dropped == 0)
+    let into_server = all_sent(received(at_s.events), sent(at_c.events))
+    let into_client = all_sent(received(at_c.events), sent(at_s.events))
+    // The handshake alone carries Initial and Handshake packets both ways.
+    assert(into_server >= 3 && into_client >= 3)
+    let mut moves = 0u64
+    for e in at_s.events {
+        if let PathMigrated(from: f, to: t, new_path: fresh, ..) = e {
+            assert(f == CLIENT_ADDR && t == MOVED_CLIENT && fresh)
+            moves += 1
+        }
+    }
+    assert(moves == 1)
+    let mut kinds = 0u64
+    for e in at_c.events {
+        if let PacketSent(kind: Initial, ..) = e {
+            kinds |= 1
+        }
+        if let PacketSent(kind: OneRtt, ..) = e {
+            kinds |= 2
+        }
+    }
+    assert(kinds == 3)
+    Ok(())
+}

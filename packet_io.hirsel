@@ -252,7 +252,7 @@ fn seal_packet(
         if zeros != 0 {
             list.fill(mut out, zeros, 0)
         }
-        if !seal_number(mut s, mut keys, kind, start, body, mut out) {
+        if !seal_number(mut s, mut keys, kind, start, body, list.len(dest), mut out) {
             list.truncate(mut out, start)
             return None
         }
@@ -271,6 +271,7 @@ fn seal_in_place(
     kind: codec.PacketKind,
     start: u64,
     body: u64,
+    dcid_len: u64,
     min_size: u64,
     mut out: Bytes,
 ) -> Option[u64] {
@@ -289,7 +290,7 @@ fn seal_in_place(
         if zeros != 0 {
             list.fill(mut out, zeros, 0)
         }
-        if !seal_number(mut s, mut keys, kind, start, body, mut out) {
+        if !seal_number(mut s, mut keys, kind, start, body, dcid_len, mut out) {
             list.truncate(mut out, start)
             return None
         }
@@ -318,9 +319,11 @@ fn seal_number(
     kind: codec.PacketKind,
     start: u64,
     body: u64,
+    dcid_len: u64,
     mut out: Bytes,
 ) -> bool {
     let number = s.next
+    log_sealed(mut s, kind, start, body, dcid_len, out)
     let m = match s.send {
         Some(Sealing(mut own)) => {
             if let Error(_) = packet.seal(mut own.sealer, number, mut out, start, body, b"") {

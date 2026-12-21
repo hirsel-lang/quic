@@ -29,7 +29,7 @@ jobs:
           hirsel build qns --frozen --package-store vendor --set build.root_limit=1073741824
           --grant Clock --grant Random --grant Stdout
           --grant 'Net=UdpBind 0.0.0.0/0 1-65535;UdpSend 0.0.0.0/0 1-65535'
-          --dir /www --dir /downloads --dir /hq -o qns/endpoint
+          --dir /www --dir /downloads --dir /hq --dir /logs/qlog -o qns/endpoint
       - name: Build the native result checker
         run: hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
       - uses: actions/upload-artifact@v4

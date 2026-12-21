@@ -541,6 +541,7 @@ fn admit(
             c.reset = reset_token(e.config.reset_key, c.local_id)
             c.handle = handle
             c.keep_alive = e.keep_alive
+            start_qlog(mut c, e.qlog)
             c.path_offer = e.max_paths
             c.nat = e.nat
             if retried {

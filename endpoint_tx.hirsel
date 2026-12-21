@@ -1011,6 +1011,7 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
                                 e.staged_frames,
                             )
                         }
+                        log_committed(mut c, now, kind, path, to, p.number)
                         if path != 0 {
                             commit_path_packet(mut c, now, path, p, e.staged_frames)
                         } else if commit_packet(

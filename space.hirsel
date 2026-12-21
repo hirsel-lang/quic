@@ -76,6 +76,7 @@ fn new_space(ranges: u64) -> Result[Space, Capacity] {
         hold_data: false,
         gap_ping: false,
         ping_owed: false,
+        sealed: None,
     ))
 }
 

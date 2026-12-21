@@ -162,6 +162,9 @@ fn new_extra_path(
     space.receive = Some(ReceivePath(key_path))
     space.send = Some(SendPath(key_path))
     space.hold_data = true
+    if qlog_on(c) {
+        space.sealed = Some(list.new())
+    }
     let server = match c.side {
         Server => true,
         Client => false,

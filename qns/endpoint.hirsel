@@ -8,7 +8,8 @@
 //   endpoint client TESTCASE IP PORT NAME PIN NAME...
 //     fetches each name into /downloads over one connection, or one connection per name
 //     for `multiconnect`, pinning the server's leaf by its SHA-256 (QUIC-3).
-// Directory grants, in order: /www, /downloads, /hq.
+// Directory grants, in order: /www, /downloads, /hq, /logs/qlog (the runner's QLOGDIR,
+// where <role>.sqlog collects each connection's qlog events).
 const SECOND: u64 = 1000000000
 
 const ALPN: String = "hq-interop"
@@ -223,6 +224,282 @@ fn write_pending(mut e: quic.Endpoint, mut exchanges: List[Exchange]) {
     }
 }
 
+/// Undrained qlog events each connection keeps between drives.
+const QLOG_EVENTS: u64 = 65536
+
+/// One endpoint's qlog trace: JSON-SEQ (RFC 7464) in the qlog 0.3 main schema, one
+/// record per event, each tagged with its connection's group_id. Frame summaries and
+/// connection IDs only: the quic library records no keys (TLS-8).
+type Trace {
+    file: Option[HostFile],
+    base: u64,
+    conns: List[quic.ConnectionHandle]
+}
+
+fn open_trace(qlog: Dir, role: String, base: u64) -> Trace waits {
+    let mut name = string.from(role)
+    string.push(mut name, ".sqlog")
+    let file = match std.file.open(qlog, name, Write) {
+        Ok(take f) => Some(take f),
+        Error(_) => None,
+    }
+    let mut t = Trace(file: file, base: base, conns: list.new())
+    let mut head = string.from("\u{1e}{\"qlog_version\":\"0.3\",\"qlog_format\":\"JSON-SEQ\",")
+    string.push(mut head, "\"trace\":{\"vantage_point\":{\"type\":\"")
+    string.push(mut head, role)
+    string.push(mut head, "\"},\"common_fields\":{\"time_format\":\"relative\",")
+    string.push(mut head, "\"reference_time\":0}}}\n")
+    emit(mut t, head)
+    t
+}
+
+fn emit(mut t: Trace, text: String) waits {
+    let mut failed = false
+    if let Some(mut f) = t.file {
+        if let Error(_) = std.file.write_all(mut f, string.as_bytes(text)) {
+            failed = true
+        }
+    }
+    if failed {
+        t.file = None
+    }
+}
+
+fn group(mut t: Trace, c: quic.ConnectionHandle) -> u64 {
+    for i in 0u64 .. list.len(t.conns) {
+        if t.conns[i] == c {
+            return i
+        }
+    }
+    list.push(mut t.conns, c)
+    list.len(t.conns) - 1
+}
+
+fn push_addr(mut out: String, a: Addr) {
+    string.push(mut out, "\"")
+    std.net.push_ip(mut out, a.ip)
+    string.push(mut out, ":\(a.port)\"")
+}
+
+fn push_time(mut out: String, at: u64, base: u64) {
+    let us = if at > base {
+        (at - base) / 1000
+    } else {
+        0u64
+    }
+    let frac = us % 1000
+    let pad = if frac < 10 {
+        "00"
+    } else if frac < 100 {
+        "0"
+    } else {
+        ""
+    }
+    string.push(mut out, "\(us / 1000).\(pad)\(frac)")
+}
+
+fn packet_type(k: quic.codec.PacketKind) -> String {
+    match k {
+        Initial => "initial",
+        ZeroRtt => "0RTT",
+        Handshake => "handshake",
+        _ => "1RTT",
+    }
+}
+
+fn push_frame(mut out: String, f: quic.QlogFrame) {
+    match f {
+        Padding(n) => string.push(mut out, "{\"frame_type\":\"padding\",\"length\":\(n)}"),
+        Ping => string.push(mut out, "{\"frame_type\":\"ping\"}"),
+        Ack(largest: l, ranges: r, delay: d, ecn: e) => {
+            string.push(mut out, "{\"frame_type\":\"ack\",\"largest_acknowledged\":\(l),")
+            string.push(mut out, "\"range_count\":\(r),\"ack_delay_raw\":\(d),\"ecn\":\(e)}")
+        },
+        ResetStream(stream: s, code: c, final_size: z) => {
+            string.push(mut out, "{\"frame_type\":\"reset_stream\",\"stream_id\":\(s),")
+            string.push(mut out, "\"error_code\":\(c),\"final_size\":\(z)}")
+        },
+        StopSending(stream: s, code: c) => {
+            string.push(
+                mut out, "{\"frame_type\":\"stop_sending\",\"stream_id\":\(s),\"error_code\":\(c)}",
+            )
+        },
+        Crypto(offset: o, len: l) => {
+            string.push(mut out, "{\"frame_type\":\"crypto\",\"offset\":\(o),\"length\":\(l)}")
+        },
+        NewToken(len: l) => string.push(mut out, "{\"frame_type\":\"new_token\",\"length\":\(l)}"),
+        Stream(stream: s, offset: o, len: l, fin: fin) => {
+            string.push(mut out, "{\"frame_type\":\"stream\",\"stream_id\":\(s),\"offset\":\(o),")
+            string.push(mut out, "\"length\":\(l),\"fin\":\(fin)}")
+        },
+        MaxData(n) => string.push(mut out, "{\"frame_type\":\"max_data\",\"maximum\":\(n)}"),
+        MaxStreamData(stream: s, limit: l) => {
+            string.push(
+                mut out, "{\"frame_type\":\"max_stream_data\",\"stream_id\":\(s),\"maximum\":\(l)}",
+            )
+        },
+        MaxStreams(bidi: b, limit: l) => {
+            string.push(
+                mut out, "{\"frame_type\":\"max_streams\",\"bidirectional\":\(b),\"maximum\":\(l)}",
+            )
+        },
+        DataBlocked(n) => string.push(mut out, "{\"frame_type\":\"data_blocked\",\"limit\":\(n)}"),
+        StreamDataBlocked(stream: s, limit: l) => {
+            string.push(
+                mut out, "{\"frame_type\":\"stream_data_blocked\",\"stream_id\":\(s),\"limit\":\(l)}",
+            )
+        },
+        StreamsBlocked(bidi: b, limit: l) => {
+            string.push(
+                mut out, "{\"frame_type\":\"streams_blocked\",\"bidirectional\":\(b),\"limit\":\(l)}",
+            )
+        },
+        NewConnectionId(sequence: q, retire_prior_to: r, id: id) => {
+            string.push(mut out, "{\"frame_type\":\"new_connection_id\",\"sequence_number\":\(q),")
+            string.push(mut out, "\"retire_prior_to\":\(r),\"connection_id\":\"")
+            std.hex.encode_to(mut out, id)
+            string.push(mut out, "\"}")
+        },
+        RetireConnectionId(q) => {
+            string.push(
+                mut out, "{\"frame_type\":\"retire_connection_id\",\"sequence_number\":\(q)}",
+            )
+        },
+        PathChallenge(d) => {
+            string.push(mut out, "{\"frame_type\":\"path_challenge\",\"data\":\"")
+            std.hex.encode_to(mut out, d)
+            string.push(mut out, "\"}")
+        },
+        PathResponse(d) => {
+            string.push(mut out, "{\"frame_type\":\"path_response\",\"data\":\"")
+            std.hex.encode_to(mut out, d)
+            string.push(mut out, "\"}")
+        },
+        ConnectionClose(application: a, code: c, frame_type: t) => {
+            let space = if a {
+                "application"
+            } else {
+                "transport"
+            }
+            string.push(
+                mut out, "{\"frame_type\":\"connection_close\",\"error_space\":\"\(space)\",",
+            )
+            string.push(mut out, "\"raw_error_code\":\(c),\"trigger_frame_type\":\(t)}")
+        },
+        HandshakeDone => string.push(mut out, "{\"frame_type\":\"handshake_done\"}"),
+        ResetStreamAt(stream: s, code: c, final_size: z, reliable_size: r) => {
+            string.push(mut out, "{\"frame_type\":\"reset_stream_at\",\"stream_id\":\(s),")
+            string.push(mut out, "\"error_code\":\(c),\"final_size\":\(z),\"reliable_size\":\(r)}")
+        },
+        Datagram(len: l) => string.push(mut out, "{\"frame_type\":\"datagram\",\"length\":\(l)}"),
+        Extension(
+            t,
+        ) => string.push(mut out, "{\"frame_type\":\"unknown\",\"raw_frame_type\":\(t)}"),
+        Malformed(
+            at: a,
+        ) => string.push(mut out, "{\"frame_type\":\"unknown\",\"malformed_at\":\(a)}"),
+    }
+}
+
+fn push_packet(
+    mut out: String,
+    name: String,
+    k: quic.codec.PacketKind,
+    number: u64,
+    path: u32,
+    addr_key: String,
+    addr: Addr,
+    dcid: Bytes,
+    size: u64,
+    frames: List[quic.QlogFrame],
+) {
+    string.push(mut out, "\"name\":\"transport:\(name)\",\"data\":{\"header\":{")
+    string.push(
+        mut out, "\"packet_type\":\"\(packet_type(k))\",\"packet_number\":\(number),\"dcid\":\"",
+    )
+    std.hex.encode_to(mut out, dcid)
+    string.push(mut out, "\"},\"raw\":{\"length\":\(size)},\"path_id\":\(path),\"\(addr_key)\":")
+    push_addr(mut out, addr)
+    string.push(mut out, ",\"frames\":[")
+    for i in 0u64 .. list.len(frames) {
+        if i > 0 {
+            string.push(mut out, ",")
+        }
+        push_frame(mut out, frames[i])
+    }
+    string.push(mut out, "]}")
+}
+
+/// Append the connection's undrained events to the trace.
+fn drain_qlog(mut t: Trace, mut e: quic.Endpoint, c: quic.ConnectionHandle) waits {
+    let Ok(batch) = quic.take_qlog(mut e, c) else {
+        return
+    }
+    let g = group(mut t, c)
+    let mut text = string.new()
+    if batch.dropped > 0 {
+        string.push(
+            mut text, "\u{1e}{\"time\":0,\"group_id\":\"\(g)\",\"name\":\"hirsel:events_dropped\",",
+        )
+        string.push(mut text, "\"data\":{\"count\":\(batch.dropped)}}\n")
+    }
+    for ev in batch.events {
+        string.push(mut text, "\u{1e}{\"time\":")
+        match ev {
+            PacketSent(
+                at: at,
+                kind: k,
+                number: n,
+                path: p,
+                to: to,
+                dcid: d,
+                size: z,
+                frames: f,
+            ) => {
+                push_time(mut text, at, t.base)
+                string.push(mut text, ",\"group_id\":\"\(g)\",")
+                push_packet(mut text, "packet_sent", k, n, p, "to", to, d, z, f)
+            },
+            PacketReceived(
+                at: at,
+                kind: k,
+                number: n,
+                path: p,
+                from: from,
+                dcid: d,
+                size: z,
+                frames: f,
+            ) => {
+                push_time(mut text, at, t.base)
+                string.push(mut text, ",\"group_id\":\"\(g)\",")
+                push_packet(mut text, "packet_received", k, n, p, "from", from, d, z, f)
+            },
+            PathMigrated(at: at, from: from, to: to, new_path: fresh) => {
+                push_time(mut text, at, t.base)
+                string.push(mut text, ",\"group_id\":\"\(g)\",\"name\":\"transport:migration\",")
+                string.push(mut text, "\"data\":{\"new_path\":\(fresh),\"from\":")
+                push_addr(mut text, from)
+                string.push(mut text, ",\"to\":")
+                push_addr(mut text, to)
+                string.push(mut text, "}")
+            },
+            PathAbandoned(at: at, from: from, to: to) => {
+                push_time(mut text, at, t.base)
+                string.push(
+                    mut text, ",\"group_id\":\"\(g)\",\"name\":\"transport:path_abandoned\",",
+                )
+                string.push(mut text, "\"data\":{\"from\":")
+                push_addr(mut text, from)
+                string.push(mut text, ",\"to\":")
+                push_addr(mut text, to)
+                string.push(mut text, "}")
+            },
+        }
+        string.push(mut text, "}\n")
+    }
+    emit(mut t, text)
+}
+
 /// Bind UDP: the server on 443, the client on any port.
 /// The interop log's account of why a connection ended before its downloads finished.
 fn closed_reason(reason: quic.CloseReason) -> String {
@@ -283,6 +560,7 @@ fn serve(
     out: Stdout,
     www: Dir,
     hq: Dir,
+    qlog: Dir,
     testcase: String,
     count: u64,
 ) -> Result[(), Exit] waits {
@@ -294,6 +572,8 @@ fn serve(
     )
     let mut e = result
         .unwrap(quic.endpoint(r, endpoint_config(r, testcase == "retry"), take profiles))
+    result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
+    let mut trace = open_trace(qlog, "server", host.mono_ns(clock))
     let mut socket = bind(n, out, 443)
     say(out, "listening 443")
     let mut exchanges: List[Exchange] = list.new()
@@ -307,7 +587,10 @@ fn serve(
         }
         for event in events {
             match event {
-                Connected(c: c, ..) => say(out, "connected"),
+                Connected(c: c, ..) => {
+                    let _ = group(mut trace, c)
+                    say(out, "connected")
+                },
                 Opened(c: c, s: s, ..) => {
                     if find(exchanges, c, s) == None {
                         list.push(
@@ -374,6 +657,10 @@ fn serve(
             }
         }
         list.clear(mut events)
+        let conns = clone(trace.conns)
+        for c in conns {
+            drain_qlog(mut trace, mut e, c)
+        }
         write_pending(mut e, mut exchanges)
         let mut i = list.len(exchanges)
         while i > 0 {
@@ -393,6 +680,7 @@ fn fetch(
     clock: Clock,
     out: Stdout,
     downloads: Dir,
+    mut trace: Trace,
     to: Addr,
     take server: String,
     pin: String,
@@ -408,6 +696,7 @@ fn fetch(
         None,
         transport(false),
     ))
+    let _ = group(mut trace, c)
     let mut exchanges: List[Exchange] = list.with_capacity(list.len(names))
     for name in names {
         let mut request = string.from("GET /")
@@ -438,6 +727,7 @@ fn fetch(
         ) = quic.drive(mut e, clock, mut socket, mut events, host.mono_ns(clock) + SECOND) {
             say(out, "udp error")
         }
+        drain_qlog(mut trace, mut e, c)
         for event in events {
             match event {
                 Connected(..) => {
@@ -498,6 +788,7 @@ fn fetch(
     quic.close(mut e, c, 0, b"")
     // Send the CONNECTION_CLOSE before the next connection or the exit.
     let _ = quic.drive(mut e, clock, mut socket, mut events, host.mono_ns(clock))
+    drain_qlog(mut trace, mut e, c)
     Ok(())
 }
 
@@ -508,6 +799,7 @@ fn client(
     r: Random,
     out: Stdout,
     downloads: Dir,
+    qlog: Dir,
     testcase: String,
 ) -> Result[(), Exit] waits {
     let ip = match std.net.parse_ip(argument(a, 2)) {
@@ -519,6 +811,8 @@ fn client(
     let server = argument(a, 4)
     let pin = argument(a, 5)
     let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
+    result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
+    let mut trace = open_trace(qlog, "client", host.mono_ns(clock))
     let mut socket = bind(n, out, 0)
     let mut names: List[String] = list.new()
     for i in 6u64 .. args.len(a) {
@@ -528,11 +822,11 @@ fn client(
         for name in names {
             let mut one: List[String] = list.with_capacity(1)
             list.push(mut one, string.from(name))
-            fetch(mut e, mut socket, clock, out, downloads, to, clone(server), pin, one)?
+            fetch(mut e, mut socket, clock, out, downloads, mut trace, to, clone(server), pin, one)?
         }
         return Ok(())
     }
-    fetch(mut e, mut socket, clock, out, downloads, to, take server, pin, names)
+    fetch(mut e, mut socket, clock, out, downloads, mut trace, to, take server, pin, names)
 }
 
 pub fn main(
@@ -544,12 +838,13 @@ pub fn main(
     www: Dir,
     downloads: Dir,
     hq: Dir,
+    qlog: Dir,
 ) -> Result[(), Exit] waits {
     let role = argument(a, 0)
     let testcase = argument(a, 1)
     if role == "server" {
         let count: u64 = result.unwrap(int.parse(argument(a, 2)))
-        return serve(n, clock, r, out, www, hq, testcase, count)
+        return serve(n, clock, r, out, www, hq, qlog, testcase, count)
     }
-    client(a, n, clock, r, out, downloads, testcase)
+    client(a, n, clock, r, out, downloads, qlog, testcase)
 }

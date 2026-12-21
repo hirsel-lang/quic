@@ -170,6 +170,8 @@ pub opaque type Endpoint {
     address_token_life: Option[u64],
     /// Keep-alive interval in nanoseconds given to new connections, zero when off.
     keep_alive: u64,
+    /// The qlog capacity given to new connections, zero when off (qlog.hirsel).
+    qlog: u64,
     /// The multipath offer given to new connections, zero when off.
     max_paths: u32,
     nat: NatOffer,
@@ -325,6 +327,7 @@ pub fn endpoint(
         config: take c,
         address_token_life: None,
         keep_alive: 0,
+        qlog: 0,
         max_paths: 0,
         nat: NatOffer(addresses: 0, pending: 0),
         tickets: None,
@@ -834,6 +837,7 @@ fn dial(
         return Error(Config)
     }
     c.keep_alive = e.keep_alive
+    start_qlog(mut c, e.qlog)
     c.path_offer = e.max_paths
     c.nat = e.nat
     c.initial.token = take incoming_token

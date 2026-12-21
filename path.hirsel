@@ -55,12 +55,15 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
         settle_path(mut c)
         return
     }
-    if from.ip != c.peer.ip {
+    let new_path = from.ip != c.peer.ip
+    if new_path {
         reset_mtu(mut c, BASE_MTU)
         recovery.new_path(mut c.recovery)
     } else {
         reset_mtu(mut c, c.mtu.size)
     }
+    let old = c.peer
+    qlog_push(mut c, PathMigrated(at: now, from: old, to: from, new_path: new_path))
     c.peer = from
     c.validated = false
     c.path_received = arrived
@@ -275,6 +278,8 @@ fn path_maintenance(mut c: Connection, now: u64) {
     }
     if let Some(prior) = give_up {
         reset_mtu(mut c, c.mtu.size)
+        let left = c.peer
+        qlog_push(mut c, PathAbandoned(at: now, from: left, to: prior))
         c.peer = prior
         settle_path(mut c)
     }

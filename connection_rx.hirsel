@@ -574,6 +574,7 @@ fn accept_packet(
     if h.kind == OneRtt {
         c.early_receive = None
     }
+    log_received(mut c, now, h, opened.number, wire, plain, from)
     match apply_packet(
         mut c,
         now,

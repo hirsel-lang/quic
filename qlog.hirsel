@@ -1,0 +1,362 @@
+//! A qlog-style record of what a connection sent and received: packet numbers, packet
+//! types, destination connection IDs, frame summaries and path changes (D-NW-QUIC-QLOG).
+//! It never holds keys, secrets or stateless reset tokens (TLS-8): a NEW_CONNECTION_ID
+//! summary keeps the sequence numbers and the ID and drops the token, and frame
+//! payloads appear only as offsets and lengths. Off by default; `set_qlog` turns it on for
+//! connections an endpoint opens or accepts afterwards.
+
+/// One frame as qlog shows it.
+pub type QlogFrame: key =
+    Padding(u64)
+    | Ping
+    | Ack(largest: u64, ranges: u64, delay: u64, ecn: bool)
+    | ResetStream(stream: u64, code: u64, final_size: u64)
+    | StopSending(stream: u64, code: u64)
+    | Crypto(offset: u64, len: u64)
+    | NewToken(len: u64)
+    | Stream(stream: u64, offset: u64, len: u64, fin: bool)
+    | MaxData(u64)
+    | MaxStreamData(stream: u64, limit: u64)
+    | MaxStreams(bidi: bool, limit: u64)
+    | DataBlocked(u64)
+    | StreamDataBlocked(stream: u64, limit: u64)
+    | StreamsBlocked(bidi: bool, limit: u64)
+    | NewConnectionId(sequence: u64, retire_prior_to: u64, id: Bytes)
+    | RetireConnectionId(u64)
+    | PathChallenge(Bytes)
+    | PathResponse(Bytes)
+    | ConnectionClose(application: bool, code: u64, frame_type: u64)
+    | HandshakeDone
+    | ResetStreamAt(stream: u64, code: u64, final_size: u64, reliable_size: u64)
+    | Datagram(len: u64)
+    /// A multipath or NAT traversal extension frame, by its type.
+    | Extension(u64)
+    /// The rest of the payload did not parse; `at` is its offset.
+    | Malformed(at: u64)
+
+/// `path` is the multipath path ID; 0 is the connection's primary path, which follows
+/// the peer across migrations (`PathMigrated`).
+pub type QlogEvent: key =
+    PacketSent(
+        at: u64,
+        kind: codec.PacketKind,
+        number: u64,
+        path: u32,
+        to: Addr,
+        dcid: Bytes,
+        size: u64,
+        frames: List[QlogFrame],
+    )
+    | PacketReceived(
+        at: u64,
+        kind: codec.PacketKind,
+        number: u64,
+        path: u32,
+        from: Addr,
+        dcid: Bytes,
+        size: u64,
+        frames: List[QlogFrame],
+    )
+    /// RFC 9000 §9.3: the peer's newest non-probing packet came from `to`. With
+    /// `new_path`, more than the port changed and congestion state starts over (§9.4).
+    | PathMigrated(at: u64, from: Addr, to: Addr, new_path: bool)
+    /// The new address never answered its PATH_CHALLENGE; sending returns to `to`.
+    | PathAbandoned(at: u64, from: Addr, to: Addr)
+
+/// Events drained by `take_qlog`. `dropped` counts events lost to the capacity bound
+/// since the previous drain.
+pub type QlogBatch {
+    dropped: u64,
+    events: List[QlogEvent]
+}
+
+type Qlog {
+    capacity: u64,
+    dropped: u64,
+    events: List[QlogEvent]
+}
+
+/// A sealed packet waiting for its datagram to commit.
+type SealedLog {
+    number: u64,
+    dcid: Bytes,
+    size: u64,
+    frames: List[QlogFrame]
+}
+
+/// Sealed packets one space keeps before the oldest is dropped unsent.
+const SEALED_LOG_LIMIT: u64 = 64
+
+/// Record events for connections opened or accepted from now on, keeping at most
+/// `capacity` (1..1048576) undrained per connection; None turns recording off for new
+/// connections. Zero or a larger capacity refuses.
+pub fn set_qlog(mut e: Endpoint, capacity: Option[u64]) -> Result[(), QuicError] {
+    e.qlog = match capacity {
+        Some(0) => return Error(Config),
+        Some(n) => if n > 1048576 {
+            return Error(Config)
+        } else {
+            n
+        },
+        None => 0,
+    }
+    Ok(())
+}
+
+/// Drain the connection's recorded events, oldest first. Works until the connection's
+/// slot is freed, so the events up to a close are still there after `Closed`.
+pub fn take_qlog(mut e: Endpoint, id: ConnectionHandle) -> Result[QlogBatch, QuicError] {
+    let Some(slot) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    if let Some(mut c) = e.connections[slot] {
+        if let Some(mut q) = c.qlog {
+            return Ok(QlogBatch(
+                dropped: replace(mut q.dropped, 0),
+                events: replace(mut q.events, list.new()),
+            ))
+        }
+        return Ok(QlogBatch(dropped: 0, events: list.new()))
+    }
+    Error(UnknownConnection)
+}
+
+fn start_qlog(mut c: Connection, capacity: u64) {
+    if capacity == 0 {
+        return
+    }
+    c.qlog = Some(Qlog(capacity: capacity, dropped: 0, events: list.new()))
+    c.initial.sealed = Some(list.new())
+    c.encrypted.sealed = Some(list.new())
+    c.application.sealed = Some(list.new())
+}
+
+fn qlog_on(c: Connection) -> bool noalloc {
+    option.is_some(c.qlog)
+}
+
+fn qlog_push(mut c: Connection, take event: QlogEvent) {
+    if let Some(mut q) = c.qlog {
+        if list.len(q.events) >= q.capacity {
+            q.dropped += 1
+            return
+        }
+        list.push(mut q.events, take event)
+    }
+}
+
+/// Summarise the frames of the authenticated plaintext `input[at..end]`.
+fn describe_frames(input: Bytes, at: u64, end: u64, kind: codec.PacketKind) -> List[QlogFrame] {
+    let mut frames: List[QlogFrame] = list.new()
+    let Ok(reader) = codec.frames(input, codec.Span(at: at, len: end - at), kind, 1u64 << 62) else {
+        list.push(mut frames, Malformed(at: at))
+        return frames
+    }
+    let mut r = take reader
+    let mut ranges: List[codec.AckRange] = list.new()
+    while true {
+        let (here, stop) = codec.frame_position(r)
+        if here >= stop {
+            break
+        }
+        if let Ok((t, _)) = multipath.peek_frame_type(input, here, stop) {
+            if multipath.is_extension_frame_type(t) {
+                match multipath.decode_frame(input, here, stop) {
+                    Ok(d) => {
+                        list.push(mut frames, Extension(t))
+                        codec.skip_to(mut r, here + d.consumed)
+                        continue
+                    },
+                    Error(_) => {
+                        list.push(mut frames, Malformed(at: here))
+                        break
+                    },
+                }
+            }
+        }
+        list.clear(mut ranges)
+        let f = match codec.next_frame(mut r, mut ranges, input) {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Error(_) => {
+                list.push(mut frames, Malformed(at: here))
+                break
+            },
+        }
+        list.push(mut frames, summarise(f, ranges, input))
+    }
+    frames
+}
+
+fn span_bytes(input: Bytes, s: codec.Span) -> Bytes {
+    clone(list.slice(input, s.at, s.at + s.len))
+}
+
+fn summarise(f: codec.Frame, ranges: List[codec.AckRange], input: Bytes) -> QlogFrame {
+    match f {
+        Padding(n) => Padding(n),
+        Ping => Ping,
+        Ack(a) => {
+            let largest = if list.len(ranges) > 0 {
+                ranges[0].largest
+            } else {
+                0u64
+            }
+            Ack(largest: largest, ranges: list.len(ranges), delay: a.delay, ecn: a.ecn != None)
+        },
+        ResetStream(stream: s, code: code, final_size: size) => {
+            ResetStream(stream: s, code: code, final_size: size)
+        },
+        StopSending(stream: s, code: code) => StopSending(stream: s, code: code),
+        Crypto(offset: o, data: d) => Crypto(offset: o, len: d.len),
+        NewToken(t) => NewToken(len: t.len),
+        Stream(stream: s, offset: o, fin: fin, data: d, ..) => {
+            Stream(stream: s, offset: o, len: d.len, fin: fin)
+        },
+        MaxData(n) => MaxData(n),
+        MaxStreamData(stream: s, limit: l) => MaxStreamData(stream: s, limit: l),
+        MaxStreams(bidi: b, limit: l) => MaxStreams(bidi: b, limit: l),
+        DataBlocked(n) => DataBlocked(n),
+        StreamDataBlocked(stream: s, limit: l) => StreamDataBlocked(stream: s, limit: l),
+        StreamsBlocked(bidi: b, limit: l) => StreamsBlocked(bidi: b, limit: l),
+        NewConnectionId(sequence: s, retire_prior_to: p, id: id, ..) => {
+            NewConnectionId(sequence: s, retire_prior_to: p, id: span_bytes(input, id))
+        },
+        RetireConnectionId(s) => RetireConnectionId(s),
+        PathChallenge(d) => PathChallenge(span_bytes(input, d)),
+        PathResponse(d) => PathResponse(span_bytes(input, d)),
+        TransportClose(code: code, frame_type: t, ..) => {
+            ConnectionClose(application: false, code: code, frame_type: t)
+        },
+        ApplicationClose(
+            code: code,
+            ..,
+        ) => ConnectionClose(application: true, code: code, frame_type: 0),
+        HandshakeDone => HandshakeDone,
+        ResetStreamAt(stream: s, code: code, final_size: size, reliable_size: r) => {
+            ResetStreamAt(stream: s, code: code, final_size: size, reliable_size: r)
+        },
+        Datagram(data: d, ..) => Datagram(len: d.len),
+    }
+}
+
+/// Called by `seal_number` before it seals `out[body..]` behind `out[start..body]`, whose
+/// destination connection ID is `dcid_len` bytes long.
+fn log_sealed(
+    mut s: Space,
+    kind: codec.PacketKind,
+    start: u64,
+    body: u64,
+    dcid_len: u64,
+    out: Bytes,
+) {
+    if option.is_none(s.sealed) {
+        return
+    }
+    let dcid_at = if kind == OneRtt {
+        start + 1
+    } else {
+        start + 6
+    }
+    let entry = SealedLog(
+        number: s.next,
+        dcid: clone(list.slice(out, dcid_at, dcid_at + dcid_len)),
+        size: list.len(out) - start + PACKET_TAG_BYTES,
+        frames: describe_frames(out, body, list.len(out), kind),
+    )
+    if let Some(mut log) = s.sealed {
+        if list.len(log) >= SEALED_LOG_LIMIT {
+            let _ = list.remove(mut log, 0)
+        }
+        list.push(mut log, take entry)
+    }
+}
+
+/// The committed packet `number` of `s` leaves its sealed log, with every older one, which
+/// was sealed but never sent.
+fn take_sealed(mut s: Space, number: u64) -> Option[SealedLog] {
+    let mut found: Option[SealedLog] = None
+    if let Some(mut log) = s.sealed {
+        let mut keep = 0u64
+        for i in 0u64 .. list.len(log) {
+            if log[i].number == number {
+                found = Some(clone(log[i]))
+            } else if log[i].number > number {
+                log[keep] = clone(log[i])
+                keep += 1
+            }
+        }
+        list.truncate(mut log, keep)
+    }
+    found
+}
+
+fn log_committed(
+    mut c: Connection,
+    now: u64,
+    kind: codec.PacketKind,
+    path: u32,
+    to: Addr,
+    number: u64,
+) {
+    if !qlog_on(c) {
+        return
+    }
+    let sealed = if path != 0 {
+        match path_index(c, path) {
+            Some(i) => take_sealed(mut c.paths[i].space, number),
+            None => None,
+        }
+    } else {
+        match kind {
+            Initial => take_sealed(mut c.initial, number),
+            Handshake => take_sealed(mut c.encrypted, number),
+            _ => take_sealed(mut c.application, number),
+        }
+    }
+    let Some(l) = sealed else {
+        return
+    }
+    qlog_push(
+        mut c,
+        PacketSent(
+            at: now,
+            kind: kind,
+            number: number,
+            path: path,
+            to: to,
+            dcid: clone(l.dcid),
+            size: l.size,
+            frames: clone(l.frames),
+        ),
+    )
+}
+
+fn log_received(
+    mut c: Connection,
+    now: u64,
+    h: codec.Header,
+    number: u64,
+    wire: Bytes,
+    plain: Bytes,
+    from: Addr,
+) {
+    if !qlog_on(c) {
+        return
+    }
+    let frames = describe_frames(plain, 0, list.len(plain), h.kind)
+    let path = c.rx_path
+    qlog_push(
+        mut c,
+        PacketReceived(
+            at: now,
+            kind: h.kind,
+            number: number,
+            path: path,
+            from: from,
+            dcid: span_bytes(wire, h.destination),
+            size: h.packet.len,
+            frames: take frames,
+        ),
+    )
+}

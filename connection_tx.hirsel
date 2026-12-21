@@ -162,7 +162,16 @@ fn tx_space(
             }
         }
         if let Some(f) = filled {
-            number = seal_in_place(mut s, mut keys, kind, start, body, f.padding, mut out)
+            number = seal_in_place(
+                mut s,
+                mut keys,
+                kind,
+                start,
+                body,
+                list.len(dest),
+                f.padding,
+                mut out,
+            )
         } else {
             list.truncate(mut out, start)
         }

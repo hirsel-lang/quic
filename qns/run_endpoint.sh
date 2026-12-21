@@ -12,7 +12,7 @@ case "$TESTCASE" in
   *) exit 127 ;;
 esac
 
-mkdir -p /hq /logs
+mkdir -p /hq /logs/qlog
 status=0
 if [ "$ROLE" = server ]; then
   # The runner's chain, leaf first, as DER, and its key as PKCS#8.

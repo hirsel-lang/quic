@@ -30,6 +30,7 @@ jobs:
         hirsel.ai/quic@1/laws/initial_probe_recovers_missing_client_hello
         hirsel.ai/quic@1/laws/stalled_download_reopens_path_credit
         hirsel.ai/quic@1/laws/rebound_download_keeps_old_packets_out_of_the_new_window
+        hirsel.ai/quic@1/laws/qlog_ends_agree_across_a_rebind
         hirsel.ai/quic@1/laws/late_client_initial_recovers_within_first_pto
         hirsel.ai/quic@1/laws/client_reports_server_hello_gap_before_pto
         hirsel.ai/quic@1/laws/initial_reopens_credit_before_idle
@@ -39,7 +40,7 @@ jobs:
         hirsel.ai/quic@1/laws/rfc9000_final_size_traces
         hirsel.ai/quic@1/laws/reviewed_crypto_stream
         hirsel.ai/quic@1/laws/rfc9001_client_initial_parses
-      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":135}'
+      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":136}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9000_final_size_traces
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/reviewed_crypto_stream
