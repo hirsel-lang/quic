@@ -32,6 +32,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/multipath@1", "hirsel.ai/path_keys@1", "std@1"],
         )),
+        ("local/qns_verdict@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "qns/verdict",
+            ),
+            edges: ["std@1"],
+        )),
         ("local/quic_interop@1", LockRow(
             kind: Member(
                 version: "1.0.0",

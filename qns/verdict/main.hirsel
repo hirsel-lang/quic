@@ -1,0 +1,73 @@
+fn field(doc: std.json.Json, key: String) -> Option[View[std.json.Json]] in doc {
+    let Obj(members) = doc else {
+        return None
+    }
+    if std.json.has_duplicates(std.json.index(members)) {
+        return None
+    }
+    std.json.find(members, key)
+}
+
+fn verdict(input: String) -> Option[(bool, String)] {
+    region r {
+        let Ok(doc) = std.json.parse(r, input) else {
+            return None
+        }
+        let Some(Arr(rows)) = field(doc, "results") else {
+            return None
+        }
+        let mut succeeded = 0u64
+        let mut failed = 0u64
+        let mut unsupported = 0u64
+        let mut cells = string.new()
+        for row in rows {
+            let Arr(cases) = row else {
+                return None
+            }
+            for item in cases {
+                let name = std.json.as_text(field(item, "name")?)?
+                let result = std.json.as_text(field(item, "result")?)?
+                if result == "failed" {
+                    failed += 1
+                } else if result == "succeeded" {
+                    succeeded += 1
+                } else if result == "unsupported" {
+                    unsupported += 1
+                }
+                string.push(mut cells, " \(name)=\(result)")
+            }
+            break
+        }
+        Some((
+            failed == 0
+                && succeeded
+                    > 0, "succeeded=\(succeeded) failed=\(failed) unsupported=\(unsupported)\(cells)",
+        ))
+    }
+}
+
+pub fn main(d: Dir, out: Stdout, argv: Args) -> Result[(), Exit] waits {
+    let mut passed = args.len(argv) > 0
+    for i in 0u64 .. args.len(argv) {
+        let stem = option.unwrap(args.get(argv, i))
+        let mut input = string.new()
+        if let Error(_) = std.file.read_string_bounded(d, mut input, "\(stem).json", 16777216) {
+            result
+                .unwrap(stdout.write_line(
+                out, "\(stem) MISSING: the runner wrote no readable result",
+            ))
+            passed = false
+        } else if let Some((ok, text)) = verdict(input) {
+            result.unwrap(stdout.write_line(out, "\(stem) \(text)"))
+            passed = passed && ok
+        } else {
+            result.unwrap(stdout.write_line(out, "\(stem) malformed result"))
+            passed = false
+        }
+    }
+    if passed {
+        Ok(())
+    } else {
+        Error(Exit(status: 1))
+    }
+}

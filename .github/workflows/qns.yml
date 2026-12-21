@@ -30,6 +30,8 @@ jobs:
           --grant Clock --grant Random --grant Stdout
           --grant 'Net=UdpBind 0.0.0.0/0 1-65535;UdpSend 0.0.0.0/0 1-65535'
           --dir /www --dir /downloads --dir /hq -o qns/endpoint
+      - name: Build the native result checker
+        run: hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
       - uses: actions/upload-artifact@v4
         with:
           name: qns-context
@@ -37,6 +39,7 @@ jobs:
             qns/Dockerfile
             qns/run_endpoint.sh
             qns/endpoint
+            qns/verdict-tool
           retention-days: 3
 
   runner:
@@ -56,6 +59,8 @@ jobs:
         with:
           name: qns-context
           path: ${{ runner.temp }}/qns/context
+      - name: Install the result checker outside the image
+        run: install -m 755 "${{ runner.temp }}/qns/context/verdict-tool" qns/verdict-tool
       - name: Install Docker Engine >= 28.1, tshark >= 4.5 and the pinned runner
         run: |
           # The runner's compose file sets interface_name (Docker Engine >= 28.1); the

@@ -12,6 +12,8 @@ cannot decrypt without a key log come back `unsupported` from the runner; Hirsel
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
 run_endpoint.sh declines (exit 127) are `unsupported` too.
 
+Build the verdict tool from the checkout root with
+  hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
 Usage: run.py run --scratch DIR --peer quinn|quiche|msquic [--roles server,client]
                   [--runner /tmp/ref-quic-interop-runner]
        run.py summary --scratch DIR
@@ -57,25 +59,9 @@ def run(args):
 
 
 def summarize(results, expected=None):
-    """One line per peer and role with each case's verdict; 1 when a run is missing,
-    succeeded nowhere, or failed a case."""
     stems = expected or sorted(p.stem for p in results.glob('*.json'))
-    bad = 0
-    for stem in stems:
-        path = results / f'{stem}.json'
-        if not path.is_file():
-            print(f'{stem} MISSING: the runner wrote no result')
-            bad += 1
-            continue
-        data = json.loads(path.read_text())
-        cells = data['results'][0] if data.get('results') else []
-        verdicts = [c['result'] for c in cells]
-        failed = verdicts.count('failed')
-        succeeded = verdicts.count('succeeded')
-        print(f'{stem} succeeded={succeeded} failed={failed} unsupported={verdicts.count("unsupported")}',
-              ' '.join(f'{c["name"]}={c["result"]}' for c in cells))
-        bad += failed > 0 or succeeded == 0
-    return 1 if bad else 0
+    return subprocess.run([Path(__file__).with_name('verdict-tool').resolve(), *stems],
+                          cwd=results.parent).returncode
 
 
 def main():

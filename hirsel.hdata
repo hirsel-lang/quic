@@ -1,4 +1,4 @@
-pkg_v1.Workspace(members: ["interop", "qns"], root_package: Some(Package(
+pkg_v1.Workspace(members: ["interop", "qns", "qns/verdict"], root_package: Some(Package(
     name: "hirsel.ai/quic",
     version: "1.8.0",
     min_hirsel: "0.6.0",
