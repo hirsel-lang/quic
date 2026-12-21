@@ -247,15 +247,12 @@ fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
     )
     let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
     let mut members: List[UdpSocket] = list.with_capacity(int.widen(STEER_MEMBERS))
-    let _ = result
-        .unwrap(host.udp_bind_group(
-        vnet,
-        SIM_SERVER,
-        sim_socket(),
-        STEER_MEMBERS,
-        Quic,
-        mut members,
-    ))
+    match host.udp_bind_group(vnet, SIM_SERVER, sim_socket(), STEER_MEMBERS, Quic, mut members) {
+        Ok(bound) => assert(bound == SIM_SERVER && list.len(members) == int.widen(STEER_MEMBERS)),
+        Error(Denied) => fail("simulated UDP steering group denied"),
+        Error(Other(code)) => fail("simulated UDP steering group failed with \(code)"),
+        Error(_) => fail("simulated UDP steering group could not bind"),
+    }
     let mut server_tasks: List[Task[SteerServer]] = list.new()
     let mut member: u64 = int.widen(STEER_MEMBERS)
     while member > 0 {
