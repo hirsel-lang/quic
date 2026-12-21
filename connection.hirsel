@@ -700,6 +700,22 @@ fn initial_credit_at(c: Connection) -> Option[u64] {
     Some(end - order.min(end, recovery.pto(c.recovery)))
 }
 
+/// RFC 9002 §6.2.4 permits two probes. A ClientHello first seen after
+/// several missing Initials can already be deep into client backoff.
+/// Use both probes before another backoff consumes the peer's idle time.
+fn probe_count(c: Connection) -> u64 {
+    if recovery.pto_count(c.recovery) >= 2 {
+        return 2
+    }
+    if let Server = c.side {
+        let n = list.len(c.initial.received)
+        if !c.validated && n > 0 && c.initial.received[n - 1].smallest >= 3 {
+            return 2
+        }
+    }
+    1
+}
+
 /// Run the loss detection timer when it is due (RFC 9002 A.9). Returns true when loss or
 /// PTO queued work that must be scheduled for transmission.
 fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
@@ -733,7 +749,7 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
             queued = true
         },
         TimeoutProbe(index) => {
-            let count = order.min(order.max(recovery.pto_count(c.recovery), 1), 2)
+            let count = probe_count(c)
             let done = match index {
                 0 => {
                     let mut d = probe_space(mut c.initial, count)

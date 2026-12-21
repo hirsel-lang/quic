@@ -883,6 +883,53 @@ fn client_resends_finished_when_server_repeats_its_flight() -> Result[(), ()] {
     Ok(())
 }
 
+/// The first ClientHello to reach the server is already a late probe.
+/// Lose its reply and the first probe. The second probe must complete
+/// the same handshake within the original three-datagram allowance.
+@test
+fn late_client_initial_recovers_within_first_pto() -> Result[(), ()] {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), long_idle()),
+    ))
+    let mut client = qs3_client()
+    let _ = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        long_idle(),
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    for ms in [0u64, 999u64, 2997u64, 6993u64] {
+        quic.timeout(mut client, mut at_client, ms * MS)
+        let flight = drain_datagrams(mut client, ms * MS)
+        if ms == 6993 {
+            assert(list.len(flight[0]) == 1200)
+            hand(mut server, 7000 * MS, CLIENT_ADDR, flight[0], mut at_server)
+        }
+    }
+    let first = drain_datagrams(mut server, 7000 * MS)
+    assert(list.len(first) == 1 && list.len(first[0]) == 1200)
+    quic.timeout(mut server, mut at_server, 7999 * MS)
+    let probes = drain_datagrams(mut server, 7999 * MS)
+    assert(list.len(probes) == 2)
+    assert(list.len(probes[0]) + list.len(probes[1]) <= 2400)
+    quic.timeout(mut server, mut at_server, 10000 * MS)
+    assert(list.is_empty(drain_datagrams(mut server, 10000 * MS)))
+    hand(mut client, 10010 * MS, SERVER_ADDR, probes[1], mut at_client)
+    assert(connected(at_client))
+    pipe(mut client, mut server, CLIENT_ADDR, 10020 * MS, mut at_server)
+    assert(connected(at_server))
+    Ok(())
+}
+
 /// RFC 9002 §6.2.2.1: after one delivered Initial, three lost server
 /// flights can exhaust the server's credit. The client's next backed-off
 /// PTO would fire after idle expiry. Reopen credit while there is time

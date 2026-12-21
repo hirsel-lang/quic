@@ -24,6 +24,7 @@ jobs:
       tests: |-
         . --grant Tasks --grant Random --grant Clock --grant Net
       required: |-
+        hirsel.ai/quic@1/laws/late_client_initial_recovers_within_first_pto
         hirsel.ai/quic@1/laws/client_reports_server_hello_gap_before_pto
         hirsel.ai/quic@1/laws/initial_reopens_credit_before_idle
         hirsel.ai/quic@1/laws/rebound_ack_keeps_its_challenge_ready
@@ -32,7 +33,7 @@ jobs:
         hirsel.ai/quic@1/laws/rfc9000_final_size_traces
         hirsel.ai/quic@1/laws/reviewed_crypto_stream
         hirsel.ai/quic@1/laws/rfc9001_client_initial_parses
-      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":128}'
+      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":129}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9000_final_size_traces
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/reviewed_crypto_stream
