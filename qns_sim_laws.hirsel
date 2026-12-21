@@ -740,11 +740,18 @@ fn recover_first_request(lose_retransmission: bool) -> Result[(), ()] {
 /// before the client's next PTO, without processing the request early.
 @test
 fn handshake_ack_reports_lost_finished() -> Result[(), ()] {
-    missing_finished(false)?
-    missing_finished(true)
+    missing_finished(false, false)?
+    missing_finished(true, false)
 }
 
-fn missing_finished(lose_probe: bool) -> Result[(), ()] {
+/// QNS 50851906294. A second lost Finished leaves a new Handshake
+/// packet number gap after the opening packet threshold (RFC 9002 §6.1.1).
+@test
+fn handshake_reports_a_second_lost_finished() -> Result[(), ()] {
+    missing_finished(false, true)
+}
+
+fn missing_finished(lose_probe: bool, lose_finished_retry: bool) -> Result[(), ()] {
     let mut server = result
         .unwrap(quic.endpoint(
         provide.random(17),
@@ -836,6 +843,25 @@ fn missing_finished(lose_probe: bool) -> Result[(), ()] {
     }
     // The client's loss delay is 9/8 of its first RTT, well below its PTO.
     assert(quic.pto_ns(client, ch) > 2180 * MS)
+    if lose_finished_retry {
+        pipe(mut client, mut server, CLIENT_ADDR, at + 30 * MS, mut at_server)
+        let delayed = drain_datagrams(mut server, at + 30 * MS)
+        assert(list.len(delayed) == 1 && holds(delayed[0], Handshake))
+        quic.timeout(mut client, mut at_client, at + 2150 * MS)
+        let retry = drain_datagrams(mut client, at + 2150 * MS)
+        assert(list.len(retry) == 1 && holds(retry[0], Handshake))
+        at += 2160 * MS
+        hand(mut client, at, SERVER_ADDR, delayed[0], mut at_client)
+        pipe(mut client, mut server, CLIENT_ADDR, at + 10 * MS, mut at_server)
+        assert(!connected(at_server))
+        let report = drain_datagrams(mut server, at + 10 * MS)
+        if list.len(report) != 1 || !holds(report[0], Handshake) {
+            fail("second lost Finished left the buffered request stranded")
+        }
+        hand(mut client, at + 20 * MS, SERVER_ADDR, report[0], mut at_client)
+        pipe(mut client, mut server, CLIENT_ADDR, at + 30 * MS, mut at_server)
+        assert(list.is_empty(drain_datagrams(mut server, at + 30 * MS)))
+    }
     quic.timeout(mut client, mut at_client, at + 2150 * MS)
     pipe(mut client, mut server, CLIENT_ADDR, at + 2160 * MS, mut at_server)
     if !connected(at_server) {
