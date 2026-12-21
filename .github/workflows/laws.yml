@@ -18,17 +18,18 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@854e8e4ad0c50c3637567632d96903003c388132
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@3d9dd860cdac4ad7d748825dd87149e8f73dd470
     with:
       package-store: vendor
       tests: |-
         . --grant Tasks --grant Random --grant Clock --grant Net
       required: |-
+        hirsel.ai/quic@1/laws/handshake_ack_reports_lost_finished
         hirsel.ai/quic@1/laws/server_reports_the_gap_before_an_ack_only_packet
         hirsel.ai/quic@1/laws/rfc9000_final_size_traces
         hirsel.ai/quic@1/laws/reviewed_crypto_stream
         hirsel.ai/quic@1/laws/rfc9001_client_initial_parses
-      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":124}'
+      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":125}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9000_final_size_traces
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/reviewed_crypto_stream

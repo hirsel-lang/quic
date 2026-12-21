@@ -446,8 +446,9 @@ pub fn on_ack(
         mtu_late_ack(mut r.mtu, ranges)
     }
     let largest = ranges[0].largest
+    let previous_largest = r.tracks[space].largest
     r.tracks[space].largest = Some(
-        match r.tracks[space].largest {
+        match previous_largest {
             None => largest,
             Some(previous) => order.max(previous, largest),
         },
@@ -480,6 +481,13 @@ pub fn on_ack(
     list.truncate(mut r.tracks[space].sent, write)
     let newly_len = list.len(r.newly_buf)
     if newly_len == 0 {
+        // ACK-only packets are validated against the sent ranges but do not
+        // occupy the flight list. A newly acknowledged one still exposes a
+        // gap (RFC 9002 §6.1), without providing an RTT or delivery sample.
+        if previous_largest != r.tracks[space].largest && write > 0 {
+            losses_on_ack(mut r, mut lost, now, space)
+            set_timer(mut r, now)
+        }
         return
     }
     let mut eliciting = false
@@ -499,13 +507,7 @@ pub fn on_ack(
         r.handshake_acked = true
     }
     let marks = process_ecn(mut r, now, space, last.time, ecn)
-    detect_lost(mut r, now, space)
-    if list.len(r.lost_buf) != 0 {
-        on_lost(mut r, now)
-    }
-    for p in r.lost_buf {
-        list.push(mut lost, p.number)
-    }
+    losses_on_ack(mut r, mut lost, now, space)
     if space == APPLICATION {
         note_mtu_delivery(mut r)
     }
@@ -516,6 +518,16 @@ pub fn on_ack(
     set_timer(mut r, now)
     for p in r.newly_buf {
         list.push(mut acked, p.number)
+    }
+}
+
+fn losses_on_ack(mut r: Recovery, mut lost: List[u64], now: u64, space: u64) {
+    detect_lost(mut r, now, space)
+    if list.len(r.lost_buf) != 0 {
+        on_lost(mut r, now)
+        for p in r.lost_buf {
+            list.push(mut lost, p.number)
+        }
     }
 }
 

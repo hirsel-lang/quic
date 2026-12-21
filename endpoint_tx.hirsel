@@ -23,13 +23,13 @@ fn space_wants_send(
     let can_elicit = !(server && level == 0 && level_limit < 1200)
     if (send || probe) && can_elicit {
         if probe
-            || (send && s.gap_ping)
+            || (send && (s.gap_ping || s.ping_owed))
             || list.len(s.resend) > 0
             || list.len(s.crypto_out) > s.crypto_committed {
             return true
         }
         if level == 2 {
-            if done || (send && s.ping_owed) {
+            if done {
                 return true
             }
             if !s.hold_data && (list.len(st.datagrams) > 0 || has_pending_streams(st)) {
@@ -753,12 +753,12 @@ fn space_has_immediate_work(
     let can_elicit = !(server && kind == Initial && level_limit < 1200)
     if can_elicit && (can_send || s.probes > 0) {
         if s.probes > 0
-            || (can_send && s.gap_ping)
+            || (can_send && (s.gap_ping || s.ping_owed))
             || list.len(s.resend) > 0
             || list.len(s.crypto_out) > s.crypto_committed {
             return true
         }
-        if kind == OneRtt && (done || (can_send && s.ping_owed)) {
+        if kind == OneRtt && done {
             return true
         }
     }

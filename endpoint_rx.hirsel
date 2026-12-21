@@ -250,11 +250,20 @@ fn receive_existing(
             if reason == KeysUnavailable && h.kind != Initial && early_initial_resend(mut c) {
                 wake_slot = true
             }
-            if !(
-                reason == KeysUnavailable
-                    && h.kind == OneRtt
-                    && hold_early(mut c, from, ecn, datagram_len, h, wire)
-            ) {
+            if reason == KeysUnavailable
+                && h.kind == OneRtt
+                && hold_early(mut c, from, ecn, datagram_len, h, wire) {
+                // A request may have outlived a lost Finished. Solicit a
+                // Handshake ACK once, without resending the full flight or
+                // treating buffered bytes as authenticated (RFC 9000 §8.1).
+                let credit_limit = order.min(amplification_room(c), 3 * h.packet.len)
+                if list.len(c.held) == 1
+                    && c.encrypted.largest == None
+                    && payload_room(Handshake, c.peer_id, c.local_id, b"", credit_limit) > 0 {
+                    c.encrypted.ping_owed = true
+                    wake_slot = true
+                }
+            } else {
                 failed = Some(reason)
             }
         } else {

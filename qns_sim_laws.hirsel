@@ -635,3 +635,87 @@ fn server_reports_the_gap_before_an_ack_only_packet() -> Result[(), ()] {
     }
     fail("the gap report did not recover the lost request before the PTO")
 }
+
+/// QNS 50825073851, Quinn client. The first server flight and the client's
+/// Finished are lost. Only a short-header request arrives. RFC 9000 §8.1
+/// leaves one full datagram of credit plus three times that request's size.
+/// Recover via a small Handshake probe and the ACK gap (RFC 9002 §6.1.2)
+/// before the client's next PTO, without processing the request early.
+@test
+fn handshake_ack_reports_lost_finished() -> Result[(), ()] {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        qns_config(),
+        serving(p256_identity(false), qns_transport(true)),
+    ))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), qns_config(), list.new()))
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        qns_transport(false),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    for d in drain_datagrams(mut client, 0) {
+        hand(mut server, 10 * MS, CLIENT_ADDR, d, mut at_server)
+    }
+    let _ = drain_datagrams(mut server, 10 * MS)
+    // Drop the client's Initial probe too. Delay the server's retransmission
+    // so the client's loss timer and PTO are well separated.
+    quic.timeout(mut client, mut at_client, 1000 * MS)
+    let _ = drain_datagrams(mut client, 1000 * MS)
+    quic.timeout(mut server, mut at_server, 1020 * MS)
+    for d in drain_datagrams(mut server, 1020 * MS) {
+        hand(mut client, 1920 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    assert(connected(at_client))
+    let stream = result.unwrap(quic.open(mut client, ch, true))
+    let _ = result.unwrap(quic.write(mut client, ch, stream, b"GET /f\r\n", true))
+    let mut request_bytes = 0u64
+    for d in drain_datagrams(mut client, 1920 * MS) {
+        let cut = short_start(d)
+        if cut < list.len(d) {
+            request_bytes += list.len(d) - cut
+            hand(mut server, 1930 * MS, CLIENT_ADDR, list.slice(d, cut, list.len(d)), mut at_server)
+        }
+    }
+    assert(request_bytes > 0 && list.len(at_server) == 0)
+    let probes = drain_datagrams(mut server, 1930 * MS)
+    if list.len(probes) != 1
+        || !holds(probes[0], Handshake)
+        || list.len(probes[0]) > 3 * request_bytes {
+        fail("missing compact Handshake probe for buffered request")
+    }
+    hand(mut client, 1940 * MS, SERVER_ADDR, probes[0], mut at_client)
+    pipe(mut client, mut server, CLIENT_ADDR, 1950 * MS, mut at_server)
+    assert(!connected(at_server))
+    let feedback = drain_datagrams(mut server, 1950 * MS)
+    if list.len(feedback) == 0 {
+        fail("no gap report for the lost Finished")
+    }
+    for d in feedback {
+        hand(mut client, 1960 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    // The client's loss delay is 9/8 of its first RTT, well below its PTO.
+    assert(quic.pto_ns(client, ch) > 2180 * MS)
+    quic.timeout(mut client, mut at_client, 4090 * MS)
+    pipe(mut client, mut server, CLIENT_ADDR, 4100 * MS, mut at_server)
+    if !connected(at_server) {
+        fail("missing retransmitted Finished before PTO")
+    }
+    for event in at_server {
+        if let Readable(c: c, s: s, ..) = event {
+            let mut request: Bytes = list.with_capacity(64)
+            assert(result.unwrap(quic.read(mut server, c, s, mut request)))
+            assert(request == b"GET /f\r\n")
+            return Ok(())
+        }
+    }
+    fail("buffered request was not delivered after Finished")
+}
