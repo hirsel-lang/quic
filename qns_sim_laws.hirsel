@@ -819,9 +819,15 @@ fn missing_server_hello(late_gap: bool) -> Result[(), ()] {
         fail("missing padded Initial feedback for lost ServerHello")
     }
     hand(mut server, 50 * MS, CLIENT_ADDR, feedback[0], mut at_server)
-    // Its receipt elicits one ACK. A duplicate gap must not drive an
-    // unbounded exchange. Deliver only the resulting CRYPTO retransmission.
-    let _ = drain_datagrams(mut server, 50 * MS)
+    // QNS 50836169448: the in-order ACK of our PING reveals no new
+    // loss. Repeating the PING advances the peer's packet threshold
+    // for the same gap and spends another full Initial datagram.
+    let responses = drain_datagrams(mut server, 50 * MS)
+    assert(list.len(responses) == 1 && list.len(responses[0]) < 1200)
+    hand(mut client, 60 * MS, SERVER_ADDR, responses[0], mut at_client)
+    if !list.is_empty(drain_datagrams(mut client, 60 * MS)) {
+        fail("repeated ServerHello gap report for an in-order ACK")
+    }
     quic.timeout(mut server, mut at_server, 390 * MS)
     let resent = drain_datagrams(mut server, 390 * MS)
     if list.len(resent) == 0 || !holds(resent[0], Initial) {

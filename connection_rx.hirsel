@@ -18,14 +18,14 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
         Initial => {
             let gap = advances_over_gap(c.initial, number)
             note_in_space(mut c.initial, now, number, ack, ecn, 0)
-            // An ACK for ClientHello can arrive without ServerHello. Report
-            // the missing Initial while we still lack Handshake keys.
+            // Report each new gap before ServerHello once. An in-order ACK
+            // for that PING is not evidence of another lost Initial, and
+            // another padded PING would just elicit another ACK.
             if let Client = c.side {
-                if let None = c.encrypted.receive {
-                    note_opening_gap(mut c.initial, number, ack)
-                    if gap && !ack {
-                        c.initial.gap_ping = true
-                    }
+                if let Some(_) = c.encrypted.receive {
+                    c.initial.gap_ping = false
+                } else if gap && !ack {
+                    c.initial.gap_ping = true
                 }
             }
         },
@@ -63,7 +63,7 @@ fn advances_over_gap(s: Space, number: u64) -> bool {
     }
 }
 
-/// A lost ServerHello, Finished or first request can leave only ACKs arriving,
+/// A lost Finished or first request can leave only ACKs arriving,
 /// with the peer's PTO backed off. Report the gap on a congestion-controlled
 /// PING, never an ACK-only reply (RFC 9000 §13.2.1). Only new packet numbers
 /// 1 through 3 can trigger this, up to RFC 9002 §6.1.1's packet threshold.
