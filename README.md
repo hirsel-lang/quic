@@ -1,11 +1,10 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). Version 1.7.0 requires Hirsel 0.6.0.
+(RFC 9001) and loss recovery (RFC 9002). Version 1.8.0 requires Hirsel 0.6.0.
 
-For an offline build, pack the [multipath and path_keys packages](https://github.com/hirsel-lang/iroh/tree/7fd7f252371d98e194ca8bd062590d14d6b2eca6/libs)
-into the same package store with `hirsel pack libs/multipath -o multipath.hpkg` and
-`hirsel pack libs/path_keys -o path_keys.hpkg` from that workspace. The lock pins their exact roots.
+The `vendor` store contains the locked bitpack, multipath and path_keys packages.
+Use `--frozen --package-store vendor` to build offline.
 
 Create a client or server endpoint with `quic.endpoint`. Applications open
 connections and streams through the endpoint and consume its events. Use
@@ -109,7 +108,7 @@ carries the flag for the life of a stream once any of its data or FIN arrived
 in 0-RTT. The application decides which requests it can process early.
 
 ```sh
-hirsel test . --locked
+hirsel test . --all --frozen --package-store vendor --grant Tasks --grant Random --grant Clock --grant Net -j 2
 ```
 
 Version 1.1.0 accepts Hello messages up to 8 KiB and Certificate messages up to

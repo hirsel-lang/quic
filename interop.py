@@ -3,7 +3,7 @@
 transfer halves (datagrams are QS7), and the live part of Q16 `pin_mismatch_refuses`
 (docs/spec/quic.md, Laws).
 
-Builds interop.hirsel with the given released compiler, builds interop_quinn.rs against
+Uses the Direct interop endpoint, builds interop_quinn.rs against
 quinn at QUINN_COMMIT (a clone outside the repo, /tmp/ref-quinn by default), and runs the
 Hirsel endpoint on loopback UDP against quinn in both roles. Each quinn run offers exactly
 one cipher suite and one key-exchange group.
@@ -18,24 +18,20 @@ pins are SHA-256 digests OpenSSL prints. Client-pin refusals carry the RFC 8446 
 `bad_certificate` (0x012a) and `certificate_required` (0x0174) as quinn reads them
 (RFC 9001 §4.8).
 
-Usage: interop.py --compiler HIRSEL --scratch DIR
-                  [--quinn /tmp/ref-quinn] [--bitpack /tmp/ref-bitpack]
+Usage: interop.py --endpoint BINARY --scratch DIR
+                  [--quinn /tmp/ref-quinn]
 """
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import queue
 import re
 import subprocess
-import sys
 import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE / 'tools'))
-import endpoint_inputs  # noqa: E402
 
 QUINN_COMMIT = '75d08d9'
 DEADLINE = 20
@@ -70,22 +66,6 @@ def pattern(n):
     """Byte i is (31 i + 7) mod 256, as interop.hirsel and interop_quinn.rs write it."""
     period = bytes((i * 31 + 7) & 0xff for i in range(256))
     return (period * (n // 256 + 1))[:n]
-
-
-def build(args):
-    inputs = endpoint_inputs.write(args.compiler, args.bitpack, 'quic_interop', HERE / 'interop.hirsel',
-                                   args.scratch / 'inputs.json')
-    binary = args.scratch / 'interop-cranelift'
-    command = [str(args.compiler), 'build', '--source-core', '--inputs', str(inputs),
-               '--store', str(args.scratch / 'store'), '--entry', 'quic_interop@1/main/main',
-               '--backend', 'cranelift', '--set', 'build.root_limit=268435456',
-               '--grant', 'Clock', '--grant', 'Random', '--grant', 'Stdout',
-               '--grant', 'Net=UdpBind 127.0.0.1/32 0-65535;UdpSend 127.0.0.1/32 1-65535',
-               '--json', '-o', str(binary)]
-    result = subprocess.run(command, cwd=args.scratch, capture_output=True, text=True)
-    if result.returncode:
-        raise SystemExit(result.stdout[-20000:] + result.stderr[-20000:])
-    return binary
 
 
 def build_quinn(args):
@@ -325,16 +305,15 @@ CASES = [
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--compiler', type=Path, required=True)
+    parser.add_argument('--endpoint', type=Path, required=True)
     parser.add_argument('--scratch', type=Path, required=True)
     parser.add_argument('--quinn', type=Path, default=Path('/tmp/ref-quinn'))
-    parser.add_argument('--bitpack', type=Path, default=Path('/tmp/ref-bitpack'))
     parser.add_argument('--only', help='run the cases whose name contains this text')
     parser.add_argument('--transfer', type=int, default=TRANSFER, help='bytes each way in a transfer case')
     args = parser.parse_args()
     args.scratch = args.scratch.resolve()
     args.scratch.mkdir(parents=True, exist_ok=True)
-    hirsel = build(args)
+    hirsel = args.endpoint.resolve(strict=True)
     quinn = build_quinn(args)
     certs = {'server': certificate(args.scratch, 'server'), 'client': certificate(args.scratch, 'client')}
     failed = 0

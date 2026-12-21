@@ -90,7 +90,7 @@ fn token_aad(kind: u8, salt: Bytes, from: Addr, scid: Bytes) -> Bytes {
 
 /// The type separates the per-token keys. Each random salt derives a fresh
 /// ChaCha20-Poly1305 key that seals one token with a zero nonce.
-fn token_key(key: Secret, kind: u8, salt: Bytes) -> Option[Secret] {
+fn token_key(key: Secret[Bytes], kind: u8, salt: Bytes) -> Option[Secret[Bytes]] {
     let mut info: Bytes = list.with_capacity(18)
     list.append(mut info, b"hirsel quic token")
     list.push(mut info, kind)
@@ -104,7 +104,7 @@ const ZERO_NONCE: FrozenBytes = b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x
 
 fn seal_token(
     r: Random,
-    key: Secret,
+    key: Secret[Bytes],
     kind: u8,
     from: Addr,
     scid: Bytes,
@@ -139,7 +139,7 @@ fn seal_token(
 }
 
 fn open_token(
-    key: Secret,
+    key: Secret[Bytes],
     token: Bytes,
     from: Addr,
     scid: Bytes,
@@ -225,7 +225,7 @@ fn retry_aad(odcid: Bytes, packet: Bytes) -> Bytes {
     take aad
 }
 
-fn retry_key() -> Option[Secret] {
+fn retry_key() -> Option[Secret[Bytes]] {
     match secret.seal(
         b"\xbe\x0c\x69\x0b\x9f\x66\x57\x5a\x1d\x76\x6b\x54\xe3\x68\xc8\x4e",
         "aead(aes128-gcm)",

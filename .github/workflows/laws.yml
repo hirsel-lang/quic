@@ -1,9 +1,10 @@
 name: Package laws
+
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
-    tags: ['v*']
   schedule:
     - cron: '15 3 * * *'
   workflow_dispatch:
@@ -17,6 +18,22 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@eeeda9776ad1305c35e17d9a0a47b491930e57c1
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
-      allow: '{".":"Net,Clock,Random,Secret"}'
+      package-store: vendor
+      tests: |-
+        . --grant Tasks --grant Random --grant Clock --grant Net
+      required: |-
+        hirsel.ai/quic@1/laws/rfc9000_final_size_traces
+        hirsel.ai/quic@1/laws/reviewed_crypto_stream
+        hirsel.ai/quic@1/laws/rfc9001_client_initial_parses
+      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":123}'
+      corpus: |-
+        . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9000_final_size_traces
+        . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/reviewed_crypto_stream
+        . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9001_client_initial_parses
+      corpus-required: |-
+        hirsel.ai/quic@1/laws/rfc9000_final_size_traces
+        hirsel.ai/quic@1/laws/reviewed_crypto_stream
+        hirsel.ai/quic@1/laws/rfc9001_client_initial_parses
+      corpus-floors: '{". --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9000_final_size_traces":1,". --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/reviewed_crypto_stream":1,". --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9001_client_initial_parses":1}'

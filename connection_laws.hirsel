@@ -1,6 +1,6 @@
-const CLIENT_ADDR: Addr = std.net.localhost(24101)
+const CLIENT_ADDR: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24101)
 
-const SERVER_ADDR: Addr = std.net.localhost(24102)
+const SERVER_ADDR: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24102)
 
 fn endpoint_config() -> quic.EndpointConfig {
     // These packet-by-packet laws use immediate ACKs and the RFC default PTO allowance.
@@ -1313,7 +1313,7 @@ fn close_before_confirmation_reaches_every_level() -> Result[(), ()] {
     Ok(())
 }
 
-const SECOND_ADDR: Addr = std.net.localhost(24103)
+const SECOND_ADDR: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24103)
 
 /// A short-header packet to `dcid` too short to draw a stateless reset (RFC 9000 §10.3).
 fn to_cid(dcid: Bytes) -> Bytes {

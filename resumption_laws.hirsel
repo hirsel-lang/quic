@@ -26,11 +26,16 @@ fn ticket_protector_requires_tls_ticket_authority(random: Random) -> Result[(), 
     Ok(())
 }
 
-fn ticket_row(key: Secret, at: u64) -> handshake.TicketKey {
+fn ticket_row(key: Secret[Bytes], at: u64) -> handshake.TicketKey {
     handshake.TicketKey(protector: result.unwrap(handshake.ticket_protector(key)), issued_at: at)
 }
 
-fn install_ticket_keys(mut e: quic.Endpoint, key: Secret, at: u64, old: Option[Secret]) {
+fn install_ticket_keys(
+    mut e: quic.Endpoint,
+    key: Secret[Bytes],
+    at: u64,
+    old: Option[Secret[Bytes]],
+) {
     let mut keys: List[handshake.TicketKey] = list.with_capacity(2)
     if let Some(prior) = old {
         list.push(mut keys, ticket_row(prior, KEY_EPOCH))
@@ -43,7 +48,7 @@ fn ticket_listener(
     random: Random,
     clock: Clock,
     take identity: handshake.Identity,
-    key: Secret,
+    key: Secret[Bytes],
     at: u64,
     protocol: String,
 ) -> quic.Endpoint {

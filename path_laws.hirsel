@@ -817,9 +817,27 @@ fn bulk_run(
                 let mut wire: Bytes = clone(d.data)
                 let len = list.len(wire)
                 if d.to_server {
-                    quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire, 0, len)
+                    quic.receive_datagram(
+                        mut server,
+                        mut at_server,
+                        now,
+                        CLIENT_ADDR,
+                        0,
+                        mut wire,
+                        0,
+                        len,
+                    )
                 } else {
-                    quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0, mut wire, 0, len)
+                    quic.receive_datagram(
+                        mut client,
+                        mut at_client,
+                        now,
+                        SERVER_ADDR,
+                        0,
+                        mut wire,
+                        0,
+                        len,
+                    )
                 }
             } else {
                 list.push(mut later, clone(d))

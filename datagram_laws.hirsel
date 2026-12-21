@@ -340,7 +340,14 @@ fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
 const MTU_PATH: u64 = 1496
 
 fn mtu_socket() -> UdpOptions {
-    UdpOptions(slots: 64, slot_bytes: 1752, recv_bytes: 0, send_bytes: 0, busy_poll_us: 0, stamps: None)
+    UdpOptions(
+        slots: 64,
+        slot_bytes: 1752,
+        recv_bytes: 0,
+        send_bytes: 0,
+        busy_poll_us: 0,
+        stamps: None,
+    )
 }
 
 const MTU_END: u64 = 10000 * MS

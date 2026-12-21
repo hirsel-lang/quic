@@ -4,7 +4,7 @@ pub type Pin = Spki(Inline[u8, 32]) | Cert(Inline[u8, 32])
 
 /// A DER certificate chain, leaf first, and its private key. Serving requires
 /// tls_serve. Client authentication requires sign for the matching algorithm.
-pub type Identity: send = Identity(chain: List[Bytes], key: Secret, alg: SignAlg)
+pub type Identity: send = Identity(chain: List[Bytes], key: Secret[Bytes], alg: SignAlg)
 
 fn check_pins(certificate: Bytes, pins: List[Pin]) -> Result[Pin, Error] {
     let mut cert: Option[Inline[u8, 32]] = None
@@ -171,7 +171,7 @@ pkg fn raw_key_valid(public: Bytes) -> bool noalloc {
     !ed25519.weak_point(public)
 }
 
-fn raw_identity(public: Bytes, key: Secret) -> Identity {
+fn raw_identity(public: Bytes, key: Secret[Bytes]) -> Identity {
     let mut chain: List[Bytes] = list.with_capacity(1)
     list.push(mut chain, raw_spki(public))
     Identity(chain: take chain, key: secret.share(key), alg: Ed25519)
@@ -180,7 +180,11 @@ fn raw_identity(public: Bytes, key: Secret) -> Identity {
 /// The serving identity of an Ed25519 raw public key. `key` must hold tls_serve and be
 /// the private half of `public`: one server CertificateVerify signature over a digest no
 /// transcript produces proves both.
-pkg fn raw_server_identity(random: Random, public: Bytes, key: Secret) -> Result[Identity, Error] {
+pkg fn raw_server_identity(
+    random: Random,
+    public: Bytes,
+    key: Secret[Bytes],
+) -> Result[Identity, Error] {
     if !raw_key_valid(public) {
         return Error(LocalFailure)
     }
@@ -200,7 +204,7 @@ pkg fn raw_server_identity(random: Random, public: Bytes, key: Secret) -> Result
 
 /// The client identity of an Ed25519 raw public key. `key` must allow sign(ed25519),
 /// and its public half must be `public`.
-pkg fn raw_client_identity(public: Bytes, key: Secret) -> Result[Identity, Error] {
+pkg fn raw_client_identity(public: Bytes, key: Secret[Bytes]) -> Result[Identity, Error] {
     if !raw_key_valid(public) {
         return Error(LocalFailure)
     }

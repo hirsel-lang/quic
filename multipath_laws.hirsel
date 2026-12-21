@@ -1,14 +1,14 @@
 // draft-ietf-quic-multipath at the endpoint: two hosts joined by a main link
 // (CLIENT_ADDR to SERVER_ADDR) and an alternate one (CLIENT_ALT to SERVER_ALT), each able
 // to cut, lose or reorder datagrams.
-const CLIENT_ALT: Addr = std.net.localhost(24111)
+const CLIENT_ALT: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24111)
 
-const SERVER_ALT: Addr = std.net.localhost(24112)
+const SERVER_ALT: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24112)
 
 /// An address nothing answers from.
-const NOWHERE: Addr = std.net.localhost(24131)
+const NOWHERE: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24131)
 
-const STRANGER: Addr = std.net.localhost(24121)
+const STRANGER: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24121)
 
 const MP_ROUND: u64 = 30 * KIB
 
@@ -61,7 +61,11 @@ fn mp_config(max_mtu: u16, reprobe_ns: u64) -> quic.EndpointConfig {
     take config
 }
 
-fn mp_raw_server(random: Random, max_paths: u32, take config: quic.EndpointConfig) -> quic.Endpoint {
+fn mp_raw_server(
+    random: Random,
+    max_paths: u32,
+    take config: quic.EndpointConfig,
+) -> quic.Endpoint {
     let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
     list.push(mut profiles, quic.ListenerProfile(identity: None, transport: mp_transport("raw")))
     let mut e = result.unwrap(quic.endpoint(random, take config, take profiles))
@@ -572,15 +576,13 @@ fn abandoned_path_zero_ends_its_mtu_search(random: Random) -> Result[(), ()] {
     net.main_mtu = 1599
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
-    let (client0, server0, c, s, t0) = raw_pair_sized(
-        random,
-        4,
-        1600,
-        500 * MS,
-        mut net,
-        mut at_client,
-        mut at_server,
-    )
+    let (
+        client0,
+        server0,
+        c,
+        s,
+        t0,
+    ) = raw_pair_sized(random, 4, 1600, 500 * MS, mut net, mut at_client, mut at_server)
     let mut client = client0
     let mut server = server0
     let mut t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)

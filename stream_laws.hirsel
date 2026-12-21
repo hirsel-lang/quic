@@ -1539,3 +1539,103 @@ fn active_stream_ignores_idle_streams() -> Result[(), ()] {
     }
     Ok(())
 }
+
+type StreamInput: key = D1 | D2 | F1 | F2 | R1 | R2
+
+type StreamOutcome: key = Open | Finished | ResetByPeer | CloseBoth
+
+fn stream_input(f: StreamInput) -> Bytes {
+    match f {
+        D1 => b"\x0a\x00\x01a",
+        D2 => b"\x0a\x00\x02ab",
+        F1 => b"\x0b\x00\x01a",
+        F2 => b"\x0b\x00\x02ab",
+        R1 => b"\x04\x00\x07\x01",
+        R2 => b"\x04\x00\x07\x02",
+    }
+}
+
+@test
+fn rfc9000_final_size_traces() -> Result[(), ()] {
+    let traces: List[
+        (StreamInput, StreamInput, StreamOutcome, u64),
+    ] = [
+        (D1, D1, Open, 1),
+        (D1, D2, Open, 2),
+        (D1, F1, Finished, 1),
+        (D1, F2, Finished, 2),
+        (D1, R1, ResetByPeer, 1),
+        (D1, R2, ResetByPeer, 2),
+        (D2, D1, Open, 2),
+        (D2, D2, Open, 2),
+        (D2, F1, CloseBoth, 2),
+        (D2, F2, Finished, 2),
+        (D2, R1, CloseBoth, 2),
+        (D2, R2, ResetByPeer, 2),
+        (F1, D1, Finished, 1),
+        (F1, D2, CloseBoth, 1),
+        (F1, F1, Finished, 1),
+        (F1, F2, CloseBoth, 1),
+        (F1, R1, ResetByPeer, 1),
+        (F1, R2, CloseBoth, 1),
+        (F2, D1, Finished, 2),
+        (F2, D2, Finished, 2),
+        (F2, F1, CloseBoth, 2),
+        (F2, F2, Finished, 2),
+        (F2, R1, CloseBoth, 2),
+        (F2, R2, ResetByPeer, 2),
+        (R1, D1, ResetByPeer, 1),
+        (R1, D2, CloseBoth, 1),
+        (R1, F1, ResetByPeer, 1),
+        (R1, F2, CloseBoth, 1),
+        (R1, R1, ResetByPeer, 1),
+        (R1, R2, CloseBoth, 1),
+        (R2, D1, ResetByPeer, 2),
+        (R2, D2, ResetByPeer, 2),
+        (R2, F1, CloseBoth, 2),
+        (R2, F2, ResetByPeer, 2),
+        (R2, R1, CloseBoth, 2),
+        (R2, R2, ResetByPeer, 2),
+    ]
+    for (first, second, outcome, n) in traces {
+        let mut server = stream_server(stream_transport(64 * KIB, KIB, 64 * KIB))
+        let mut client = qs3_client()
+        let (
+            c,
+            s,
+        ) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, KIB, 64 * KIB))
+        let mut received: List[quic.Event] = list.new()
+        let mut replies: List[quic.Event] = list.new()
+        result.unwrap(quic.send_frames(mut client, c, stream_input(first)))
+        settle(mut client, mut server, 2, mut received, mut replies)
+        let frame = stream_input(second)
+        result.unwrap(quic.send_frames(mut client, c, frame))
+        settle(mut client, mut server, 3, mut received, mut replies)
+        if outcome == CloseBoth {
+            let code: u64 = int.widen(frame[0])
+            assert(transport_close(received, 6, code) && transport_close(replies, 6, code))
+        } else {
+            let mut out: Bytes = list.with_capacity(2)
+            let read = quic.read(mut server, s, quic.StreamId(0), mut out)
+            if outcome == ResetByPeer {
+                let Error(StreamReset(7)) = read else {
+                    fail("missing reset")
+                }
+                assert(list.len(out) == 0)
+                let mut seen = false
+                for event in received {
+                    if let Reset(code: 7, final_size: size, ..) = event {
+                        assert(size == n)
+                        seen = true
+                    }
+                }
+                assert(seen)
+            } else {
+                assert(
+                    result.unwrap(read) == (outcome == Finished) && out == list.slice(b"ab", 0, n),
+                )
+            }
+        }
+    }
+    Ok(())
+}

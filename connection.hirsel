@@ -49,8 +49,8 @@ pub type EndpointConfig: cross {
     retry: Retry,
     ack: AckPolicy,
     path: PathPolicy,
-    reset_key: Secret,
-    token_key: Secret,
+    reset_key: Secret[Bytes],
+    token_key: Secret[Bytes],
     limits: EndpointLimits
 }
 

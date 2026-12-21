@@ -1,4 +1,4 @@
-pkg_v1.Package(
+pkg_v1.Workspace(members: ["interop", "qns"], root_package: Some(Package(
     name: "hirsel.ai/quic",
     version: "1.8.0",
     min_hirsel: "0.6.0",
@@ -57,8 +57,8 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/bitpack",
                 major: 1,
-                root: "sha256:3892b8b313ed76b5baf34c376a9041c0958f5a094ad3b36b5fb267cd47a324a2",
-                locator: Registry("https://pkg.hirsel.ai"),
+                root: "sha256:b6d1d3d7d874d5b52da18e06d1849a47140833cc071ba9ae295b9b292e9f1eb5",
+                locator: Store,
                 authority: [],
             ),
         ),
@@ -114,7 +114,7 @@ pkg_v1.Package(
             ("qns_sim_laws.hirsel", "laws"),
         ],
         root_limit: Some(67108864),
-        grants: [Tasks, Random],
+        grants: [Tasks, Random, Clock, Net(UdpBind(cidr: "127.0.0.1/32", first_port: 0, last_port: 0))],
         runs: [],
     )),
-)
+)))

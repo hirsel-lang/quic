@@ -699,7 +699,7 @@ pub fn connect_raw(
     to: Addr,
     expected: Bytes,
     public: Bytes,
-    key: Secret,
+    key: Secret[Bytes],
     take t: TransportConfig,
 ) -> Result[ConnectionHandle, QuicError] {
     connect_raw_with_policy(mut e, now, to, expected, public, key, take t, handshake.raw_policy())
@@ -713,7 +713,7 @@ pub fn connect_raw_with_policy(
     to: Addr,
     expected: Bytes,
     public: Bytes,
-    key: Secret,
+    key: Secret[Bytes],
     take t: TransportConfig,
     policy: handshake.TlsPolicy,
 ) -> Result[ConnectionHandle, QuicError] {
@@ -750,7 +750,7 @@ pub fn listen_raw(
     mut e: Endpoint,
     alpn: String,
     public: Bytes,
-    key: Secret,
+    key: Secret[Bytes],
 ) -> Result[(), QuicError] {
     listen_raw_with_policy(mut e, alpn, public, key, handshake.raw_policy())
 }
@@ -761,7 +761,7 @@ pub fn listen_raw_with_policy(
     mut e: Endpoint,
     alpn: String,
     public: Bytes,
-    key: Secret,
+    key: Secret[Bytes],
     policy: handshake.TlsPolicy,
 ) -> Result[(), QuicError] {
     if !handshake.permits_raw(policy) {

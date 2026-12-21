@@ -12,21 +12,21 @@ fn other_public() -> Bytes {
 }
 
 // RFC 8410 §7 wraps an RFC 8032 seed in PKCS #8.
-fn rfc8032_key(seed: Bytes, policy: String) -> Secret {
+fn rfc8032_key(seed: Bytes, policy: String) -> Secret[Bytes] {
     let mut pkcs8 = hex_bytes(b"302e020100300506032b657004220420")
     list.append(mut pkcs8, hex_bytes(seed))
     result.unwrap(secret.seal(take pkcs8, policy))
 }
 
-fn server_key(policy: String) -> Secret {
+fn server_key(policy: String) -> Secret[Bytes] {
     rfc8032_key(b"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", policy)
 }
 
-fn client_key(policy: String) -> Secret {
+fn client_key(policy: String) -> Secret[Bytes] {
     rfc8032_key(b"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", policy)
 }
 
-fn other_key(policy: String) -> Secret {
+fn other_key(policy: String) -> Secret[Bytes] {
     rfc8032_key(b"c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", policy)
 }
 
@@ -353,7 +353,7 @@ fn raw_keys_refuse_wrong_or_missing_proof(random: Random) -> Result[(), ()] {
     Ok(())
 }
 
-fn refuses_entry(random: Random, take entry: Bytes, take key: Secret) {
+fn refuses_entry(random: Random, take entry: Bytes, take key: Secret[Bytes]) {
     let mut chain: List[Bytes] = list.with_capacity(1)
     list.push(mut chain, take entry)
     let (

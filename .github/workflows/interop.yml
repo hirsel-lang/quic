@@ -2,10 +2,10 @@
 name: Interop
 on:
   push:
-    paths: ['**.hirsel', hirsel.hcfg, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
+    paths: ['**.hirsel', hirsel.hdata, hirsel.lock, interop.py, interop_quinn.rs, interop/**,
             .github/workflows/interop.yml]
   pull_request:
-    paths: ['**.hirsel', hirsel.hcfg, hirsel.lock, interop.py, interop_quinn.rs, tools/endpoint_inputs.py,
+    paths: ['**.hirsel', hirsel.hdata, hirsel.lock, interop.py, interop_quinn.rs, interop/**,
             .github/workflows/interop.yml]
   workflow_dispatch:
 
@@ -24,12 +24,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
-      - name: Clone the pinned quinn and the locked bitpack
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@a64703b894fa2256282d081223bb9d1bc986735d
+      - name: Clone the pinned quinn
         run: |
           git clone -q --filter=blob:none https://github.com/quinn-rs/quinn /tmp/ref-quinn
           git -C /tmp/ref-quinn checkout -q "$(sed -n "s/^QUINN_COMMIT = '\(.*\)'$/\1/p" interop.py)"
-          git clone -q --filter=blob:none https://github.com/hirsel-lang/bitpack /tmp/ref-bitpack
-          git -C /tmp/ref-bitpack checkout -q "$(python3 tools/endpoint_inputs.py --compiler "$(command -v hirsel)")"
+      - name: Build the Direct endpoint
+        run: >-
+          hirsel build interop --frozen --package-store vendor --set build.root_limit=268435456
+          --grant Clock --grant Random --grant Stdout
+          --grant 'Net=UdpBind 127.0.0.1/32 0-65535;UdpSend 127.0.0.1/32 1-65535' -o interop-client
       - name: QUIC against quinn
-        run: python3 interop.py --compiler "$(command -v hirsel)" --scratch "$RUNNER_TEMP/quic"
+        run: python3 interop.py --endpoint interop-client --scratch "$RUNNER_TEMP/quic"
