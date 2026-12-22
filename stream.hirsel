@@ -369,9 +369,8 @@ fn start_streams(
     st.credit_bidi_remote = p.initial_max_stream_data_bidi_remote
     st.credit_uni = p.initial_max_stream_data_uni
     st.peer_datagram = p.max_datagram_frame
-    let cap = inflight_capacity(t.send_bytes)
-    st.inflight = list.with_capacity(cap)
-    st.inflight_frames = list.with_capacity(cap)
+    st.inflight = list.with_capacity(KEPT_PACKETS)
+    st.inflight_frames = list.with_capacity(KEPT_PACKETS)
 }
 
 fn uni(id: u64) -> bool noalloc {

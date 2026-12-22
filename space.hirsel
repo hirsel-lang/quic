@@ -120,8 +120,8 @@ fn discard(mut s: Space) {
     s.receive = None
     s.send = None
     s.next = 0
-    list.clear(mut s.sent)
-    list.clear(mut s.received)
+    s.sent = list.new()
+    s.received = list.new()
     s.discard_before = 0
     s.largest = None
     s.ack_pending = false
@@ -130,9 +130,9 @@ fn discard(mut s: Space) {
     s.crypto_in = Reassembly(at: 0, contiguous: 0, data: b"", present: list.new())
     s.crypto_out = b""
     s.crypto_committed = 0
-    list.clear(mut s.flights)
-    list.clear(mut s.resend)
-    list.clear(mut s.acked)
+    s.flights = list.new()
+    s.resend = list.new()
+    s.acked = list.new()
     s.probes = 0
     s.largest_at = 0
     s.ecn_in = codec.EcnCounts(ect0: 0, ect1: 0, ce: 0)

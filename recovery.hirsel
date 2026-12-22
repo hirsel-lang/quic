@@ -139,6 +139,9 @@ fn new_track() -> Track {
     )
 }
 
+/// Sent records a quiet connection keeps room for.
+const KEPT_RECORDS: u64 = 16
+
 /// The most one PTO's wait may exceed the wait before it. Unbounded doubling (RFC 9002
 /// §6.2.1) leaves gaps longer than an idle timeout after a burst of loss.
 const PROBE_STEP: u64 = 2000000000
@@ -206,12 +209,26 @@ pub fn set_algorithm(mut r: Recovery, algorithm: Algorithm) noalloc {
     r.algorithm = algorithm
 }
 
-/// Pre-size the Application space's sent list and reusable ACK/loss scratch buffers so
-/// steady-state send and ACK processing allocates nothing (QUIC-9).
+/// Fund the Application space's first `packets` sent records. The list doubles as the
+/// window opens.
 pub fn reserve_application(mut r: Recovery, packets: u64) {
     list.reserve(mut r.tracks[APPLICATION].sent, packets)
-    list.reserve(mut r.newly_buf, order.min(packets, 128))
-    list.reserve(mut r.lost_buf, 16)
+}
+
+/// Return the records a finished burst grew once nothing is in flight in `space`.
+fn release_burst(mut r: Recovery, space: u64) {
+    if list.len(r.tracks[space].sent) > 0 {
+        return
+    }
+    if list.capacity(r.tracks[space].sent) > KEPT_RECORDS {
+        r.tracks[space].sent = list.with_capacity(KEPT_RECORDS)
+    }
+    if list.capacity(r.newly_buf) > KEPT_RECORDS {
+        r.newly_buf = list.new()
+    }
+    if list.capacity(r.lost_buf) > KEPT_RECORDS {
+        r.lost_buf = list.new()
+    }
 }
 
 /// RFC 9000 §9.4: old packets still settle their frames, but their bytes,
@@ -554,6 +571,7 @@ pub fn on_ack(
     for p in r.newly_buf {
         list.push(mut acked, p.number)
     }
+    release_burst(mut r, space)
 }
 
 fn losses_on_ack(mut r: Recovery, mut lost: List[u64], now: u64, space: u64) {
@@ -1191,7 +1209,7 @@ pub fn discard(mut r: Recovery, now: u64, space: u64) {
             r.in_flight -= p.size
         }
     }
-    list.clear(mut r.tracks[space].sent)
+    r.tracks[space].sent = list.new()
     r.tracks[space].largest = None
     r.tracks[space].loss_time = None
     r.tracks[space].last_eliciting = None

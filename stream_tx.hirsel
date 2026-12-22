@@ -695,6 +695,19 @@ fn ack_frame(
     freed
 }
 
+/// Return the in-flight records a finished burst grew.
+fn release_inflight(mut st: Streams) {
+    if list.len(st.inflight) > 0 {
+        return
+    }
+    if list.capacity(st.inflight) > KEPT_PACKETS {
+        st.inflight = list.with_capacity(KEPT_PACKETS)
+    }
+    if list.capacity(st.inflight_frames) > KEPT_PACKETS {
+        st.inflight_frames = list.with_capacity(KEPT_PACKETS)
+    }
+}
+
 /// QS5's verdict for application packets: frames of an acknowledged packet settle first,
 /// then frames of a lost one go back on their queues unless already acknowledged.
 /// Compacts `inflight` and `inflight_frames` in place using ascending packet-number
@@ -777,6 +790,7 @@ fn settle_streams(
     }
     list.truncate(mut st.inflight, write_pkt)
     list.truncate(mut st.inflight_frames, write_frame)
+    release_inflight(mut st)
     wake_writers(mut st, handle, mut events)
     retire(mut st)
 }

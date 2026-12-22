@@ -200,7 +200,6 @@ fn apply_profile(
     }
     c.transport = clone(profile.transport)
     recovery.set_algorithm(mut c.recovery, controller(c.transport.flow))
-    recovery.reserve_application(mut c.recovery, inflight_capacity(c.transport.send_bytes))
     let mut p = parameters(
         c.transport,
         clone(c.local_id),

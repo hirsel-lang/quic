@@ -190,7 +190,7 @@ fn new_extra_path(
         Client => false,
     }
     let mut rec = recovery.new(controller(c.transport.flow), BASE_MTU, server)
-    recovery.reserve_application(mut rec, inflight_capacity(c.transport.send_bytes))
+    recovery.reserve_application(mut rec, KEPT_PACKETS)
     recovery.set_probe_step(mut rec, PATH_PROBE_STEP_NS)
     recovery.set_handshake_keys(mut rec, now)
     recovery.discard(mut rec, now, recovery.INITIAL)
@@ -406,6 +406,7 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
     }
     list.truncate(mut st.inflight, write_pkt)
     list.truncate(mut st.inflight_frames, write_frame)
+    release_inflight(mut st)
 }
 
 /// §3.4: path `i` was abandoned. It sends nothing more, its frames in flight go back on

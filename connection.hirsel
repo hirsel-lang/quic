@@ -331,9 +331,8 @@ pub opaque type Connection {
     qlog: Option[Qlog]
 }
 
-fn inflight_capacity(send_bytes: u64) -> u64 noalloc {
-    order.min(order.max((send_bytes + 1023) / 1024, 64), 256)
-}
+/// Sent packets a quiet connection keeps records for.
+const KEPT_PACKETS: u64 = 16
 
 fn parameters(
     t: TransportConfig,
@@ -430,9 +429,8 @@ fn new_connection(
         Server => true,
         Client => false,
     }
-    let cap = inflight_capacity(transport.send_bytes)
     let mut rec = recovery.new(algorithm, BASE_MTU, server)
-    recovery.reserve_application(mut rec, cap)
+    recovery.reserve_application(mut rec, KEPT_PACKETS)
     let mut c = Connection(
         handle: handle,
         side: side,
@@ -487,9 +485,9 @@ fn new_connection(
         datagram_due: None,
         release_due: None,
         tx_payload: list.with_capacity(order.max(int.widen(mtu), BASE_MTU)),
-        rx_ack_ranges: list.with_capacity(64),
-        ack_acked: list.with_capacity(order.min(cap, 128)),
-        ack_lost: list.with_capacity(16),
+        rx_ack_ranges: list.new(),
+        ack_acked: list.new(),
+        ack_lost: list.new(),
         path_offer: 0,
         nat: NatOffer(addresses: 0, pending: 0),
         nat_frames: list.new(),
