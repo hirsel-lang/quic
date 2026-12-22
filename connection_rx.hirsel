@@ -487,6 +487,7 @@ fn apply_packet_with(
     refresh_idle(mut c, now)
     c.idle_rearmed = false
     rearm_keep_alive(mut c, now)
+    path_heard(mut c, now)
     Ok(())
 }
 

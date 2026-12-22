@@ -18,6 +18,8 @@ type ExtraPath {
     sent: u64,
     backup: bool,
     status_seq: Option[u64],
+    keep_alive_at: Option[u64],
+    silent_at: Option[u64],
     closing: Option[u64]
 }
 
@@ -51,6 +53,12 @@ pub type PathRefusal: key =
     | PathZero
 
 const PATH_RESPONSE_BACKLOG: u64 = 72
+
+/// How long a path past path 0 may leave this end unanswered, unless three PTOs are longer.
+const PATH_SILENCE_NS: u64 = 15000000000
+
+/// The PTO's growth bound on those paths: probes enough before the silence runs out.
+const PATH_PROBE_STEP_NS: u64 = 1000000000
 
 fn multipath_on(c: Connection) -> bool noalloc {
     match c.streams.paths {
@@ -171,6 +179,7 @@ fn new_extra_path(
     }
     let mut rec = recovery.new(controller(c.transport.flow), BASE_MTU, server)
     recovery.reserve_application(mut rec, inflight_capacity(c.transport.send_bytes))
+    recovery.set_probe_step(mut rec, PATH_PROBE_STEP_NS)
     recovery.set_handshake_keys(mut rec, now)
     recovery.discard(mut rec, now, recovery.INITIAL)
     recovery.discard(mut rec, now, recovery.HANDSHAKE)
@@ -192,6 +201,8 @@ fn new_extra_path(
         sent: 0,
         backup: false,
         status_seq: None,
+        keep_alive_at: None,
+        silent_at: None,
         closing: None,
     ))
 }
@@ -228,6 +239,36 @@ fn route_hold(mut c: Connection) {
         None => false,
     }
     c.application.hold_data = probing || c.route != 0 || c.path0_closed
+}
+
+/// A new authenticated packet arrived on a path past path 0. A connection that keeps
+/// alive does so on each validated path, since another path's packets say nothing of it.
+fn path_heard(mut c: Connection, now: u64) {
+    let Some(i) = path_index(c, c.rx_path) else {
+        return
+    }
+    c.paths[i].silent_at = None
+    c.paths[i].space.ping_owed = false
+    c.paths[i].keep_alive_at = if c.keep_alive == 0 || !c.paths[i].validated {
+        None
+    } else {
+        Some(deadline_after(now, keep_alive_interval(c)))
+    }
+}
+
+/// §3.4: tell the peer path `id` failed. The last open path refuses.
+fn abandon_failed(mut c: Connection, id: u32) -> bool {
+    let code = multipath.ERR_PATH_UNSTABLE_OR_POOR
+    let mut abandoned = false
+    if let Some(mut reg) = c.streams.paths {
+        if let Ok(_) = multipath.abandon_path(mut reg, id, code, false) {
+            abandoned = true
+        }
+    }
+    if abandoned {
+        owe_abandon(mut c.streams, id, code)
+    }
+    abandoned
 }
 
 fn open_extra_count(c: Connection) -> u64 noalloc {
@@ -979,7 +1020,7 @@ fn paths_have_work(c: Connection) -> bool {
         if p.space.ack_pending || list.len(p.space.challenge_out) > 0 || p.space.probes > 0 {
             return true
         }
-        if p.validated && c.route == p.id && has_pending_streams(c.streams) {
+        if p.space.ping_owed || (p.validated && c.route == p.id && has_pending_streams(c.streams)) {
             if recovery.window_allows(p.recovery, 0, BASE_MTU) {
                 return true
             }
@@ -1025,6 +1066,10 @@ fn commit_path_packet(
         )
     }
     if p.eliciting {
+        if c.paths[i].silent_at == None {
+            let wait = int.saturating_mul(3, recovery.pto(c.paths[i].recovery))
+            c.paths[i].silent_at = Some(deadline_after(now, order.max(PATH_SILENCE_NS, wait)))
+        }
         recovery.on_sent(
             mut c.paths[i].recovery,
             now,
@@ -1044,6 +1089,13 @@ fn commit_path_packet(
     }
 }
 
+fn due(at: Option[u64], now: u64) -> bool noalloc {
+    match at {
+        Some(t) => now >= t,
+        None => false,
+    }
+}
+
 fn paths_deadline(c: Connection) -> Option[u64] {
     let mut first: Option[u64] = None
     for p in c.paths {
@@ -1053,6 +1105,9 @@ fn paths_deadline(c: Connection) -> Option[u64] {
         }
         if !p.validated && list.len(p.challenge) > 0 {
             first = earliest(first, Some(p.challenge_at))
+        }
+        if p.validated {
+            first = earliest(first, earliest(p.silent_at, p.keep_alive_at))
         }
         if extra_room(p) >= BASE_MTU {
             first = earliest(first, recovery.timer(p.recovery))
@@ -1072,8 +1127,8 @@ fn paths_wake(c: Connection) -> Option[u64] {
 }
 
 /// Path timers: drains that end, challenges to send again or give up on (§3.4 abandons
-/// a path that never validates), and each path's loss detection (RFC 9002 A.9). True
-/// when work was queued.
+/// a path that never validates), validated paths gone silent, keep-alives, and each
+/// path's loss detection (RFC 9002 A.9). True when work was queued.
 fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
     if !open_life(c) {
         return false
@@ -1093,22 +1148,7 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
             && now >= c.paths[i].challenge_at {
             if now >= c.paths[i].challenge_until {
                 let id = c.paths[i].id
-                let mut abandoned = false
-                if let Some(mut reg) = c.streams.paths {
-                    if let Ok(
-                        _,
-                    ) = multipath.abandon_path(
-                        mut reg,
-                        id,
-                        multipath.ERR_PATH_UNSTABLE_OR_POOR,
-                        false,
-                    ) {
-                        abandoned = true
-                    }
-                }
-                if abandoned {
-                    owe_abandon(mut c.streams, id, multipath.ERR_PATH_UNSTABLE_OR_POOR)
-                }
+                let _ = abandon_failed(mut c, id)
                 close_extra(mut c, now, i)
                 queued = true
                 continue
@@ -1116,6 +1156,20 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
             let challenge = clone(c.paths[i].challenge)
             push_path_frame(mut c.paths[i].space.challenge_out, 0x1a, challenge)
             c.paths[i].challenge_at = deadline_after(now, recovery.pto(c.paths[i].recovery))
+            queued = true
+        }
+        if c.paths[i].validated && due(c.paths[i].silent_at, now) {
+            c.paths[i].silent_at = None
+            let id = c.paths[i].id
+            if abandon_failed(mut c, id) {
+                close_extra(mut c, now, i)
+                queued = true
+                continue
+            }
+        }
+        if due(c.paths[i].keep_alive_at, now) {
+            c.paths[i].keep_alive_at = None
+            c.paths[i].space.ping_owed = true
             queued = true
         }
         let Some(at) = recovery.timer(c.paths[i].recovery) else {

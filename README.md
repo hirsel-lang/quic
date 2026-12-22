@@ -1,7 +1,7 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). Version 1.9.9 requires Hirsel 0.6.0.
+(RFC 9001) and loss recovery (RFC 9002). Version 1.9.10 requires Hirsel 0.6.0.
 
 The `vendor` store contains the locked bitpack, multipath and path_keys packages.
 Use `--frozen --package-store vendor` to build offline.
@@ -38,7 +38,12 @@ Call `quic.set_multipath` before connecting on both endpoints. After negotiation
 the dialer can use `quic.open_path` to validate a new address. Wait for
 `quic.paths` to report it validated before calling `quic.select_route`.
 Streams stay open across route changes. Use `quic.close_path` to retire a path.
+Close a path as soon as its local address is gone. Otherwise QUIC abandons a
+validated path past path 0 once this end has waited 15 seconds for an answer, or
+three probe timeouts if those are longer. Unacknowledged data moves to an open
+path.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
+Each validated path gets its own.
 
 For future connections, `quic.set_nat_traversal(mut e, max_remote_addresses,
 pending_frames)` offers the n0 address limit. Zero addresses disables the offer.
