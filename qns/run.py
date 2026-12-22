@@ -36,9 +36,11 @@ stopped sending.
   up to under 484 bytes, three times what arrived (RFC 9000 §8.1) does not allow a second.
   It then returns to the old address, which the simulator no longer delivers to. An early
   rebind does this, while ACKs are still short.
-- quiche server, `handshakecorruption`: with five ServerHellos lost it never sent another,
-  though ACKs of later Initial packets showed the loss and it still acknowledged our PINGs.
-  RFC 9000 §13.3 requires lost CRYPTO data to be sent again.
+- quiche server, `handshakeloss` and `handshakecorruption`: after its last ServerHello is
+  lost it never sends another, though it still acknowledges our PINGs. Each loss shrinks its
+  congestion window, while Handshake packets the client has no keys for stay in flight. Once
+  they fill the window, the pending ServerHello waits, and its PTO probes only Handshake,
+  which puts more in flight. RFC 9000 §13.3 requires lost CRYPTO data to be sent again.
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool

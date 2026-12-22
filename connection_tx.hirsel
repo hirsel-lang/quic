@@ -404,8 +404,11 @@ fn fill_packet(
                 Some(counts)
             }
             let mut count = list.len(s.received)
-            // A probe must elicit an ACK: keep one byte for its PING.
-            let ack_end = if probe && can_elicit {
+            // Older ranges can be left out, a path frame cannot (RFC 9000 §13.2.3). A probe
+            // must elicit an ACK: keep one byte for its PING.
+            let ack_end = if path_frames && list.len(buf) + list.len(s.challenge_out) <= end {
+                end - list.len(s.challenge_out)
+            } else if probe && can_elicit {
                 end - 1
             } else {
                 end

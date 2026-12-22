@@ -1205,3 +1205,57 @@ fn rebound_ack_keeps_its_challenge_ready() -> Result[(), ()] {
     assert(body == b"firstlast")
     Ok(())
 }
+
+/// RFC 9000 §8.1, §8.2.1 and §13.2.3: ACK ranges can be left out, a challenge cannot.
+/// A rebind seen first in a short ACK allows about 100 bytes, less than an ACK for a
+/// receiver with many holes. The first datagram to the new address must still validate it,
+/// with the ACK owed at once or only due later.
+@test
+fn many_ack_ranges_leave_room_for_the_challenge() -> Result[(), ()] {
+    let moved = Addr(ip: CLIENT_ADDR.ip, port: 24103)
+    for owed in [true, false] {
+        let (client0, server0, c, s) = key_pair()
+        let mut client = client0
+        let mut server = server0
+        let mut at_server: List[quic.Event] = list.new()
+        let mut at_client: List[quic.Event] = list.new()
+        let id = result.unwrap(quic.open(mut client, c, true))
+        let _ = result.unwrap(quic.write(mut client, c, id, b"GET /f\r\n", false))
+        pipe(mut client, mut server, CLIENT_ADDR, 2 * MS, mut at_server)
+        let _ = result.unwrap(quic.write(mut server, s, id, b"first", false))
+        let first = capture(mut server, 3 * MS)
+        assert(list.len(first) == 1)
+        let mut now = 3 * MS
+        for i in 0u64 .. 121 {
+            now += MS / 10
+            let _ = result.unwrap(quic.write(mut client, c, id, b"x", false))
+            let sent = capture(mut client, now)
+            assert(list.len(sent) == 1)
+            if i == 120 && !owed {
+                let _ = capture(mut server, now)
+            }
+            if i % 2 == 1 || i == 120 {
+                hand(mut server, now, CLIENT_ADDR, sent[0], mut at_server)
+            }
+        }
+        hand(mut client, now, SERVER_ADDR, first[0], mut at_client)
+        let ack = drain_datagrams(mut client, now + MS)
+        assert(list.len(ack) == 1 && list.len(ack[0]) < 40)
+        hand(mut server, now + 2 * MS, moved, ack[0], mut at_server)
+        let (peer, validated, _, _, _) = server_path(server, s)
+        assert(peer == moved && !validated)
+        let sent = capture_to(mut server, now + 2 * MS)
+        if list.is_empty(sent) {
+            fail("a long ACK kept the PATH_CHALLENGE from the new address")
+        }
+        let (to, probe) = sent[0]
+        assert(to == moved && list.len(probe) <= 3 * list.len(ack[0]))
+        hand(mut client, now + 3 * MS, SERVER_ADDR, probe, mut at_client)
+        pipe(mut client, mut server, moved, now + 4 * MS, mut at_server)
+        let (current, ok, _, _, _) = server_path(server, s)
+        if current != moved || !ok {
+            fail("the first datagram to the new address carried no PATH_CHALLENGE")
+        }
+    }
+    Ok(())
+}
