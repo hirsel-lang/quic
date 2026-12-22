@@ -404,12 +404,25 @@ fn fill_packet(
                 Some(counts)
             }
             let mut count = list.len(s.received)
+            // A probe must elicit an ACK: keep one byte for its PING.
+            let ack_end = if probe && can_elicit {
+                end - 1
+            } else {
+                end
+            }
             let ack_path: u64 = match s.send {
                 Some(SendPath(id)) => id,
                 _ => 0,
             }
             if ack_path != 0 {
-                ack = write_path_ack(mut buf, ack_path, delay, s.received, ecn, end - list.len(buf))
+                ack = write_path_ack(
+                    mut buf,
+                    ack_path,
+                    delay,
+                    s.received,
+                    ecn,
+                    ack_end - list.len(buf),
+                )
                 count = 0
             }
             while count > 0 {
@@ -420,7 +433,7 @@ fn fill_packet(
                     delay,
                     list.slice(s.received, 0, count),
                     ecn,
-                    end - list.len(buf),
+                    ack_end - list.len(buf),
                 ) {
                     ack = true
                     break

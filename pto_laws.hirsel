@@ -851,6 +851,100 @@ fn application_probe_repeats_a_lost_ack() -> Result[(), ()] {
     Ok(())
 }
 
+/// Whether the client's Application PTO probe is sent and answered when the caller's buffer
+/// holds `room` bytes and the client has received every other one of the server's packets.
+fn probe_in_room_is_answered(room: u64) -> bool {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), q9_transport()),
+    ))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        q9_transport(),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let mut stream: Option[quic.StreamId] = None
+    for round in 0u64 .. 40 {
+        if round >= 6 {
+            // Each byte draws one ACK-only packet; losing every other one leaves gaps that
+            // the server has nothing to resend for.
+            if stream == None {
+                stream = Some(result.unwrap(quic.open(mut client, ch, true)))
+            }
+            let _ = result.unwrap(quic.write(mut client, ch, option.unwrap(stream), b"x", false))
+        }
+        for d in drain_datagrams(mut client, now) {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire, 0, len)
+        }
+        now += 30 * MS
+        quic.timeout(mut server, mut at_server, now)
+        for d in drain_datagrams(mut server, now) {
+            if round >= 6 && round % 2 == 1 {
+                continue
+            }
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(mut client, mut at_client, now, SERVER_ADDR, 0, mut wire, 0, len)
+        }
+    }
+    if !connected(at_client) || !connected(at_server) {
+        fail("handshake did not reach Connected")
+    }
+    let _ = result.unwrap(quic.write(mut client, ch, option.unwrap(stream), b"lost", false))
+    let _ = drain_datagrams(mut client, now)
+    now += 1000 * MS
+    quic.timeout(mut client, mut at_client, now)
+    let mut out: Bytes = list.with_capacity(room)
+    let mut outputs: List[quic.Output] = list.with_capacity(4)
+    let _ = quic.poll(mut client, mut out, mut outputs, now)
+    let mut sent = 0u64
+    for o in outputs {
+        if let Transmit(at: at, len: len, ..) = o {
+            sent += 1
+            let mut wire: Bytes = clone(list.slice(out, at, at + len))
+            quic.receive_datagram(mut server, mut at_server, now, CLIENT_ADDR, 0, mut wire, 0, len)
+        }
+    }
+    quic.committed(mut client, now, sent)
+    if sent == 0 {
+        return false
+    }
+    now += 60 * MS
+    quic.timeout(mut server, mut at_server, now)
+    list.len(drain_datagrams(mut server, now)) > 0
+}
+
+/// bug: the ACK a 1-RTT probe repeats fills a short packet to the last byte, which leaves no
+/// room for its PING, and the probe is dropped instead of sent.
+/// oracle: RFC 9002 §6.2.4: a PTO probe is ack-eliciting, so RFC 9000 §13.2.1 makes the
+/// peer answer it within max_ack_delay, whatever room the probe had.
+@test
+fn application_probe_asks_for_an_ack_in_any_room() -> Result[(), ()] {
+    let mut silent = string.from("")
+    for room in 60u64 .. 100 {
+        if !probe_in_room_is_answered(room) {
+            string.push(mut silent, " \(room)")
+        }
+    }
+    if silent != "" {
+        fail("no answered probe in these rooms:\(silent)")
+    }
+    Ok(())
+}
+
 /// bug: a client that receives the server's Handshake packets but not its Initial drops
 /// them as undecryptable and waits for its own PTO, which doubles from 1 s without an RTT
 /// sample; a run of lost server Initials then outlasts the idle timeout before the client
