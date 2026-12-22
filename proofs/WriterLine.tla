@@ -8,13 +8,16 @@
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 \* A Lazy stream may never use its turn. A Fresh one may be replaced by a new stream.
 \* Keeps: a stream that asks again while it waits keeps its place. FALSE breaks Served.
-CONSTANTS a, b, c, Lazy, Fresh, Window, Memory, Turn, Keeps, Writers, Bulk
+CONSTANTS a, b, c, Lazy, Fresh, Window, Memory, Turn, Keeps, Writers, Bulk, BatchFloor
 VARIABLES held, unsent, line, ahead, grant, offered, used, waits, due, over
 vars == <<held, unsent, line, ahead, grant, offered, used, waits, due, over>>
 
 Min(x, y) == IF x < y THEN x ELSE y
 Max(x, y) == IF x > y THEN x ELSE y
 Less(x, y) == IF x > y THEN x - y ELSE 0
+\* The local backlog target has a floor of two driver batches, scaled down
+\* with the other byte counts here. No copied write may exceed the hard limit.
+Limit == Min(Memory, Max(BatchFloor, Window - Window \div 4))
 S == Writers
 Wants == (a :> Bulk) @@ (b :> Bulk) @@ (c :> 1)
 Total(f) == f[a] + f[b] + (IF c \in S THEN f[c] ELSE 0)
@@ -30,12 +33,12 @@ Init == /\ held = 0 /\ unsent = 0 /\ line = <<>> /\ ahead = None /\ grant = None
 \* turn_for for copied writes. As in wake_writers the share is fixed at the
 \* beginning of the pass, even as the available memory m falls.
 TurnFor(want, n, m, h, share) ==
-  LET refill == Min(Window, Memory - Memory \div 4)
-      part == Min(Memory \div 8, refill \div n)
+  LET refill == Min(Window, Limit - Limit \div 4)
+      part == Min(Limit \div 8, refill \div n)
       portion == IF want < Turn THEN Turn ELSE Max(part \div Turn, 1) * Turn
       threshold == IF want < Turn THEN want ELSE portion
       g == Min(Min(Max(want, portion), Max(share \div portion, 1) * portion), m)
-      least == IF h > 0 THEN Min(threshold, Memory \div 2) ELSE 0
+      least == IF h > 0 THEN Min(threshold, Limit \div 2) ELSE 0
   IN IF g = 0 \/ g < least THEN 0 ELSE g
 
 \* The loop of wake_writers: r is what it has done so far. The line moves by an equal part of what
@@ -53,7 +56,7 @@ Serve(r, n, h) ==
 \* wake_writers, after held has become h.
 Wake(h) ==
   LET kept == IF used THEN None ELSE grant
-      m == Less(Memory - h, Total(kept))
+      m == Less(Limit - h, Total(kept))
       expires(l, g) == h = 0 /\ l /= <<>> /\ Total(g) > 0
   IN IF line = <<>> THEN
        /\ waits' = FALSE /\ ahead' = None /\ grant' = kept /\ used' = FALSE /\ due' = FALSE
@@ -83,7 +86,7 @@ Insert(l, w) ==
   IN SubSeq(l, 1, at) \o <<w>> \o SubSeq(l, at + 1, Len(l))
 Write(s) ==
   LET want == Wants[s]
-      loose == IF waits THEN 0 ELSE Less(Memory - held, Total(grant))
+      loose == IF waits THEN 0 ELSE Less(Limit - held, Total(grant))
       n == Min(want, loose + grant[s])
       alone == line = <<>> /\ Total(grant) = 0
       rest == want - n
@@ -111,7 +114,8 @@ Next == Send \/ Ack \/ (\E s \in S : Write(s) \/ Reopen(s)) \/ Timeout
 Spec == /\ Init /\ [][Next]_vars /\ WF_vars(Timeout) /\ WF_vars(Ack) /\ WF_vars(Send)
         /\ \A s \in S \ Lazy : WF_vars(s \in offered /\ Write(s))
 
-OnceOnly == /\ held + Total(grant) <= Memory
+OnceOnly == /\ held + Total(grant) <= Limit
+            /\ Limit <= Memory
             /\ held - unsent <= Window
 Served == \A s \in S : InLine(s) ~> (~InLine(s))
 ============================================================================

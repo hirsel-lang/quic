@@ -49,9 +49,12 @@ three probe timeouts if those are longer, QUIC asks again and abandons the silen
 once another answers. Path 0 is given up like this only if it fell silent as the route.
 Unacknowledged data moves to an open path.
 `quic.unacknowledged` tells a route that owes nothing from one that has stalled.
-`quic.send_room` says how much more a connection can queue, and `quic.stream_held` how
+`quic.send_room` reports unused send memory, and `quic.stream_held` how
 much of that budget one stream is using. The peer's connection credit limits what is sent,
-not what is queued.
+not what is queued. To limit drain time, stream writers normally stop at three quarters
+of the initial connection window, with room for at least two driver batches within
+`send_bytes`. One shared backing can exceed that target in an empty queue. A short
+write requests a `Writable` event when room returns.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
 Each validated path gets its own.
 

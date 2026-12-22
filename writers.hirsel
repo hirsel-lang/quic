@@ -61,19 +61,32 @@ fn grant_at(st: Streams, id: u64) -> Option[u64] noalloc {
     None
 }
 
+/// A stalled reader can already hold part of the window at the peer. Keep a quarter
+/// out of the local queue too, so bulk does not build up another full window to drain.
+/// For small initial windows keep room for two driver batches, within the configured limit.
+fn queue_limit(st: Streams) -> u64 noalloc {
+    let target = order.max(2 * DRIVE_BATCH * DRIVE_SLOT, st.peer_window - st.peer_window / 4)
+    order.min(st.send_bytes, target)
+}
+
 /// The bytes stream `i` may queue now, and the send memory for them: its own grant, and what is
 /// neither granted nor awaited by the line.
-fn writer_room(st: Streams, i: u64) -> (u64, u64) noalloc {
+fn writer_room(st: Streams, i: u64, charge: u64) -> (u64, u64) noalloc {
     let Some(s) = st.list[i].send else {
         return (0, 0)
     }
     let mut own = headroom(s.credit, s.written)
     let free_memory = headroom(st.send_bytes, st.held)
-    let mut memory = headroom(free_memory, st.granted_memory)
-    if st.held > 0 {
-        memory = sender_share(st.send_bytes, memory, s.written, st.line_waits)
+    let limit = queue_limit(st)
+    let mut memory = headroom(headroom(limit, st.held), st.granted_memory)
+    if st.held > 0 || limit < st.send_bytes {
+        memory = sender_share(limit, memory, s.written, st.line_waits)
     } else if st.line_waits {
         memory = 0
+    }
+    // A shared backing cannot be split. It can take the empty queue by itself.
+    if charge > memory && st.held == 0 && st.granted_memory == 0 && !st.line_waits {
+        memory = free_memory
     }
     if let Some(k) = grant_at(st, st.list[i].id) {
         let g = st.grants[k]
@@ -229,25 +242,26 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
         list.clear(mut st.served)
         return
     }
-    let mut memory = headroom(headroom(st.send_bytes, st.held), st.granted_memory)
-    if st.held > 0 {
-        memory = headroom(memory, sender_reserve(st.send_bytes))
+    let limit = queue_limit(st)
+    let mut memory = headroom(headroom(limit, st.held), st.granted_memory)
+    if st.held > 0 || limit < st.send_bytes {
+        memory = headroom(memory, sender_reserve(limit))
     }
     if memory < 8 {
         expire_unused(mut st)
         return
     }
     st.line_waits = false
-    let most = headroom(st.send_bytes, sender_reserve(st.send_bytes))
+    let most = headroom(limit, sender_reserve(limit))
     let share = memory / n
     // Size the wake threshold for a round of at most one initial window or three quarters
     // of send memory. Cap it at an eighth per writer before rounding to whole packets.
-    let refill = order.min(st.peer_window, st.send_bytes - st.send_bytes / 4)
-    let part = order.min(st.send_bytes / 8, refill / n)
+    let refill = order.min(st.peer_window, limit - limit / 4)
+    let part = order.min(limit / 8, refill / n)
     // RFC 1122 §4.2.3.4: less than a packet, or half of a smaller allowance, waits for more while
     // an acknowledgement is still to come.
     let small = if st.held > 0 {
-        st.send_bytes / 2
+        limit / 2
     } else {
         0
     }
@@ -275,13 +289,20 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
                     let scrap = order.min(whole, first_credit(st, w.id) / 2)
                     let short = s.held > 0 && own < order.min(w.want, scrap)
                     if !short {
+                        // Only the first grant in an empty queue can take a larger backing.
+                        let alone = st.held == 0 && st.granted_memory == 0
+                        let available = if alone && w.charge > memory {
+                            st.send_bytes
+                        } else {
+                            memory
+                        }
                         turn = turn_for(
                             w,
                             own,
                             portion,
                             order.max(share, portion),
                             order.min(least, small),
-                            memory,
+                            available,
                         )
                     }
                     stays = turn == None
@@ -297,7 +318,7 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
             }
         }
         if let Some(g) = turn {
-            memory -= g.memory
+            memory = headroom(memory, g.memory)
             st.granted_memory += g.memory
             list.push(mut st.grants, g)
             let moved = st.line_rest + order.min(g.count, w.want)

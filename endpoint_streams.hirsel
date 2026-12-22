@@ -171,7 +171,7 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
     let i = writable_send(st, id)?
     // The copy's storage is n bytes rounded up to 8 (MEM-24), so at most the headroom
     // rounded down to 8 is taken.
-    let (credit, memory) = writer_room(st, i)
+    let (credit, memory) = writer_room(st, i, 0)
     let mut n = 0u64
     let mut charge = 0u64
     let mut active = false
@@ -258,7 +258,7 @@ fn write_shared_in(
     } else {
         0u64
     }
-    let (room, memory) = writer_room(st, i)
+    let (room, memory) = writer_room(st, i, charge)
     let fits = charge <= memory
     let mut n = 0u64
     let mut active = false
@@ -497,7 +497,8 @@ pub fn unacknowledged(e: Endpoint, c: ConnectionHandle) -> bool {
     conn.streams.held > 0
 }
 
-/// How much more connection `c` can queue: what is left of send_bytes. Bytes count against it
+/// Free send_bytes on connection `c`. The bulk queue may stop earlier to limit the time it
+/// takes to drain, and a short write asks for Writable. Bytes count against send_bytes
 /// until they are acknowledged or their stream is reset. A stream's own credit can be smaller.
 /// The peer's connection credit limits what leaves, not what is queued. Zero for an unknown
 /// connection.
