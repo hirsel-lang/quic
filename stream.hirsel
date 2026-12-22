@@ -343,6 +343,9 @@ fn stream_pages(window: u64) -> u64 {
     page_count(window) + 2
 }
 
+/// The largest page index an emptied stream keeps.
+const KEPT_PAGES: u64 = 64
+
 fn start_streams(
     mut st: Streams,
     t: TransportConfig,
@@ -419,12 +422,10 @@ fn mark_waiting_writer(mut st: Streams, i: u64) {
 }
 
 fn new_recv(st: Streams) -> Recv {
-    let mut pages: List[u32] = list.with_capacity(stream_pages(st.stream_window))
-    list.fill(mut pages, stream_pages(st.stream_window), NO_PAGE)
     Recv(
         early_data: false,
         base: 0,
-        pages: take pages,
+        pages: list.new(),
         read: 0,
         runs: list.new(),
         highest: 0,
@@ -437,11 +438,10 @@ fn new_recv(st: Streams) -> Recv {
     )
 }
 
-fn new_send(credit: u64, send_bytes: u64) -> Send {
-    let piece_cap = order.min(order.max((send_bytes + 65535) / 65536, 8), 128)
+fn new_send(credit: u64) -> Send {
     let initial_priority = PriorityKey(urgency_and_then_high: 3u8 << 1, order: 0, then: 0)
     Send(
-        pieces: list.with_capacity(piece_cap),
+        pieces: list.new(),
         head: 0,
         held: 0,
         written: 0,
@@ -449,8 +449,8 @@ fn new_send(credit: u64, send_bytes: u64) -> Send {
         sent: 0,
         uncertain_end: 0,
         staged_end: 0,
-        resend: list.with_capacity(16),
-        acked: list.with_capacity(16),
+        resend: list.new(),
+        acked: list.new(),
         floor: 0,
         credit: credit,
         fin: false,
@@ -481,11 +481,11 @@ fn add_stream(mut st: Streams, id: u64) {
     let send: Option[Send] = if uni(id) && !is_local {
         None
     } else if uni(id) {
-        Some(new_send(st.credit_uni, st.send_bytes))
+        Some(new_send(st.credit_uni))
     } else if is_local {
-        Some(new_send(st.credit_bidi_remote, st.send_bytes))
+        Some(new_send(st.credit_bidi_remote))
     } else {
-        Some(new_send(st.credit_bidi_local, st.send_bytes))
+        Some(new_send(st.credit_bidi_local))
     }
     let idx = list.len(st.list)
     list.push(
@@ -618,10 +618,11 @@ fn contiguous(r: Recv) -> u64 noalloc {
 }
 
 fn missing_pages(r: Recv, start: u64, end: u64) -> u64 {
-    let mut count = 0u64
     let mut p = (start - r.base) / PAGE
     let last = (end - 1 - r.base) / PAGE
-    while p <= last {
+    let indexed = list.len(r.pages)
+    let mut count = last + 1 - order.min(last + 1, order.max(p, indexed))
+    while p <= last && p < indexed {
         if r.pages[p] == NO_PAGE {
             count += 1
         }
@@ -647,6 +648,23 @@ fn take_page(mut pool: Pool) -> u32 {
     int.narrow(p)
 }
 
+/// Extend the page index over bytes below `end`. Growth doubles and stops at `most`, the
+/// pages a stream's window can span.
+fn index_pages(mut r: Recv, end: u64, most: u64) {
+    let need = (end - r.base + PAGE - 1) / PAGE
+    let count = list.len(r.pages)
+    if need <= count {
+        return
+    }
+    if need > list.capacity(r.pages) {
+        let room = order.max(need, order.min(most, order.max(8u64, 2 * list.capacity(r.pages))))
+        let mut wider: List[u32] = list.with_capacity(room)
+        list.append(mut wider, r.pages)
+        r.pages = take wider
+    }
+    list.fill(mut r.pages, need - count, NO_PAGE)
+}
+
 fn store(mut pool: Pool, mut r: Recv, start: u64, data: Bytes) {
     let mut at = start
     let end = start + list.len(data)
@@ -669,15 +687,24 @@ fn store(mut pool: Pool, mut r: Recv, start: u64, data: Bytes) {
 
 /// Return pages wholly below the read point to the pool.
 fn release_pages(mut pool: Pool, mut r: Recv) {
-    let count = list.len(r.pages)
-    while r.base + PAGE <= r.read {
-        if r.pages[0] != NO_PAGE {
-            list.push(mut pool.free, r.pages[0])
-        }
-        list.copy_within(mut r.pages, 1, 0, count - 1)
-        r.pages[count - 1] = NO_PAGE
-        r.base += PAGE
+    let read = (r.read - r.base) / PAGE
+    if read == 0 {
+        return
     }
+    let count = list.len(r.pages)
+    let gone = order.min(read, count)
+    for p in 0u64 .. gone {
+        if r.pages[p] != NO_PAGE {
+            list.push(mut pool.free, r.pages[p])
+        }
+    }
+    r.base += read * PAGE
+    if gone == count && list.capacity(r.pages) > KEPT_PAGES {
+        r.pages = list.new()
+        return
+    }
+    list.copy_within(mut r.pages, gone, 0, count - gone)
+    list.truncate(mut r.pages, count - gone)
 }
 
 /// Return pages wholly at or above from to the pool (a reset's discard).

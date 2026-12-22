@@ -120,6 +120,7 @@ fn receive_stream(
                 return Ok(Some(ReceiveBuffer))
             }
             let before = contiguous(r)
+            index_pages(mut r, keep, stream_pages(st.stream_window))
             store(mut st.pool, mut r, from, list.slice(data, from - offset, keep - offset))
             add_run(mut r.runs, from, keep)
             readable = contiguous(r) > before
