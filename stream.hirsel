@@ -697,13 +697,19 @@ fn release_all(mut pool: Pool, mut r: Recv) {
     }
 }
 
-/// Raise connection credit once the application has read half the window (quinn's
-/// ReceiveWindow rule); never without a read.
 fn release_data(mut st: Streams, n: u64) {
     st.released += n
-    if st.released + st.window - st.max_data >= st.window / 2
-        && st.released + st.window > st.max_data {
-        st.max_data = st.released + st.window
+    raise_connection_credit(mut st)
+}
+
+/// Raise connection credit once the bytes read since the last raise reach what the peer may
+/// still send: half the window when nothing waits unread. Unread data takes from both, so a
+/// fixed half would never come while streams nobody reads hold the rest, and arriving data
+/// can take the peer's last credit after the final read.
+fn raise_connection_credit(mut st: Streams) {
+    let owed = st.released + st.window - st.max_data
+    if owed > 0 && owed >= st.max_data - st.consumed {
+        st.max_data += owed
         st.max_data_pending = true
     }
 }

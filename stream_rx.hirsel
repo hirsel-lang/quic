@@ -137,6 +137,9 @@ fn receive_stream(
         return Error(Wire(0x05, frame))
     }
     st.consumed += grow
+    if grow > 0 {
+        raise_connection_credit(mut st)
+    }
     if fin {
         list.push(mut st.retire_candidates, id)
     }
@@ -215,9 +218,7 @@ fn receive_reset(
     }
     st.consumed += grow
     list.push(mut st.retire_candidates, id)
-    if release > 0 {
-        release_data(mut st, release)
-    }
+    release_data(mut st, release)
     if report {
         list.push(
             mut events,

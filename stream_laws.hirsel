@@ -864,16 +864,107 @@ fn stream_open_reports_blocked(bidi: bool, limit: u64) {
     }
 }
 
+/// Runs both ends until the server holds `want` bytes of `id`, a millisecond a round so that
+/// pacing never decides the outcome, then lets every reply settle.
+fn deliver_until(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    s: quic.ConnectionHandle,
+    id: quic.StreamId,
+    want: u64,
+    mut now: u64,
+) {
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    for _ in 0u64 .. 4000 {
+        now += MS
+        settle(mut client, mut server, now, mut at_server, mut at_client)
+        if quic.received(server, s, id) == want {
+            return
+        }
+    }
+    fail("written bytes never arrived")
+}
+
+/// `blockers` streams are written to their limit and never read, the last of them only
+/// after `before` bytes of another stream were read. That other stream must still carry a
+/// whole window, and the peer may never have more than the window sent and unread.
+fn unread_streams_leave_credit(window: u64, stream_window: u64, blockers: u64, before: u64) {
+    let mut server = stream_server(stream_transport(window, stream_window, 64 * KIB))
+    let mut client = qs3_client()
+    let (
+        c,
+        s,
+    ) = handshake_pair(
+        mut client,
+        mut server,
+        stream_transport(64 * KIB, 16 * KIB, 64 * KIB + 2 * window),
+    )
+    let data = pattern(stream_window, 5)
+    let mut now = MS
+    let mut unread = 0u64
+    let active = result.unwrap(quic.open(mut client, c, true))
+    let mut into: Bytes = list.with_capacity(stream_window)
+    let mut sent = 0u64
+    let mut carried = 0u64
+    for i in 0u64 .. blockers {
+        if i + 1 == blockers && before > 0 {
+            let first = list.slice(data, 0, before)
+            sent = result.unwrap(quic.write(mut client, c, active, first, false))
+            deliver_until(mut client, mut server, s, active, sent, mut now)
+            let _ = result.unwrap(quic.read(mut server, s, active, mut into))
+            carried = list.len(into)
+            if carried != before {
+                fail("the read stream had no credit before the last unread one filled")
+            }
+            deliver_until(mut client, mut server, s, active, sent, mut now)
+        }
+        let id = result.unwrap(quic.open(mut client, c, true))
+        let taken = result.unwrap(quic.write(mut client, c, id, data, false))
+        deliver_until(mut client, mut server, s, id, taken, mut now)
+        unread += taken
+    }
+    if unread >= window {
+        fail("the unread streams must leave part of the window")
+    }
+    while carried < window {
+        let taken = result.unwrap(quic.write(mut client, c, active, data, false))
+        if taken == 0 {
+            fail(
+                "a stream being read stalled at \(carried) bytes with \(unread) of \(window) unread",
+            )
+        }
+        sent += taken
+        if unread + sent - carried > window {
+            fail("the peer was granted more than the connection window")
+        }
+        deliver_until(mut client, mut server, s, active, sent, mut now)
+        list.clear(mut into)
+        let _ = result.unwrap(quic.read(mut server, s, active, mut into))
+        carried += list.len(into)
+        deliver_until(mut client, mut server, s, active, sent, mut now)
+    }
+}
+
 /// bug: A peer, or our own writer, can make a connection hold more than its credit or
 /// send_bytes. A blocked open can fail to notify the peer, including after abandoning a poll.
+/// Streams nobody reads can hold back the credit a stream being read has earned.
 /// oracle: QUIC-9 and QUIC-5 bounds with the configured windows and QUIC-1 commit rules.
-/// RFC 9000 §4.1 defines FLOW_CONTROL_ERROR and §19.14 defines STREAMS_BLOCKED.
+/// RFC 9000 §4.1 defines FLOW_CONTROL_ERROR and §19.14 defines STREAMS_BLOCKED. Under §4.2
+/// a receiver may not leave a sender blocked while it has credit to give.
 @test
 fn flow_control_bounds_memory() -> Result[(), ()] {
     stream_open_reports_blocked(true, 1)
     stream_open_reports_blocked(false, 0)
     receive_bound(256 * KIB)
     receive_bound(1024 * KIB)
+    // Three unread 1 MiB streams in a 4 MiB window, then the smallest window whose
+    // pool has a page for each of four streams.
+    unread_streams_leave_credit(4096 * KIB, 1024 * KIB, 3, 0)
+    unread_streams_leave_credit(2 * KIB, 512, 3, 0)
+    // The last unread stream takes the remaining credit after the final read.
+    unread_streams_leave_credit(4096 * KIB, 2048 * KIB, 2, 900 * KIB)
+    unread_streams_leave_credit(2 * KIB, KIB, 2, 450)
     send_bound()
     Ok(())
 }
