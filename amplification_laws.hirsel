@@ -181,7 +181,7 @@ fn amplification_never_exceeds_three(tasks: Tasks) -> Result[(), ()] waits {
             fail("the server sent more than three times what it received")
         }
     }
-    // The client's Initial and its probes at 999, 2997 and 6993 ms each arrive 50 ms
+    // The client's Initial and its probes at 999, 2997 and 4997 ms each arrive 50 ms
     // later as 1,200 bytes. Before the second one the server is held to 3,600 bytes and
     // sends at least two full packets past its 1,200-byte Initial; the flight it was
     // holding back is then sent, so its total passes 3,600.

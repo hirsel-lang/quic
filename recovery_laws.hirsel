@@ -124,12 +124,13 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
     // PTO 1: 600 + 267.34375 = 867.34375 ms. Probe 8 then; pto_count 1:
     //   867.34375 + 2 * 267.34375 = 1402.03125 ms.
     // PTO 2 there; probe 9; pto_count 2: 1402.03125 + 4 * 267.34375 = 2471.40625 ms.
-    // PTO 3 there; probe 10; pto_count 3: 2471.40625 + 8 * 267.34375 = 4610.15625 ms.
+    // PTO 3 there; probe 10; pto_count 3: 8 * 267.34375 = 2138.75 is past the 2 s bound:
+    //   2471.40625 + 2000 = 4471.40625 ms.
     // A PTO alone never changes the window (RFC 9002 §7.5).
     send(mut r, 600 * MS, 7, 1200)
     some("tail PTO", recovery.timer(r), 867343750)
     let probes = [867343750u64, 1402031250u64, 2471406250u64]
-    let next = [1402031250u64, 2471406250u64, 4610156250u64]
+    let next = [1402031250u64, 2471406250u64, 4471406250u64]
     for i in 0u64 .. 3 {
         if let TimeoutProbe(s) = recovery.on_timeout(mut r, mut lost, probes[i]) {
             eq("probe space", s, recovery.APPLICATION)
@@ -165,7 +166,7 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
     eq("pto count reset", recovery.pto_count(r), 0)
     eq("in flight 5", recovery.bytes_in_flight(r), 0)
     late_timer_keeps_the_pacing_rate()
-    probe_waits_grow_by_a_bounded_step()
+    probe_waits_are_bounded()
     // The same three traces end to end: a client writes a stream through sim.udp to a
     // server on quic.drive, and drops the datagrams named below on its way out.
     q9_end_to_end(tasks)
@@ -173,17 +174,17 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
 }
 
 /// One sample R leaves srtt = R and rttvar = R / 2 (A.7), a PTO of 3R. Each PTO doubles the
-/// wait while that adds at most the step, then adds the step, 2 s by default. Above 1333 ms
-/// RTT the step is 1.5 RTT whatever the path's bound.
-fn probe_waits_grow_by_a_bounded_step() {
+/// wait up to the bound, 2 s by default, and never below one PTO. A PTO that could send
+/// nothing starts the next wait like one that did.
+fn probe_waits_are_bounded() {
     for (
         rtt,
         bound,
         waits,
     ) in [
-        (100u64, 2000u64, [300u64, 600u64, 1200u64, 2400u64, 4400u64, 6400u64]),
-        (100u64, 1000u64, [300u64, 600u64, 1200u64, 2200u64, 3200u64, 4200u64]),
-        (2000u64, 1000u64, [6000u64, 9000u64, 12000u64, 15000u64, 18000u64, 21000u64]),
+        (100u64, 2000u64, [300u64, 600u64, 1200u64, 2000u64, 2000u64, 2000u64]),
+        (100u64, 1000u64, [300u64, 600u64, 1000u64, 1000u64, 1000u64, 1000u64]),
+        (2000u64, 1000u64, [6000u64, 6000u64, 6000u64, 6000u64, 6000u64, 6000u64]),
     ] {
         let mut r = recovery.new(Reno, 1200, true)
         if bound != 2000 {
@@ -200,6 +201,11 @@ fn probe_waits_grow_by_a_bounded_step() {
             some("bounded PTO", recovery.timer(r), at)
             let _ = recovery.on_timeout(mut r, mut lost, at)
             send(mut r, at, 2 + i, 1200)
+        }
+        for _ in 0u64 .. 3 {
+            at += waits[5] * MS
+            let _ = recovery.on_timeout(mut r, mut lost, at)
+            some("PTO after one that sent nothing", recovery.timer(r), at + waits[5] * MS)
         }
         eq("window after probes", recovery.window(r), 13200)
     }
@@ -563,8 +569,8 @@ fn loss_recovery_under_sim_udp(tasks: Tasks) -> Result[(), ()] waits {
     let s = result.unwrap(task.join(take server_task))
     result.unwrap(task.join(take served))
     // Sends at 0, then PTOs at 999 (1 probe), 999 + 1998 = 2997 (2 probes) and
-    // 2997 + 3996 = 6993 ms (2 probes).
-    let expected = [0u64, 999 * MS, 2997 * MS, 2997 * MS, 6993 * MS, 6993 * MS]
+    // 2997 + 2000 = 4997 ms (2 probes).
+    let expected = [0u64, 999 * MS, 2997 * MS, 2997 * MS, 4997 * MS, 4997 * MS]
     if list.len(c.sends) < 6 {
         fail("the client did not probe its lost Initial three times")
     }
@@ -574,9 +580,9 @@ fn loss_recovery_under_sim_udp(tasks: Tasks) -> Result[(), ()] waits {
     if c.connected == SIM_NONE || s.connected == SIM_NONE || c.closed || s.closed {
         fail("the handshake did not complete after the fourth Initial")
     }
-    // The fourth Initial crosses at 7043 ms; the handshake and HANDSHAKE_DONE take two
+    // The fourth Initial crosses at 5047 ms; the handshake and HANDSHAKE_DONE take two
     // more round trips of 100 ms. Nothing is in flight after that, so nothing is sent.
-    let quiet = 7500 * MS
+    let quiet = 5500 * MS
     for t in c.sends {
         if t >= quiet {
             fail("the client kept sending after the handshake")

@@ -329,6 +329,8 @@ pub opaque type Connection {
     /// What path 0 left unanswered.
     path0_silence: Option[Silence],
     path0_heard_at: u64,
+    /// The route that fell silent, while another path carries its data.
+    lent_from: Option[u32],
     qlog: Option[Qlog]
 }
 
@@ -500,6 +502,7 @@ fn new_connection(
         path0_closed: false,
         path0_silence: None,
         path0_heard_at: 0,
+        lent_from: None,
         qlog: None,
     )
     refresh_idle(mut c, now)

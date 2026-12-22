@@ -911,8 +911,10 @@ fn missing_finished(
         hand(mut server, at + 1530 * MS, CLIENT_ADDR, ack[0], mut at_server)
         assert(list.is_empty(at_server))
     }
-    quic.timeout(mut client, mut at_client, at + 2150 * MS)
-    pipe(mut client, mut server, CLIENT_ADDR, at + 2160 * MS, mut at_server)
+    // The first Finished left at `arrive`, which is also the client's first RTT.
+    let due = order.max(at + 2150 * MS, arrive + arrive / 8 * 9)
+    quic.timeout(mut client, mut at_client, due)
+    pipe(mut client, mut server, CLIENT_ADDR, due + 10 * MS, mut at_server)
     if !connected(at_server) {
         fail("missing retransmitted Finished before PTO")
     }

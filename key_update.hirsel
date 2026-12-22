@@ -19,9 +19,11 @@ fn install_application(mut c: Connection, take keys: schedule.Schedule) -> bool 
     true
 }
 
-/// The paths that may hold 1-RTT keys at once: path 0 alone for plain QUIC.
+/// The paths that may hold 1-RTT keys at once: path 0 alone for plain QUIC, or else as many
+/// abandoned paths as open ones, since late packets on them still open.
 fn key_paths(c: Connection) -> u64 noalloc {
-    order.max(int.widen(c.path_offer), 1)
+    let offer: u64 = int.widen(c.path_offer)
+    order.max(offer + offer, 1)
 }
 
 fn confirmed(c: Connection) -> bool noalloc {

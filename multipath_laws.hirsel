@@ -847,12 +847,14 @@ fn lose_path(random: Random, lost: u32) {
     }
 }
 
-/// bug: a route that went dead keeps the data until the connection times out, an outsider
+/// bug: a route that went dead keeps the data while another path answers, one is given up
+/// unasked because the host slept with a packet out, an outsider
 /// repeating its old packets keeps it, or a path that is only idle or briefly cut is given
-/// up, or an outage of every path leaves none because each end gives up a different one.
+/// up or loses the route for good, or an outage of every path leaves none because each end
+/// gives up a different one.
 /// oracle: §3.4 and RFC 9000 §10.1 per path: 15 s unanswered ends a path and anything
 /// shorter does not; one PING and its answer each 5 s is all an idle path needs; the bytes
-/// written, once each.
+/// written, once each, and over the other path while the route is cut.
 @test
 fn silent_path_is_given_up_and_an_idle_one_kept(random: Random) -> Result[(), ()] {
     for silent in [1u32, 0u32] {
@@ -942,6 +944,18 @@ fn silence_path(random: Random, silent: u32) {
     if list.len(net.alt_log) > 48 {
         fail("an idle path carried more than a PING and an ACK each keep-alive")
     }
+    let nap = pattern(100, 24)
+    if result.unwrap(quic.write(mut client, c, id, nap, false)) != 100 {
+        fail("a write within credit came back short")
+    }
+    step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+    t += 16000 * MS
+    t = run_for(mut client, mut server, mut net, t, 50, 100 * MS, mut at_client, mut at_server)
+    let mut woken: Bytes = list.with_capacity(100)
+    let _ = quic.read(mut server, s, id, mut woken)
+    if woken != nap || !routes_on(client, c, silent) || !routes_on(server, s, silent) {
+        fail("a path was given up over a host's sleep")
+    }
     let sent = pattern(MP_ROUND, 23)
     let mut into: Bytes = list.with_capacity(MP_ROUND)
     for (part, outage) in [(0u64, 100u64), (1u64, 200u64)] {
@@ -961,8 +975,8 @@ fn silence_path(random: Random, silent: u32) {
             let _ = quic.read(mut server, s, id, mut into)
             t += 100 * MS
         }
-        if part == 0 && (!routes_on(client, c, silent) || !routes_on(server, s, silent)) {
-            fail("a 10 s outage ended a path")
+        if into != list.slice(sent, 0, (part + 1) * half) {
+            fail("data waited for a cut route while another path answered")
         }
         net.cut_alt = silent == 1 && part == 1
         net.cut_main = silent == 0 && part == 1
@@ -971,9 +985,17 @@ fn silence_path(random: Random, silent: u32) {
         if into != list.slice(sent, 0, (part + 1) * half) {
             fail("data in flight over an outage did not arrive once and in order")
         }
+        if part == 0 && (!routes_on(client, c, silent) || !routes_on(server, s, silent)) {
+            fail("a 10 s outage ended a path or took its route")
+        }
     }
     if !routes_on(client, c, 1 - silent) || !routes_on(server, s, 1 - silent) {
         fail("a path unanswered for 20 s kept the route")
+    }
+    for p in quic.paths(client, c) {
+        if p.id == silent && !p.closing {
+            fail("a path unanswered for 20 s stayed open")
+        }
     }
     if closed(at_client) || closed(at_server) {
         fail("a dead path took the connection with it")
@@ -989,7 +1011,8 @@ fn routes_on(e: quic.Endpoint, id: quic.ConnectionHandle, path: u32) -> bool {
 
 /// bug: a server admits a path from a packet that does not open, admits one path twice,
 /// accepts a path's packet from another address, lets more paths open than offered, or
-/// keeps a path that never validates, or its path ID, so that later paths cannot open.
+/// keeps a path that never validates, its path ID, or the place of a closed path 0, so that
+/// later paths cannot open.
 /// oracle: draft-ietf-quic-multipath §3.1 (the path bound, a path ID used once) and
 /// §3.4 (abandoning a path that fails validation, and answering PATH_ABANDON), RFC 9000 §9.3 and §8.2.4.
 @test
@@ -1066,6 +1089,26 @@ fn path_admission_is_authenticated_and_bounded(random: Random) -> Result[(), ()]
     }
     if still.closing || closed(at_client) || closed(at_server) {
         fail("a failed path closed something else")
+    }
+    result.unwrap(quic.close_path(mut client, c, 0, 0, t))
+    t = run_for(mut client, mut server, mut net, t, 10, 50 * MS, mut at_client, mut at_server)
+    for _ in 0u64 .. 2 {
+        let Ok(_) = quic.open_path(mut client, c, SERVER_ALT, t) else {
+            fail("a closed path 0 kept its place")
+        }
+    }
+    if !path_refused(quic.open_path(mut client, c, SERVER_ALT, t), NoPathId) {
+        fail("more paths opened than the three offered")
+    }
+    t = run_for(mut client, mut server, mut net, t, 10, 50 * MS, mut at_client, mut at_server)
+    let mut admitted = 0u64
+    for p in quic.paths(server, s) {
+        if p.validated && !p.closing {
+            admitted += 1
+        }
+    }
+    if admitted != 3 {
+        fail("the server did not admit a path in the place of path 0")
     }
     Ok(())
 }

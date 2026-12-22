@@ -103,6 +103,8 @@ pub opaque type Recovery {
     handshake_acked: bool,
     pto_count: u64,
     probe_step: u64,
+    /// When the last PTO fired. It may have sent nothing, for want of keys or credit.
+    pto_at: u64,
     timer: Option[u64],
     tracks: List[Track],
     window: u64,
@@ -146,8 +148,8 @@ fn new_track() -> Track {
 /// Sent records a quiet connection keeps room for.
 const KEPT_RECORDS: u64 = 16
 
-/// The most one PTO's wait may exceed the wait before it. Unbounded doubling (RFC 9002
-/// §6.2.1) leaves gaps longer than an idle timeout after a burst of loss.
+/// The longest wait between two PTOs in a row. Unbounded doubling (RFC 9002 §6.2.1) leaves
+/// gaps longer than an idle timeout after a burst of loss.
 const PROBE_STEP: u64 = 2000000000
 
 /// A.4 and B.3. `mss` is max_datagram_size; the initial window is RFC 9002 §7.2's.
@@ -172,6 +174,7 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         handshake_acked: false,
         pto_count: 0,
         probe_step: PROBE_STEP,
+        pto_at: 0,
         timer: None,
         tracks: take tracks,
         window: initial,
@@ -324,7 +327,7 @@ pub fn set_max_ack_delay(mut r: Recovery, now: u64, ns: u64) noalloc {
     set_timer(mut r, now)
 }
 
-/// Bound the growth of the PTO's wait to `ns` for a path given up sooner than most.
+/// Bound the PTO's wait to `ns` for a path given up sooner than most.
 pub fn set_probe_step(mut r: Recovery, ns: u64) noalloc {
     r.probe_step = ns
 }
@@ -1161,9 +1164,9 @@ fn loss_time_space(r: Recovery) -> Option[(u64, u64)] noalloc {
     best
 }
 
-/// The wait after `r.pto_count` PTOs in a row: `base` doubled each time until a doubling
-/// would add more than the step, then the step added each time. A path slower than the
-/// step allows for steps by 1.5 round trips, so probes do not fill it.
+/// The wait after `r.pto_count` PTOs in a row: `base` doubled each time up to the step, and
+/// never below `base`. A path slower than the step allows for waits up to 1.5 round trips,
+/// so probes do not fill it.
 fn probe_wait(r: Recovery, base: u64) -> u64 noalloc {
     let step = if r.smoothed_rtt > PROBE_STEP / 3 * 2 {
         int.saturating_mul(r.smoothed_rtt, 3) / 2
@@ -1176,7 +1179,7 @@ fn probe_wait(r: Recovery, base: u64) -> u64 noalloc {
         wait = int.saturating_mul(wait, 2)
         left -= 1
     }
-    int.saturating_add(wait, int.saturating_mul(step, left))
+    order.max(base, order.min(wait, step))
 }
 
 /// A.8 GetPtoTimeAndSpace.
@@ -1205,7 +1208,11 @@ fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] noalloc {
         let Some(last) = r.tracks[space].last_eliciting else {
             continue
         }
-        let t = int.saturating_add(last, probe_wait(r, d))
+        let wait = probe_wait(r, d)
+        let mut t = int.saturating_add(last, wait)
+        if r.pto_count > 0 && t <= r.pto_at {
+            t = int.saturating_add(r.pto_at, wait)
+        }
         best = match best {
             Some((b, s)) if b <= t => Some((b, s)),
             _ => Some((t, space)),
@@ -1253,6 +1260,7 @@ pub fn on_timeout(mut r: Recovery, mut lost: List[u64], now: u64) -> TimeoutOutc
         },
     }
     r.pto_count += 1
+    r.pto_at = now
     set_timer(mut r, now)
     TimeoutProbe(space)
 }

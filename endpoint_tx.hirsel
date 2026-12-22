@@ -904,8 +904,7 @@ fn commit_packet(
             if c.path0_closed {
                 drop_path_inflight(mut c.streams, 0)
             } else if p.eliciting && c.path0_silence == None {
-                let wait = order.max(PATH_SILENCE_NS, three_pto(c))
-                c.path0_silence = Some(silence_from(now, wait))
+                c.path0_silence = Some(silence_from(now, three_pto(c)))
             }
         },
     }

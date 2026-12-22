@@ -2,19 +2,33 @@
 // the multipath registry, 1-RTT keys from the connection's path keys, and every path past
 // path 0 keeps its own application packet number space, loss recovery and validation.
 
+/// This end has heard nothing on a path since it sent there. A route is in doubt from `doubt`
+/// on: every path is asked for a sign of life, and if another answers and the route does not
+/// within `grace`, the other takes its data. At `until` they are asked for the `last` time,
+/// and a path silent through that has failed. The route is asked too because timers run late
+/// on a host that slept.
+type Silence: key {
+    doubt: u64,
+    until: u64,
+    grace: u64,
+    asked: Option[u64],
+    last: bool
+}
+
+type Verdict: key = Wait | Ask(Silence) | Lend(u32) | Fail
+
+fn silence_from(now: u64, three_pto: u64) -> Silence {
+    Silence(
+        doubt: deadline_after(now, order.max(PATH_DOUBT_NS, three_pto)),
+        until: deadline_after(now, order.max(PATH_SILENCE_NS, three_pto)),
+        grace: three_pto,
+        asked: None,
+        last: false,
+    )
+}
+
 /// One path past path 0. `opened_by_peer` paths stay under the anti-amplification limit
 /// until validated (RFC 9000 §8.2 and §9.3).
-/// This end has heard nothing on a path since it sent there. At `until` it asks the others
-/// for a sign of life, and once one answers the path has failed.
-type Silence: key {
-    until: u64,
-    asked: Option[u64]
-}
-
-fn silence_from(now: u64, wait: u64) -> Silence {
-    Silence(until: deadline_after(now, wait), asked: None)
-}
-
 type ExtraPath {
     id: u32,
     peer: Addr,
@@ -68,7 +82,10 @@ const PATH_RESPONSE_BACKLOG: u64 = 72
 /// How long a path may leave this end unanswered, unless three PTOs are longer.
 const PATH_SILENCE_NS: u64 = 15000000000
 
-/// The PTO's growth bound past path 0: probes enough before the silence runs out.
+/// The least silence that puts the route in doubt, longer than most bursts of loss.
+const PATH_DOUBT_NS: u64 = 3000000000
+
+/// The longest wait between two probes once a connection has several paths.
 const PATH_PROBE_STEP_NS: u64 = 1000000000
 
 fn multipath_on(c: Connection) -> bool noalloc {
@@ -266,6 +283,11 @@ fn take_route(mut c: Connection, id: u32) {
 /// A new authenticated packet arrived on a path. A connection that keeps alive does so on
 /// each validated path, since another path's packets say nothing of it.
 fn path_heard(mut c: Connection, now: u64) {
+    if c.lent_from == Some(c.rx_path) {
+        c.lent_from = None
+        let home = c.rx_path
+        take_route(mut c, home)
+    }
     if c.rx_path == 0 {
         c.path0_silence = None
         c.path0_heard_at = now
@@ -299,8 +321,12 @@ fn abandon_failed(mut c: Connection, id: u32) -> bool {
     abandoned
 }
 
-fn open_extra_count(c: Connection) -> u64 noalloc {
-    let mut n = 0u64
+fn open_path_count(c: Connection) -> u64 noalloc {
+    let mut n = if c.path0_closed {
+        0u64
+    } else {
+        1u64
+    }
     for p in c.paths {
         if p.closing == None {
             n += 1
@@ -323,46 +349,111 @@ fn usable_without(c: Connection, id: u32) -> bool noalloc {
     false
 }
 
-/// Whether another path was heard since this end asked at `asked`. One heard shortly before
-/// proves nothing: an outage ends every path at once, and each end would then give up a
-/// different one.
-fn outlived(c: Connection, id: u32, asked: u64) -> bool noalloc {
+/// Another path heard since this end asked at `asked`. One heard shortly before proves
+/// nothing: an outage ends every path at once, and each end would then give up a different
+/// one.
+fn answered(c: Connection, id: u32, asked: u64) -> Option[u32] noalloc {
     if id != 0 && !c.path0_closed && c.path0_heard_at > asked {
-        return true
+        return Some(0)
     }
     for p in c.paths {
         if p.id != id && p.closing == None && p.validated && p.heard_at > asked {
-            return true
+            return Some(p.id)
         }
     }
-    false
+    None
 }
 
-/// When the silence of path `id` next needs work: to give it up, or to ask the others once.
+/// When the silence of path `id` next needs work.
 fn silence_deadline(c: Connection, id: u32, silence: Option[Silence]) -> Option[u64] noalloc {
     let s = silence?
+    let Some(at) = s.asked else {
+        return Some(
+            if c.route == id {
+                s.doubt
+            } else {
+                s.until
+            },
+        )
+    }
+    if (s.last || c.route == id) && answered(c, id, at) != None {
+        let ready = deadline_after(at, s.grace)
+        return Some(
+            if s.last {
+                ready
+            } else {
+                order.min(ready, s.until)
+            },
+        )
+    }
+    if s.last {
+        None
+    } else {
+        Some(s.until)
+    }
+}
+
+fn judge(c: Connection, id: u32, s: Silence, now: u64) -> Verdict noalloc {
     if let Some(at) = s.asked {
-        if !outlived(c, id, at) {
-            return None
+        if now >= deadline_after(at, s.grace) {
+            if let Some(other) = answered(c, id, at) {
+                if s.last {
+                    return Fail
+                }
+                if c.route == id {
+                    return Lend(other)
+                }
+            }
         }
     }
-    Some(s.until)
+    if s.last || (s.asked != None && now < s.until) {
+        return Wait
+    }
+    let mut next = s
+    next.asked = Some(now)
+    next.last = now >= s.until
+    Ask(next)
+}
+
+/// Path `id` is in doubt and `other` answers: stream data goes there until `id` is heard
+/// again. Nothing is given up, and `id` is still probed.
+fn lend_route(mut c: Connection, id: u32, other: u32) {
+    drop_path_inflight(mut c.streams, id)
+    if c.lent_from == None {
+        c.lent_from = Some(id)
+    }
+    take_route(mut c, other)
+}
+
+fn end_loan(mut c: Connection, id: u32) {
+    if c.lent_from == Some(id) {
+        c.lent_from = None
+    }
+}
+
+/// Whether the peer gave a connection ID for path `id`. Until then nothing can leave on it.
+fn has_path_cid(c: Connection, id: u32) -> bool noalloc {
+    match c.streams.paths {
+        Some(reg) => multipath.active_remote_cid(reg, id) != None,
+        None => false,
+    }
 }
 
 fn path_zero_deadline(c: Connection) -> Option[u64] noalloc {
-    if c.path0_closed || c.route != 0 {
+    let s = c.path0_silence?
+    if c.path0_closed || (c.route != 0 && s.asked == None) {
         return None
     }
-    silence_deadline(c, 0, c.path0_silence)
+    silence_deadline(c, 0, Some(s))
 }
 
-/// Owe a PING on every validated path but `id`.
-fn ask_other_paths(mut c: Connection, id: u32) {
-    if id != 0 && !c.path0_closed {
+/// Owe a PING on every validated path.
+fn ask_paths(mut c: Connection) {
+    if !c.path0_closed {
         c.application.ping_owed = true
     }
     for i in 0u64 .. list.len(c.paths) {
-        if c.paths[i].id != id && c.paths[i].validated && c.paths[i].closing == None {
+        if c.paths[i].validated && c.paths[i].closing == None {
             c.paths[i].space.ping_owed = true
         }
     }
@@ -421,6 +512,7 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
 fn close_extra(mut c: Connection, now: u64, i: u64) {
     let id = c.paths[i].id
     let wait = int.saturating_mul(3, recovery.pto(c.paths[i].recovery))
+    end_loan(mut c, id)
     stop_observing(mut c.streams.observer, id)
     c.paths[i].closing = Some(deadline_after(now, wait))
     c.paths[i].space.hold_data = true
@@ -438,6 +530,7 @@ fn close_extra(mut c: Connection, now: u64, i: u64) {
 /// §3.4: path 0 was abandoned by either end. It sends nothing more and its frames in
 /// flight go back on their queues. Late packets on it still open.
 fn close_path_zero(mut c: Connection) {
+    end_loan(mut c, 0)
     stop_observing(mut c.streams.observer, 0)
     c.path0_closed = true
     c.path0_silence = None
@@ -513,6 +606,7 @@ fn drain_unseen(mut c: Connection, now: u64, id: u32) {
     let Ok(take p) = new_extra_path(c, id, c.peer, true, now) else {
         return
     }
+    recovery.set_probe_step(mut c.recovery, PATH_PROBE_STEP_NS)
     list.push(mut c.paths, take p)
     let i = list.len(c.paths) - 1
     close_extra(mut c, now, i)
@@ -534,7 +628,7 @@ fn peer_abandoned(mut c: Connection, now: u64, o: multipath.AbandonOutcome) {
         owe_abandon(mut c.streams, id, 0)
         drain_unseen(mut c, now, id)
     }
-    if o.was_last_open_path || (c.path0_closed && open_extra_count(c) == 0) {
+    if o.was_last_open_path || open_path_count(c) == 0 {
         start_closing(mut c, now, transport_close(0, 0))
     }
 }
@@ -842,7 +936,7 @@ fn may_accept_path(c: Connection, id: u32) -> bool noalloc {
     let limit: u64 = int.widen(c.path_offer)
     !multipath.is_path_abandoned(reg, id)
         && id <= multipath.local_max_path_id(reg)
-        && open_extra_count(c) + 1 < limit
+        && open_path_count(c) < limit
         && list.len(c.paths) + 1 < limit + limit
 }
 
@@ -882,6 +976,7 @@ fn receive_on_path(
         if !opened_keys {
             return Error(KeysUnavailable)
         }
+        recovery.set_probe_step(mut c.recovery, PATH_PROBE_STEP_NS)
         list.push(mut c.paths, take p)
     }
     let Some(i) = path_index(c, id) else {
@@ -1152,7 +1247,7 @@ fn stage_paths(
 
 fn paths_have_work(c: Connection) -> bool {
     for p in c.paths {
-        if p.closing != None {
+        if p.closing != None || !has_path_cid(c, p.id) {
             continue
         }
         if p.space.ack_pending || list.len(p.space.challenge_out) > 0 || p.space.probes > 0 {
@@ -1207,7 +1302,7 @@ fn commit_path_packet(
     if p.eliciting {
         if c.paths[i].silence == None {
             let wait = int.saturating_mul(3, recovery.pto(c.paths[i].recovery))
-            c.paths[i].silence = Some(silence_from(now, order.max(PATH_SILENCE_NS, wait)))
+            c.paths[i].silence = Some(silence_from(now, wait))
         }
         recovery.on_sent(
             mut c.paths[i].recovery,
@@ -1258,7 +1353,7 @@ fn paths_deadline(c: Connection) -> Option[u64] {
 fn paths_wake(c: Connection) -> Option[u64] {
     let mut first: Option[u64] = None
     for p in c.paths {
-        if p.closing == None {
+        if p.closing == None && has_path_cid(c, p.id) {
             first = earliest(first, p.space.ack_due)
         }
     }
@@ -1274,15 +1369,21 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
     }
     let mut queued = false
     if due(path_zero_deadline(c), now) {
-        if let Some(mut s) = c.path0_silence {
-            if s.asked == None {
-                s.asked = Some(now)
-                c.path0_silence = Some(s)
-                ask_other_paths(mut c, 0)
-            } else if abandon_failed(mut c, 0) {
-                close_path_zero(mut c)
-            } else {
-                c.path0_silence = None
+        if let Some(s) = c.path0_silence {
+            match judge(c, 0, s, now) {
+                Wait => (),
+                Ask(next) => {
+                    c.path0_silence = Some(next)
+                    ask_paths(mut c)
+                },
+                Lend(other) => lend_route(mut c, 0, other),
+                Fail => {
+                    if abandon_failed(mut c, 0) {
+                        close_path_zero(mut c)
+                    } else {
+                        c.path0_silence = None
+                    }
+                },
             }
         }
         queued = true
@@ -1313,18 +1414,22 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
         }
         let id = c.paths[i].id
         if c.paths[i].validated && due(silence_deadline(c, id, c.paths[i].silence), now) {
-            if let Some(mut s) = c.paths[i].silence {
-                if s.asked == None {
-                    s.asked = Some(now)
-                    c.paths[i].silence = Some(s)
-                    ask_other_paths(mut c, id)
-                } else {
-                    c.paths[i].silence = None
-                    if abandon_failed(mut c, id) {
-                        close_extra(mut c, now, i)
-                        queued = true
-                        continue
-                    }
+            if let Some(s) = c.paths[i].silence {
+                match judge(c, id, s, now) {
+                    Wait => (),
+                    Ask(next) => {
+                        c.paths[i].silence = Some(next)
+                        ask_paths(mut c)
+                    },
+                    Lend(other) => lend_route(mut c, id, other),
+                    Fail => {
+                        c.paths[i].silence = None
+                        if abandon_failed(mut c, id) {
+                            close_extra(mut c, now, i)
+                            queued = true
+                            continue
+                        }
+                    },
                 }
             }
             queued = true
@@ -1661,7 +1766,7 @@ fn open_extra_path(
         return Error(Path(NotNegotiated))
     }
     let limit: u64 = int.widen(c.path_offer)
-    if open_extra_count(c) + 1 >= limit {
+    if open_path_count(c) >= limit || list.len(c.paths) + 1 >= limit + limit {
         return Error(Path(NoPathId))
     }
     let mut allocated: Result[u32, multipath.RegistryError] = Error(InvalidConfig)
@@ -1684,6 +1789,7 @@ fn open_extra_path(
         return Error(Path(NoPathId))
     }
     start_challenge(mut p, now, take challenge)
+    recovery.set_probe_step(mut c.recovery, PATH_PROBE_STEP_NS)
     list.push(mut c.paths, take p)
     Ok(path)
 }
@@ -1793,6 +1899,7 @@ fn route_to(mut c: Connection, path: u32) -> Result[(), QuicError] {
         if c.path0_closed {
             return Error(Path(UnknownPath))
         }
+        c.lent_from = None
         take_route(mut c, 0)
         return Ok(())
     }
@@ -1805,6 +1912,7 @@ fn route_to(mut c: Connection, path: u32) -> Result[(), QuicError] {
     if !c.paths[i].validated {
         return Error(Path(Unvalidated))
     }
+    c.lent_from = None
     take_route(mut c, path)
     Ok(())
 }

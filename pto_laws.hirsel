@@ -1364,10 +1364,10 @@ fn late_client_initial_recovers_within_first_pto() -> Result[(), ()] {
     ))
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
-    for ms in [0u64, 999u64, 2997u64, 6993u64] {
+    for ms in [0u64, 999u64, 2997u64, 4997u64, 6997u64] {
         quic.timeout(mut client, mut at_client, ms * MS)
         let flight = drain_datagrams(mut client, ms * MS)
-        if ms == 6993 {
+        if ms == 6997 {
             assert(list.len(flight[0]) == 1200)
             hand(mut server, 7000 * MS, CLIENT_ADDR, flight[0], mut at_server)
         }
@@ -1391,11 +1391,11 @@ fn late_client_initial_recovers_within_first_pto() -> Result[(), ()] {
 /// flights can exhaust the server's credit. The client's next backed-off
 /// PTO would fire after idle expiry. Reopen credit while there is time
 /// for the handshake, keeping both the original backoff and idle deadline. The client's
-/// PTOs wait 999, 1998, 3996 and 5996 ms, and the next would wait 7996.
+/// PTOs come at 999, 2997 and 4997 ms, and the next would at 6997.
 @test
 fn initial_reopens_credit_before_idle() -> Result[(), ()] {
     let mut transport = long_idle()
-    transport.max_idle_ms = 20000
+    transport.max_idle_ms = 6500
     let mut server = result
         .unwrap(quic.endpoint(
         provide.random(17),
@@ -1416,24 +1416,28 @@ fn initial_reopens_credit_before_idle() -> Result[(), ()] {
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     let mut sent: List[Bytes] = list.new()
-    for ms in [0u64, 999u64, 2997u64, 6993u64, 12989u64] {
+    for ms in [0u64, 999u64] {
         quic.timeout(mut client, mut at_client, ms * MS)
         let flight = drain_datagrams(mut client, ms * MS)
-        if ms == 12989 {
-            hand(mut server, 13000 * MS, CLIENT_ADDR, flight[0], mut at_server)
+        if ms == 999 {
+            hand(mut server, 1000 * MS, CLIENT_ADDR, flight[0], mut at_server)
         }
     }
-    for ms in [13000u64, 13999u64, 15997u64] {
+    for ms in [1000u64, 1999u64, 3997u64] {
         quic.timeout(mut server, mut at_server, ms * MS)
         let _ = drain_datagrams(mut server, ms * MS)
     }
-    let next = script_poll(mut client, 16000 * MS, mut sent)
-    if next >= 20000 * MS || next <= 16000 * MS {
+    for ms in [2997u64, 4997u64] {
+        quic.timeout(mut client, mut at_client, ms * MS)
+        let _ = drain_datagrams(mut client, ms * MS)
+    }
+    let next = script_poll(mut client, 5000 * MS, mut sent)
+    if next >= 6500 * MS || next <= 5000 * MS {
         fail("no client wakeup before idle expiry to reopen server credit")
     }
     quic.timeout(mut client, mut at_client, next)
     let deadline = script_poll(mut client, next, mut sent)
-    assert(list.len(sent) == 1 && deadline == 20000 * MS)
+    assert(list.len(sent) == 1 && deadline == 6500 * MS)
     hand(mut server, next + 15 * MS, CLIENT_ADDR, sent[0], mut at_server)
     pipe(mut server, mut client, SERVER_ADDR, next + 30 * MS, mut at_client)
     assert(connected(at_client))
