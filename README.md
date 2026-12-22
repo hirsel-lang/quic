@@ -52,7 +52,7 @@ Unacknowledged data moves to an open path.
 `quic.send_room` reports unused send memory, and `quic.stream_held` how
 much of that budget one stream is using. The peer's connection credit limits what is sent,
 not what is queued. To limit drain time, stream writers normally stop at three quarters
-of the initial connection window, with room for at least two driver batches within
+of the initial connection window, with room for at least four driver batches within
 `send_bytes`. One shared backing can exceed that target in an empty queue. A short
 write requests a `Writable` event when room returns.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.

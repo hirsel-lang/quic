@@ -417,23 +417,23 @@ fn a_bulk_refill_leaves_the_next_packet_for_a_call() -> Result[(), ()] {
 
 /// bug: A bulk sender fills the whole local budget while waiting for MAX_DATA. Capping each
 /// stream separately would still let many streams do so, or strand an indivisible shared slice.
-/// oracle: With 256 KiB initial credit all bulk streams together get at most 192 KiB. A call
+/// oracle: With 512 KiB initial credit all bulk streams together get at most 384 KiB. A call
 /// can still start. Once the queue drains a shared backing larger than that fits on its own.
 @test
 fn bulk_queue_leaves_room_for_calls() -> Result[(), ()] {
-    let mut server = stream_server(stream_transport(256 * KIB, 512 * KIB, 64 * KIB))
+    let mut server = stream_server(stream_transport(512 * KIB, 1024 * KIB, 64 * KIB))
     let mut client = qs3_client()
-    let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, 512 * KIB))
+    let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, 1024 * KIB))
     let first = result.unwrap(quic.open(mut client, c, true))
     let second = result.unwrap(quic.open(mut client, c, true))
     let call = result.unwrap(quic.open(mut client, c, true))
     let shared_id = result.unwrap(quic.open(mut client, c, true))
-    let piece = pattern(256 * KIB, 1)
-    let a = result.unwrap(quic.write(mut client, c, first, list.slice(piece, 0, 128 * KIB), false))
+    let piece = pattern(512 * KIB, 1)
+    let a = result.unwrap(quic.write(mut client, c, first, list.slice(piece, 0, 256 * KIB), false))
     let b = result.unwrap(quic.write(mut client, c, second, piece, false))
-    assert(a == 128 * KIB && b > 0 && a + b <= 192 * KIB)
+    assert(a == 256 * KIB && b > 0 && a + b <= 384 * KIB)
     assert(result.unwrap(quic.write(mut client, c, call, pattern(100, 2), true)) == 100)
-    assert(quic.send_room(client, c) == 512 * KIB - a - b - 104)
+    assert(quic.send_room(client, c) == 1024 * KIB - a - b - 104)
     let slice = quic.payload_whole(shared.new(take piece))
     assert(!result.unwrap(quic.write_shared(mut client, c, shared_id, take slice, false)))
     result.unwrap(quic.reset(mut client, c, first, 0, 0))
@@ -448,8 +448,22 @@ fn bulk_queue_leaves_room_for_calls() -> Result[(), ()] {
         }
     }
     assert(woke)
-    let retry = quic.payload_whole(shared.new(pattern(256 * KIB, 1)))
+    let retry = quic.payload_whole(shared.new(pattern(512 * KIB, 1)))
     assert(result.unwrap(quic.write_shared(mut client, c, shared_id, take retry, false)))
-    assert(quic.stream_held(client, c, shared_id) == 256 * KIB + 64)
+    assert(quic.stream_held(client, c, shared_id) == 512 * KIB + 64)
+    Ok(())
+}
+
+/// bug: Reducing a small peer window by a quarter can leave the sender idle between grants.
+/// oracle: The queue can hold the full 256 KiB window without exceeding the local memory limit.
+@test
+fn tiny_window_fits_in_bulk_queue() -> Result[(), ()] {
+    let mut server = stream_server(stream_transport(256 * KIB, 512 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, 512 * KIB))
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let n = result.unwrap(quic.write(mut client, c, id, pattern(512 * KIB, 1), false))
+    assert(n >= 256 * KIB && n <= 320 * KIB)
+    assert(quic.send_room(client, c) == 512 * KIB - n)
     Ok(())
 }
