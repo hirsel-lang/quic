@@ -354,6 +354,19 @@ pub fn write_shared_prefix(
     queue_shared(mut e, c, s, take data, fin, false)
 }
 
+/// Append the received bytes from the read position up to `end`.
+fn copy_received(pool: Pool, r: Recv, end: u64, mut out: Bytes) {
+    let mut at = r.read
+    while at < end {
+        let p = (at - r.base) / PAGE
+        let within = (at - r.base) % PAGE
+        let k = order.min(PAGE - within, end - at)
+        let page: u64 = int.widen(r.pages[p])
+        list.append(mut out, list.slice(pool.data, page * PAGE + within, page * PAGE + within + k))
+        at += k
+    }
+}
+
 /// Append contiguous bytes to out, up to its spare capacity. After a reset, bytes below the
 /// reliable size still arrive and then the read reports StreamReset with out untouched.
 fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] {
@@ -371,18 +384,7 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
             end = order.min(end, order.max(x.reliable, r.read))
         }
         n = order.min(end - r.read, list.capacity(out) - list.len(out))
-        let mut at = r.read
-        while at < r.read + n {
-            let p = (at - r.base) / PAGE
-            let within = (at - r.base) % PAGE
-            let k = order.min(PAGE - within, r.read + n - at)
-            let page: u64 = int.widen(r.pages[p])
-            list.append(
-                mut out,
-                list.slice(st.pool.data, page * PAGE + within, page * PAGE + within + k),
-            )
-            at += k
-        }
+        copy_received(st.pool, r, r.read + n, mut out)
         r.read += n
         trim_runs_below(mut r.runs, r.read)
         release_pages(mut st.pool, mut r)
@@ -416,15 +418,19 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
 
 /// Appends the stream's contiguous received bytes to out, up to its spare capacity, and
 /// returns whether the stream's final byte has been read. The count read is the growth of
-/// out.
+/// out. After the peer closes, what arrived before stays readable until it is read or the
+/// draining period ends; an endpoint holds 1 MiB of it past its newest closed connection's.
 pub fn read(
     mut e: Endpoint,
     c: ConnectionHandle,
     s: StreamId,
     mut out: Bytes,
 ) -> Result[bool, QuicError] {
-    let i = stream_slot(mut e, c)?
     let StreamId(id) = s
+    if !map.contains(e.handle_slots, c) {
+        return read_unread(mut e, c, id, mut out)
+    }
+    let i = stream_slot(mut e, c)?
     let mut result: Result[bool, QuicError] = Error(UnknownConnection)
     let mut wake = false
     if let Some(mut conn) = e.connections[i] {
@@ -450,10 +456,17 @@ pub fn read(
 
 /// The largest offset received on a stream, read or not (WT-5).
 pub fn received(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 {
+    let StreamId(id) = s
     let Some(i) = slot_at(e, c) else {
+        if let Some(u) = map.get(e.unread, c) {
+            for x in u.streams {
+                if x.id == id {
+                    return x.highest
+                }
+            }
+        }
         return 0
     }
-    let StreamId(id) = s
     if let Some(conn) = e.connections[i] {
         if let Some(k) = find(conn.streams, id) {
             if let Some(r) = conn.streams.list[k].recv {

@@ -154,6 +154,7 @@ pub type DropReason: key =
     | DatagramLate
     | Truncated
     | ClosingEvicted
+    | UnreadEvicted
 
 const MAX_NUMBER: u64 = (1u64 << 62) - 1
 

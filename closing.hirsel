@@ -1,6 +1,7 @@
 /// RFC 9000 §10.2: what a closing or draining connection keeps once its slot is free:
 /// the CIDs that route its peer's packets, the datagram carrying its CONNECTION_CLOSE
-/// (empty while draining) and when the period ends. Nothing else of the connection stays.
+/// (empty while draining) and when the period ends. Of the rest only a draining
+/// connection's unread stream data stays, in `Endpoint.unread`.
 type CloseRecord {
     serial: u64,
     handle: ConnectionHandle,
@@ -19,6 +20,151 @@ type CloseRecord {
     heard: u64,
     answer_at: u64,
     owed: bool
+}
+
+/// Bytes of unread stream data an endpoint holds for closed connections, past which the
+/// oldest closed connection's data goes. The newest one always keeps its own, which its
+/// connection receive window bounds.
+const UNREAD_BYTES: u64 = 1 << 20
+
+/// What one closed connection's unread data is charged beyond its bytes, per connection
+/// and per stream.
+const UNREAD_ENTRY: u64 = 256
+
+/// The unread end of one receive stream: `data` from `read` on, then the reset code or,
+/// when `fin`, the end of the stream.
+type UnreadStream {
+    id: u64,
+    data: Bytes,
+    read: u64,
+    highest: u64,
+    fin: bool,
+    reset: Option[u64]
+}
+
+/// Stream data that arrived before the peer's CONNECTION_CLOSE, readable until it is read,
+/// the draining period ends or `UNREAD_BYTES` is passed.
+type Unread {
+    serial: u64,
+    charge: u64,
+    streams: List[UnreadStream]
+}
+
+/// Copies of what the application could still read from `st`, without its receive pool.
+fn unread_streams(st: Streams) -> List[UnreadStream] {
+    let mut out: List[UnreadStream] = list.new()
+    if !st.ready {
+        return take out
+    }
+    for s in st.list {
+        if let Some(r) = s.recv {
+            let mut end = contiguous(r)
+            let mut code: Option[u64] = None
+            if let Some(x) = r.reset {
+                end = order.min(end, order.max(x.reliable, r.read))
+                if end >= x.reliable {
+                    code = Some(x.code)
+                }
+            }
+            let fin = code == None && r.final_size == Some(end)
+            if end > r.read || fin || code != None {
+                let mut data: Bytes = list.with_capacity(end - r.read)
+                copy_received(st.pool, r, end, mut data)
+                list.push(
+                    mut out,
+                    UnreadStream(
+                        id: s.id,
+                        data: take data,
+                        read: 0,
+                        highest: r.highest,
+                        fin: fin,
+                        reset: code,
+                    ),
+                )
+            }
+        }
+    }
+    take out
+}
+
+/// Holds `streams` for the closing record `serial` of `c`, dropping the oldest held data
+/// past `UNREAD_BYTES`.
+fn keep_unread(
+    mut e: Endpoint,
+    c: ConnectionHandle,
+    serial: u64,
+    take streams: List[UnreadStream],
+) {
+    if list.len(streams) == 0 {
+        return
+    }
+    let mut charge = UNREAD_ENTRY
+    for s in streams {
+        charge += list.len(s.data) + UNREAD_ENTRY
+    }
+    while map.len(e.unread) > 0 && e.unread_bytes + charge > UNREAD_BYTES {
+        let mut oldest = c
+        let mut first = serial
+        for (handle, u) in e.unread {
+            if u.serial < first {
+                first = u.serial
+                oldest = handle
+            }
+        }
+        drop_unread(mut e, oldest)
+        dropped(mut e.drops, UnreadEvicted)
+    }
+    e.unread_bytes += charge
+    map.insert(mut e.unread, c, Unread(serial: serial, charge: charge, streams: take streams))
+}
+
+fn drop_unread(mut e: Endpoint, c: ConnectionHandle) {
+    if let Some(take gone) = map.remove(mut e.unread, c) {
+        e.unread_bytes -= gone.charge
+    }
+}
+
+/// `read` on a connection the peer has closed. Each stream reads as it would have on the
+/// open connection and goes once it has nothing more to say; the last one to go frees what
+/// the connection held.
+fn read_unread(
+    mut e: Endpoint,
+    c: ConnectionHandle,
+    id: u64,
+    mut out: Bytes,
+) -> Result[bool, QuicError] {
+    let Some(mut held) = map.remove(mut e.unread, c) else {
+        return Error(UnknownConnection)
+    }
+    let mut result: Result[bool, QuicError] = Error(UnknownStream)
+    let mut ended: Option[u64] = None
+    for i in 0u64 .. list.len(held.streams) {
+        if held.streams[i].id == id {
+            let from = held.streams[i].read
+            let len = list.len(held.streams[i].data)
+            let n = order.min(len - from, list.capacity(out) - list.len(out))
+            list.append(mut out, list.slice(held.streams[i].data, from, from + n))
+            held.streams[i].read = from + n
+            let all = from + n == len
+            let fin = all && held.streams[i].fin
+            result = Ok(fin)
+            if fin || (all && n == 0) {
+                ended = Some(i)
+                if let Some(code) = held.streams[i].reset {
+                    result = Error(StreamReset(code))
+                }
+            }
+        }
+    }
+    if let Some(i) = ended {
+        let _ = list.remove(mut held.streams, i)
+    }
+    if list.len(held.streams) == 0 {
+        e.unread_bytes -= held.charge
+    } else {
+        map.insert(mut e.unread, c, take held)
+    }
+    result
 }
 
 /// The record that `h` from `from` belongs to, by its CID or, for an Initial or 0-RTT
@@ -187,6 +333,10 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
             initial = Some(cid_key(gone.initial_id))
         }
     }
+    let unread = match gone.life {
+        Draining => unread_streams(gone.streams),
+        _ => list.new(),
+    }
     // A record without a deadline stays owed until `stage_closes` dates it.
     let owed = list.len(wire) > 0 || gone.deadline == None
     e.closing_serial += 1
@@ -207,8 +357,11 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
         answer_at: 1,
         owed: owed,
     )
+    let handle = gone.handle
+    let serial = record.serial
     release_connection(mut e, slot, take gone)
     keep_record(mut e, take record)
+    keep_unread(mut e, handle, serial, take unread)
     true
 }
 
@@ -269,6 +422,7 @@ fn drop_record(mut e: Endpoint, r: u64) {
     if let Some(id) = record.initial {
         let _ = map.remove(mut e.closing_initial, (record.peer, id))
     }
+    drop_unread(mut e, record.handle)
     heap_remove(mut e.closing_heap, r)
     list.push(mut e.closing_free, r)
 }

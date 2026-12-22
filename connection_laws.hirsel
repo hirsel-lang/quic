@@ -1433,6 +1433,132 @@ fn closing_frees_its_slot_and_answers_until_its_deadline() -> Result[(), ()] {
     Ok(())
 }
 
+/// What `quic.read` returns for `room` bytes at a time until the stream ends.
+fn read_to_end(
+    mut e: quic.Endpoint,
+    c: quic.ConnectionHandle,
+    id: quic.StreamId,
+    room: u64,
+) -> Bytes {
+    let mut got: Bytes = list.new()
+    for _ in 0u64 .. 1u64 << 20 {
+        let mut part: Bytes = list.with_capacity(room)
+        let fin = result.unwrap(quic.read(mut e, c, id, mut part))
+        list.append(mut got, part)
+        if fin {
+            return take got
+        }
+    }
+    fail("the stream never ended")
+}
+
+fn is_unknown(mut e: quic.Endpoint, c: quic.ConnectionHandle, id: quic.StreamId) -> bool {
+    let mut out: Bytes = list.with_capacity(16)
+    if let Error(UnknownConnection) = quic.read(mut e, c, id, mut out) {
+        return true
+    }
+    false
+}
+
+/// A client that sends `data` and FIN on one stream and closes before the server reads.
+/// Returns the server's handle and the stream.
+fn send_then_close(
+    mut server: quic.Endpoint,
+    seed: u64,
+    window: u64,
+    data: Bytes,
+    now: u64,
+) -> (quic.ConnectionHandle, quic.StreamId) {
+    let mut client = result
+        .unwrap(quic.endpoint(provide.random(seed), endpoint_config(), list.new()))
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        now,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        stream_transport(window, window, window),
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    settle(mut client, mut server, now, mut at_server, mut at_client)
+    let s = connected_peer(at_server[0])
+    let id = result.unwrap(quic.open(mut client, c, false))
+    if result.unwrap(quic.write(mut client, c, id, data, true)) != list.len(data) {
+        fail("a write within credit came back short")
+    }
+    // The pacer and the congestion window spread the data over time.
+    let mut at = now
+    for _ in 0u64 .. 4000 {
+        if quic.received(server, s, id) < list.len(data) {
+            at += MS
+            settle(mut client, mut server, at, mut at_server, mut at_client)
+        }
+    }
+    quic.close(mut client, c, 7, b"")
+    deliver_all(mut server, CLIENT_ADDR, at, poll_datagrams(mut client, at), mut at_server)
+    let mut readable = false
+    let mut closed = false
+    for event in at_server {
+        match event {
+            Readable(..) => {
+                readable = !closed
+            },
+            Closed(..) => {
+                closed = true
+            },
+            _ => (),
+        }
+    }
+    if !readable || !closed || quic.live_connections(server) != 0 {
+        fail("the server did not announce the data and then the close")
+    }
+    (s, id)
+}
+
+/// bug: the peer's CONNECTION_CLOSE frees the receive buffers, so stream data the endpoint
+/// announced as Readable in the same receive batch is gone before the application can read
+/// it (a WebTransport close capsule, for one); or a dead connection's data is held for good.
+/// oracle: the bytes the client wrote; RFC 9000 §10.2 ends draining three PTOs after it
+/// starts; QUIC-9 holds at most 1 MiB for closed connections past the newest one's data.
+@test
+fn data_received_before_a_peer_close_stays_readable() -> Result[(), ()] {
+    let window = 1024 * KIB
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        sched_endpoint_config(1),
+        serving(p256_identity(false), stream_transport(window, window, window)),
+    ))
+    let small = pattern(3000, 5)
+    let (a, on_a) = send_then_close(mut server, 41, window, small, MS)
+    if read_to_end(mut server, a, on_a, 700) != small {
+        fail("the data received before the close was not read back exactly")
+    }
+    if !is_unknown(mut server, a, on_a) {
+        fail("a closed connection outlived its last unread byte")
+    }
+    let (b, on_b) = send_then_close(mut server, 42, window, small, 2 * MS)
+    let mut events: List[quic.Event] = list.new()
+    quic.timeout(mut server, mut events, 60_000 * MS)
+    if !is_unknown(mut server, b, on_b) {
+        fail("unread data outlived the draining period")
+    }
+    let large = pattern(700 * KIB, 9)
+    let at = 60_001 * MS
+    let (c, on_c) = send_then_close(mut server, 43, window, large, at)
+    let (d, on_d) = send_then_close(mut server, 44, window, large, at)
+    if !is_unknown(mut server, c, on_c) {
+        fail("closed connections held more unread data than their bound")
+    }
+    if read_to_end(mut server, d, on_d, 64 * KIB) != large {
+        fail("the newest closed connection lost its data to the bound")
+    }
+    Ok(())
+}
+
 /// bug: a close the anti-amplification limit holds back leaves a closing record with no
 /// deadline and nothing owed, so it never expires and holds its CIDs for good.
 /// oracle: RFC 9000 §9.3 and §8.1: a peer that moves to a new address is unvalidated there,

@@ -202,6 +202,8 @@ pub opaque type Endpoint {
     closing_owed: List[(u64, u64)],
     closing_cursor: u64,
     closing_serial: u64,
+    unread: Map[ConnectionHandle, Unread],
+    unread_bytes: u64,
     next_handle: u64,
     unconfirmed: u64,
     live: u64,
@@ -356,6 +358,8 @@ pub fn endpoint(
         closing_owed: list.new(),
         closing_cursor: 0,
         closing_serial: 0,
+        unread: map.new(),
+        unread_bytes: 0,
         next_handle: 0,
         unconfirmed: 0,
         live: 0,
@@ -555,7 +559,8 @@ fn reserve_handle(e: Endpoint) -> Result[ConnectionHandle, QuicError] {
         return Error(Limit)
     }
     let mut candidate: u32 = int.narrow(e.next_handle & 0xffffffff)
-    while map.contains(e.handle_slots, ConnectionHandle(candidate)) {
+    while map.contains(e.handle_slots, ConnectionHandle(candidate))
+        || map.contains(e.unread, ConnectionHandle(candidate)) {
         candidate = int.wrapping_add(candidate, 1u32)
     }
     Ok(ConnectionHandle(candidate))
