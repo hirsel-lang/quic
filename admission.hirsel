@@ -181,9 +181,13 @@ fn receive_page_count(
     if data > MAX_NUMBER || stream_data > MAX_NUMBER {
         return Error(ReceiveWindow)
     }
-    let window = page_count(data)
+    if data == 0 {
+        return Ok(0)
+    }
+    // A stream holds whole pages however few bytes it has, so a small window needs the
+    // same slack as a large one: without it, unread streams take every page.
     let gaps: u64 = int.widen(flow.max_gaps)
-    let pages = window + order.min(2 * (gaps + 2), window)
+    let pages = page_count(data) + 2 * (gaps + 2)
     if pages > int.widen(NO_PAGE) {
         return Error(ReceiveWindow)
     }

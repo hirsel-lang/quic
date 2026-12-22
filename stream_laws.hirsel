@@ -958,10 +958,11 @@ fn flow_control_bounds_memory() -> Result[(), ()] {
     stream_open_reports_blocked(false, 0)
     receive_bound(256 * KIB)
     receive_bound(1024 * KIB)
-    // Three unread 1 MiB streams in a 4 MiB window, then the smallest window whose
-    // pool has a page for each of four streams.
+    // Three unread 1 MiB streams in a 4 MiB window, then windows of two pages and one,
+    // where every unread stream holds a page it does not fill.
     unread_streams_leave_credit(4096 * KIB, 1024 * KIB, 3, 0)
     unread_streams_leave_credit(2 * KIB, 512, 3, 0)
+    unread_streams_leave_credit(KIB, 256, 3, 0)
     // The last unread stream takes the remaining credit after the final read.
     unread_streams_leave_credit(4096 * KIB, 2048 * KIB, 2, 900 * KIB)
     unread_streams_leave_credit(2 * KIB, KIB, 2, 450)
@@ -1267,7 +1268,7 @@ fn pool_is(e: quic.Endpoint, c: quic.ConnectionHandle, reserved: u64, touched: u
 /// bug: admission zeroes the whole receive reservation, so a connection is resident at
 /// its window before the peer sends a byte; or pages are funded only as they are used, so
 /// the reservation is not whole and a later store can fail mid-transfer.
-/// oracle: quic.md sizes the pool at w + min(w, 2 × (max_gaps + 2)) pages of 1 KiB, here
+/// oracle: QUIC-9 sizes the pool at w + 2 × (max_gaps + 2) pages of 1 KiB, here
 /// 256 + 68 = 324 pages; 10,241 in-order bytes from offset 0 span pages 0 through 10. After
 /// the read, pages 0 to 9 return, and the next 10,241 bytes span pages 10 to 20, which the
 /// kept page 10 and the ten returned pages cover.
