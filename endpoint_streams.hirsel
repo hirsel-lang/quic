@@ -454,6 +454,18 @@ pub fn read(
     result
 }
 
+/// Whether connection `c` holds stream data or datagrams that are unsent or unacknowledged.
+/// False once the peer has everything, or for an unknown connection.
+pub fn unacknowledged(e: Endpoint, c: ConnectionHandle) -> bool {
+    let Some(i) = slot_at(e, c) else {
+        return false
+    }
+    let Some(conn) = e.connections[i] else {
+        return false
+    }
+    conn.streams.held > 0
+}
+
 /// The largest offset received on a stream, read or not (WT-5).
 pub fn received(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 {
     let StreamId(id) = s

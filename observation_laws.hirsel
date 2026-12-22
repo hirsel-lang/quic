@@ -104,6 +104,7 @@ fn observations_distinguish_real_loss_and_retransmission(random: Random) -> Resu
     let mut server = take b
     result.unwrap(quic.observe_path(mut client, c, 0, 7, 16))
     let data = pattern(4096, 3)
+    assert(!quic.unacknowledged(client, c))
     let stream = send_observed(mut client, c, data)
     let mut first = ticket_flight(mut client, t)
     let mut count = 0u64
@@ -146,6 +147,7 @@ fn observations_distinguish_real_loss_and_retransmission(random: Random) -> Resu
         }
     }
     assert(losses == 1 && total > 0 && total < 4096)
+    assert(quic.unacknowledged(client, c))
     ticket_deliver(reply, mut client, SERVER_ADDR, t + 4 * MS, mut ce)
     no_samples(mut client, c)
     let resent = ticket_flight(mut client, t + 5 * MS)
@@ -158,6 +160,7 @@ fn observations_distinguish_real_loss_and_retransmission(random: Random) -> Resu
         total += p.delivered
     }
     assert(total == 4096)
+    assert(!quic.unacknowledged(client, c))
     ticket_deliver(first, mut server, CLIENT_ADDR, t + 9 * MS, mut se)
     let _ = acknowledge_flight(mut server, mut client, SERVER_ADDR, t + 10 * MS, mut ce)
     no_samples(mut client, c)
