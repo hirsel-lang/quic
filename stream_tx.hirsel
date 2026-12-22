@@ -1144,9 +1144,6 @@ fn recv_done(recv: Option[Recv]) -> bool noalloc {
         if gave_up(r) {
             return all_received(r)
         }
-        if let Some(x) = r.reset {
-            return r.read >= x.reliable
-        }
         if let EndRead = r.reading {
             return true
         }

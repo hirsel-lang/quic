@@ -67,8 +67,8 @@ type Repair {
     uncertain_end: u64
 }
 
-/// Whether the application still reads. EndRead: a read told it of the end (RFC 9000 §3.2
-/// Data Read). StopOwed: it gave up, and STOP_SENDING with this code waits for a packet.
+/// Whether the application still reads. EndRead: it was told of the end (RFC 9000 §3.2 Data
+/// Read, Reset Read). StopOwed: it gave up, and STOP_SENDING with this code waits for a packet.
 type Reading = Reads | EndRead | StopOwed(u64) | GaveUp(u64)
 
 type Recv {
@@ -135,6 +135,12 @@ type Stream {
     credit_held: bool,
     recv: Option[Recv],
     send: Option[Send]
+}
+
+/// A stream the peer reset, and its code.
+type ToldReset {
+    id: u64,
+    code: u64
 }
 
 /// A blocked open owes one notice at the current limit until that notice is staged.
@@ -233,6 +239,9 @@ type Streams {
     /// Somebody in line could write if there were room.
     line_waits: bool,
     retire_candidates: List[u64],
+    /// Resets that ended a stream by themselves. The caller may still hold events from before
+    /// them, so their codes stay readable until it comes back with no events left.
+    told_resets: List[ToldReset],
     pool: Pool,
     max_gaps: u64,
     window: u64,
@@ -329,6 +338,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         grants_used: false,
         line_waits: false,
         retire_candidates: list.new(),
+        told_resets: list.new(),
         pool: Pool(data: b"", free: list.new(), pages: 0),
         max_gaps: 0,
         window: 0,
@@ -448,6 +458,15 @@ fn local_stream(st: Streams, id: u64) -> bool noalloc {
 
 fn find(st: Streams, id: u64) -> Option[u64] noalloc {
     option.copied(map.get(st.stream_index, id))
+}
+
+fn told_reset(st: Streams, id: u64) -> Option[u64] noalloc {
+    for r in st.told_resets {
+        if r.id == id {
+            return Some(r.code)
+        }
+    }
+    None
 }
 
 fn find_sendable(st: Streams, s: Sendable) -> Option[u64] noalloc {

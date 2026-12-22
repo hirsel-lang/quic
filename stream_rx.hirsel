@@ -175,6 +175,7 @@ fn receive_reset(
     let mut consumed = st.consumed
     let mut release = 0u64
     let mut report = false
+    let mut ended = false
     if let Some(mut r) = st.list[i].recv {
         if final_size < r.highest {
             return Error(Wire(0x06, frame))
@@ -219,10 +220,22 @@ fn receive_reset(
             },
         }
         r.highest = highest
+        // With nothing left to read, the event alone tells the application.
+        if let Some(x) = r.reset {
+            if let Reads = r.reading {
+                ended = r.read >= x.reliable
+            }
+        }
+        if ended {
+            r.reading = EndRead
+        }
     } else {
         return Error(Wire(0x05, frame))
     }
     st.consumed = consumed
+    if ended {
+        list.push(mut st.told_resets, ToldReset(id: id, code: code))
+    }
     list.push(mut st.retire_candidates, id)
     release_data(mut st, release)
     if report {

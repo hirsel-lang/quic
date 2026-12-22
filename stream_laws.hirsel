@@ -2220,3 +2220,100 @@ fn rfc9000_final_size_traces() -> Result[(), ()] {
     }
     Ok(())
 }
+
+/// Whoever handles events in order meets the Readable of a stream before its Reset. Every read
+/// until then has what was promised or the code, though the other half is over and the stream
+/// needs nothing more. A reset that leaves nothing to read asks the application for nothing.
+fn check_reset_is_told(bidi: bool, reliable: u64, stops: bool) {
+    let mut t = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
+    t.max_streams_bidi = 1
+    t.max_streams_uni = 1
+    let mut server = stream_server(take t)
+    let mut client = qs3_client()
+    let (
+        c,
+        s,
+    ) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, bidi))
+    if bidi {
+        assert(result.unwrap(quic.write(mut client, c, id, b"ask", false)) == 3)
+        settle(mut client, mut server, 2, mut at_server, mut at_client)
+        let mut asked: Bytes = list.with_capacity(16)
+        assert(!result.unwrap(quic.read(mut server, s, id, mut asked)))
+        assert(result.unwrap(quic.write(mut server, s, id, b"", true)) == 0)
+        settle(mut client, mut server, 3, mut at_server, mut at_client)
+        settle(mut client, mut server, 100 * MS, mut at_server, mut at_client)
+        list.clear(mut at_server)
+    }
+    let before = if bidi {
+        3u64
+    } else {
+        0
+    }
+    assert(result.unwrap(quic.write(mut client, c, id, b"body", false)) == 4)
+    settle(mut client, mut server, 101 * MS, mut at_server, mut at_client)
+    let promised = if reliable > 0 {
+        before + reliable
+    } else {
+        0
+    }
+    result.unwrap(quic.reset(mut client, c, id, 7, promised))
+    settle(mut client, mut server, 102 * MS, mut at_server, mut at_client)
+    let mut readable = false
+    let mut told = false
+    for event in at_server {
+        match event {
+            Readable(s: of, ..) if of == id => {
+                assert(!told)
+                readable = true
+                if stops {
+                    if let Error(_) = quic.stop(mut server, s, id, 0) {
+                        fail("a stream that was reset could not be stopped")
+                    }
+                    continue
+                }
+                let mut into: Bytes = list.with_capacity(16)
+                for _ in 0u64 .. 2 {
+                    let had = list.len(into)
+                    match quic.read(mut server, s, id, mut into) {
+                        Ok(fin) => assert(!fin && had == 0 && reliable > 0),
+                        Error(StreamReset(code)) => {
+                            assert(code == 7 && had == reliable)
+                        },
+                        Error(_) => fail("the stream went before its reset was read"),
+                    }
+                }
+                assert(into == list.slice(b"body", 0, reliable))
+            },
+            Reset(s: of, code: 7, ..) if of == id => {
+                told = true
+            },
+            _ => (),
+        }
+    }
+    assert(readable && told)
+    list.clear(mut at_server)
+    // The peer has its only stream back.
+    settle(mut client, mut server, 200 * MS, mut at_server, mut at_client)
+    let next = result.unwrap(quic.open(mut client, c, bidi))
+    assert(result.unwrap(quic.write(mut client, c, next, b"next", true)) == 4)
+    settle(mut client, mut server, 201 * MS, mut at_server, mut at_client)
+    let mut into: Bytes = list.with_capacity(16)
+    assert(result.unwrap(quic.read(mut server, s, next, mut into)))
+    if let Error(UnknownStream) = quic.read(mut server, s, id, mut into) {} else {
+        fail("a reset stream did not retire")
+    }
+}
+
+@test
+fn a_reset_is_told_before_its_stream_goes() -> Result[(), ()] {
+    for bidi in [true, false] {
+        for stops in [true, false] {
+            check_reset_is_told(bidi, 0, stops)
+            check_reset_is_told(bidi, 2, stops)
+        }
+    }
+    Ok(())
+}

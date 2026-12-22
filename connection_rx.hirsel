@@ -392,6 +392,9 @@ fn apply_packet_with(
     }
     c.probing_only = true
     c.streams.receiving_early = kind == ZeroRtt
+    if list.is_empty(events) {
+        list.clear(mut c.streams.told_resets)
+    }
     while true {
         list.clear(mut ack_ranges)
         if let Some(d) = next_path_frame(c, r, input)? {

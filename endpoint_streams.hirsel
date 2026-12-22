@@ -392,6 +392,9 @@ fn copy_received(pool: Pool, r: Recv, end: u64, mut out: Bytes) {
 /// reliable size still arrive and then the read reports StreamReset with out untouched.
 fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] {
     let Some(i) = find(st, id) else {
+        if let Some(code) = told_reset(st, id) {
+            return Error(StreamReset(code))
+        }
         return Error(UnknownStream)
     }
     let window = st.stream_window
@@ -413,6 +416,9 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
             Some(x) => {
                 if n == 0 && r.read >= x.reliable {
                     reset_code = Some(x.code)
+                    if !gave_up(r) {
+                        r.reading = EndRead
+                    }
                 }
             },
             None => {
@@ -443,7 +449,10 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
 /// Appends the stream's contiguous received bytes to out, up to its spare capacity, and
 /// returns whether the stream's final byte has been read. The count read is the growth of
 /// out. A stream whose bytes have all been read stays known until a read returns true or
-/// the stream is stopped, and until then it counts against the peer's stream limit. After
+/// the stream is stopped, and until then it counts against the peer's stream limit. The same
+/// holds for a stream the peer reset while promising bytes that are still unread, until a read
+/// returns StreamReset. Any other reset ends the stream with its Reset event, and reads report
+/// the code until the caller next receives with an empty event list. After
 /// the peer closes, what arrived before stays readable until it is read or the draining
 /// period ends; an endpoint holds 1 MiB of it past its newest closed connection's.
 pub fn read(
@@ -461,15 +470,13 @@ pub fn read(
     let mut wake = false
     if let Some(mut conn) = e.connections[i] {
         result = read_in(mut conn.streams, id, mut out)
-        if let Ok(_) = result {
-            wake = conn.streams.max_data_pending
-                || conn.streams.bidi_limit_pending
-                || conn.streams.uni_limit_pending
-            if !wake {
-                if let Some(k) = find(conn.streams, id) {
-                    if let Some(r) = conn.streams.list[k].recv {
-                        wake = r.limit_pending
-                    }
+        wake = conn.streams.max_data_pending
+            || conn.streams.bidi_limit_pending
+            || conn.streams.uni_limit_pending
+        if !wake {
+            if let Some(k) = find(conn.streams, id) {
+                if let Some(r) = conn.streams.list[k].recv {
+                    wake = r.limit_pending
                 }
             }
         }
@@ -629,6 +636,9 @@ pub fn reset(
 
 fn stop_in(mut st: Streams, id: u64, code: u64) -> Result[(), QuicError] {
     let Some(i) = find(st, id) else {
+        if told_reset(st, id) != None {
+            return Ok(())
+        }
         return Error(UnknownStream)
     }
     if code > MAX_NUMBER {
