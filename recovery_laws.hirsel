@@ -165,10 +165,44 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
     eq("pto count reset", recovery.pto_count(r), 0)
     eq("in flight 5", recovery.bytes_in_flight(r), 0)
     late_timer_keeps_the_pacing_rate()
+    probe_waits_grow_by_a_bounded_step()
     // The same three traces end to end: a client writes a stream through sim.udp to a
     // server on quic.drive, and drops the datagrams named below on its way out.
     q9_end_to_end(tasks)
     Ok(())
+}
+
+/// One sample R leaves srtt = R and rttvar = R / 2 (A.7), a PTO of 3R. Each PTO doubles the
+/// wait while that adds at most the step, then adds the step, 2 s by default. Above 1333 ms
+/// RTT the step is 1.5 RTT whatever the path's bound.
+fn probe_waits_grow_by_a_bounded_step() {
+    for (
+        rtt,
+        bound,
+        waits,
+    ) in [
+        (100u64, 2000u64, [300u64, 600u64, 1200u64, 2400u64, 4400u64, 6400u64]),
+        (100u64, 1000u64, [300u64, 600u64, 1200u64, 2200u64, 3200u64, 4200u64]),
+        (2000u64, 1000u64, [6000u64, 9000u64, 12000u64, 15000u64, 18000u64, 21000u64]),
+    ] {
+        let mut r = recovery.new(Reno, 1200, true)
+        if bound != 2000 {
+            recovery.set_probe_step(mut r, bound * MS)
+        }
+        recovery.confirm(mut r, 0)
+        send(mut r, 0, 0, 1200)
+        let _ = ack(mut r, rtt * MS, 0, 0, 0)
+        let mut lost: List[u64] = list.new()
+        let mut at = rtt * MS
+        send(mut r, at, 1, 1200)
+        for i in 0u64 .. 6 {
+            at += waits[i] * MS
+            some("bounded PTO", recovery.timer(r), at)
+            let _ = recovery.on_timeout(mut r, mut lost, at)
+            send(mut r, at, 2 + i, 1200)
+        }
+        eq("window after probes", recovery.window(r), 13200)
+    }
 }
 
 /// §7.7 at 100 us RTT. 64 acknowledged packets leave a window of 12000 + 76800 = 88800, so

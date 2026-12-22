@@ -99,6 +99,7 @@ pub opaque type Recovery {
     handshake_keys: bool,
     handshake_acked: bool,
     pto_count: u64,
+    probe_step: u64,
     timer: Option[u64],
     tracks: List[Track],
     window: u64,
@@ -138,6 +139,10 @@ fn new_track() -> Track {
     )
 }
 
+/// The most one PTO's wait may exceed the wait before it. Unbounded doubling (RFC 9002
+/// §6.2.1) leaves gaps longer than an idle timeout after a burst of loss.
+const PROBE_STEP: u64 = 2000000000
+
 /// A.4 and B.3. `mss` is max_datagram_size; the initial window is RFC 9002 §7.2's.
 pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
     let mut tracks: List[Track] = list.with_capacity(3)
@@ -159,6 +164,7 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         handshake_keys: false,
         handshake_acked: false,
         pto_count: 0,
+        probe_step: PROBE_STEP,
         timer: None,
         tracks: take tracks,
         window: initial,
@@ -262,6 +268,11 @@ pub fn set_max_ack_delay(mut r: Recovery, now: u64, ns: u64) noalloc {
     set_timer(mut r, now)
 }
 
+/// Bound the growth of the PTO's wait to `ns` for a path given up sooner than most.
+pub fn set_probe_step(mut r: Recovery, ns: u64) noalloc {
+    r.probe_step = ns
+}
+
 pub fn set_handshake_keys(mut r: Recovery, now: u64) noalloc {
     if r.handshake_keys {
         return
@@ -359,13 +370,6 @@ pub fn has_eliciting_in_flight(r: Recovery, space: u64) -> bool noalloc {
 
 fn any_eliciting(r: Recovery) -> bool noalloc {
     r.tracks[0].eliciting + r.tracks[1].eliciting + r.tracks[2].eliciting != 0
-}
-
-fn shift(value: u64, n: u64) -> u64 noalloc {
-    if n >= 64 || value > (0xffffffffffffffffu64 >> n) {
-        return 0xffffffffffffffff
-    }
-    value << n
 }
 
 /// A.5 and B.4. Packets are recorded in the order they are sent. A `probe` is a path MTU
@@ -1084,33 +1088,51 @@ fn loss_time_space(r: Recovery) -> Option[(u64, u64)] noalloc {
     best
 }
 
+/// The wait after `r.pto_count` PTOs in a row: `base` doubled each time until a doubling
+/// would add more than the step, then the step added each time. A path slower than the
+/// step allows for steps by 1.5 round trips, so probes do not fill it.
+fn probe_wait(r: Recovery, base: u64) -> u64 noalloc {
+    let step = if r.smoothed_rtt > PROBE_STEP / 3 * 2 {
+        int.saturating_mul(r.smoothed_rtt, 3) / 2
+    } else {
+        r.probe_step
+    }
+    let mut wait = base
+    let mut left = r.pto_count
+    while left > 0 && wait < step {
+        wait = int.saturating_mul(wait, 2)
+        left -= 1
+    }
+    int.saturating_add(wait, int.saturating_mul(step, left))
+}
+
 /// A.8 GetPtoTimeAndSpace.
 fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] noalloc {
-    let duration = shift(r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY), r.pto_count)
+    let base = r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY)
     if !any_eliciting(r) {
         let space = if r.handshake_keys {
             HANDSHAKE
         } else {
             INITIAL
         }
-        return Some((int.saturating_add(now, duration), space))
+        return Some((int.saturating_add(now, probe_wait(r, base)), space))
     }
     let mut best: Option[(u64, u64)] = None
     for space in 0u64 .. 3 {
         if r.tracks[space].eliciting == 0 {
             continue
         }
-        let mut d = duration
+        let mut d = base
         if space == APPLICATION {
             if !r.confirmed {
                 return best
             }
-            d = int.saturating_add(d, shift(r.max_ack_delay, r.pto_count))
+            d = int.saturating_add(d, r.max_ack_delay)
         }
         let Some(last) = r.tracks[space].last_eliciting else {
             continue
         }
-        let t = int.saturating_add(last, d)
+        let t = int.saturating_add(last, probe_wait(r, d))
         best = match best {
             Some((b, s)) if b <= t => Some((b, s)),
             _ => Some((t, space)),
