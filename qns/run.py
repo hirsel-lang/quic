@@ -24,6 +24,8 @@ stopped sending.
   PTO and the new path's initial PTO, about 3 s.
   The reset only answers a packet: when we have acknowledged everything and send nothing
   more, the case ends in our idle timeout instead.
+  After a rebind between our Finished and its first ACK, it sends the new address no
+  challenge at all, even with credit for a full datagram, and ends in the same reset.
 - quiche client, `handshakeloss`: with its Finished unacknowledged, every other PTO probes
   only 1-RTT, which doubles the wait for the next Finished. RFC 9002 §6.2.1 forbids an
   Application Data PTO before the handshake is confirmed.
@@ -49,7 +51,7 @@ stopped sending.
   they fill the window, the pending ServerHello waits, and its PTO probes only Handshake,
   which puts more in flight. RFC 9000 §13.3 requires lost CRYPTO data to be sent again.
 
-Two more failures of the rebind cases are neither side's fault:
+Three more failures of the rebind cases are neither side's fault:
 - msquic client, `rebind-port` and `rebind-addr`, "First server packet on new path did not
   contain a PATH_CHALLENGE frame": the challenge can be there and undecoded. msquic's
   connection ID is empty, so tshark finds the connection by address, and it does not learn
@@ -60,6 +62,10 @@ Two more failures of the rebind cases are neither side's fault:
   in flight. The server's next flight then goes to the old address and is lost, and a
   receiver with nothing to acknowledge sends nothing that would show the new one. Both
   sides wait until the idle timeout.
+- msquic client, "Expected exactly 1 handshake. Got: 2": the first rebind lost our
+  ServerHello, so the client's Initial came again from the new address. We match an
+  Initial by address and connection ID, and it opened a second connection, which finished
+  the download. RFC 9000 §9 relies on a stable address during the handshake.
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
