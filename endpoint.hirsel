@@ -484,7 +484,7 @@ fn timeout_deadline(c: Connection) -> Option[u64] {
     if c.streams.writers_due {
         return Some(0)
     }
-    if !amplification_blocked(c) {
+    if !c.path0_closed && !amplification_blocked(c) {
         first = earliest(first, recovery.timer(c.recovery))
         first = earliest(first, initial_credit_at(c))
     }

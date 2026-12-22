@@ -164,7 +164,7 @@ fn receive_known(
         Some(l) => number > l,
         None => true,
     }
-    if moved && newest && !c.probing_only && open_life(c) {
+    if moved && newest && !c.probing_only && !c.path0_closed && open_life(c) {
         migrate(mut c, now, from, datagram_len, random)
         credit = 0
     }

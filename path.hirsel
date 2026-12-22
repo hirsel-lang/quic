@@ -120,6 +120,9 @@ const PATH_REPLY_SLOTS: u64 = 4
 /// RFC 9000 §8.2.2: owe one response on the path that carried the challenge. Slot
 /// indices stay valid across a poll until its committed prefix has been settled.
 fn path_challenge(mut c: Connection, mut path: ReceivedPath, data: Bytes) {
+    if c.path0_closed {
+        return
+    }
     let room = order.min(BASE_MTU, path.room)
     if room < path_reply_size(c) && path.from != c.peer {
         return

@@ -796,6 +796,9 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
     if paths_have_work(c) {
         return true
     }
+    if c.path0_closed {
+        return false
+    }
     let limit = packet_limit(c, mtu)
     let room = amplification_room(c)
     if has_path_reply(c, room) || challenge_ready(c, order.min(limit, room)) {
@@ -884,6 +887,12 @@ fn commit_packet(
                     mut c.streams.inflight,
                     SentPacket(number: p.number, start: start, len: p.frame_len, path: 0),
                 )
+            }
+            if c.path0_closed {
+                drop_path_inflight(mut c.streams, 0)
+            } else if p.eliciting && c.path0_silence == None {
+                let wait = order.max(PATH_SILENCE_NS, three_pto(c))
+                c.path0_silence = Some(silence_from(now, wait))
             }
         },
     }

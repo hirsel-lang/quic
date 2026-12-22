@@ -327,6 +327,8 @@ pub opaque type Connection {
     /// Connection IDs of paths past path 0 in the endpoint's route table.
     path_cids: List[CidKey],
     path0_closed: bool,
+    /// What path 0 left unanswered.
+    path0_silence: Option[Silence],
     qlog: Option[Qlog]
 }
 
@@ -498,6 +500,7 @@ fn new_connection(
         rx_path: 0,
         path_cids: list.new(),
         path0_closed: false,
+        path0_silence: None,
         qlog: None,
     )
     refresh_idle(mut c, now)
@@ -517,6 +520,9 @@ fn amplification_room(c: Connection) -> u64 noalloc {
 /// A buffered request can fund a Handshake probe even when the path no
 /// longer has enough credit for another padded Initial (RFC 9000 §8.1).
 fn amplification_blocked(c: Connection) -> bool noalloc {
+    if c.path0_closed {
+        return false
+    }
     let room = amplification_room(c)
     room < BASE_MTU
         && (
@@ -577,10 +583,18 @@ fn keep_alive_interval(c: Connection) -> u64 {
 }
 
 /// An authenticated packet arrived: the path is live, so the keep-alive restarts and any
-/// owed PING is no longer needed. Only a confirmed, open connection keeps alive.
+/// owed PING is no longer needed. Only a confirmed, open connection keeps alive. While
+/// path 0 is the route, only its own packets show it live.
 fn rearm_keep_alive(mut c: Connection, now: u64) {
+    if c.rx_path != 0 && c.route == 0 && !c.path0_closed {
+        return
+    }
     c.application.ping_owed = false
-    c.keep_alive_at = if c.keep_alive == 0 || !open_life(c) || !recovery.confirmed(c.recovery) {
+    c
+        .keep_alive_at = if c.keep_alive == 0
+        || !open_life(c)
+        || !recovery.confirmed(c.recovery)
+        || c.path0_closed {
         None
     } else {
         Some(deadline_after(now, keep_alive_interval(c)))
@@ -734,7 +748,7 @@ fn probe_count(c: Connection) -> u64 {
 /// Run the loss detection timer when it is due (RFC 9002 A.9). Returns true when loss or
 /// PTO queued work that must be scheduled for transmission.
 fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
-    if !open_life(c) {
+    if !open_life(c) || c.path0_closed {
         return false
     }
     let Some(at) = recovery.timer(c.recovery) else {

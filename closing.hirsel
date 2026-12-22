@@ -278,6 +278,38 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
     take out
 }
 
+/// The close of a connection whose route is path `i` past path 0: one 1-RTT packet in that
+/// path's number space, under its connection ID.
+fn seal_path_close(mut c: Connection, i: u64, frame: CloseFrame, now: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(BASE_MTU)
+    let mut frames: List[SentFrame] = list.new()
+    let server = is_server(c)
+    let dest = path_remote_id(c, c.paths[i].id)
+    let _ = tx_space(
+        mut c.paths[i].space,
+        mut c.keys,
+        mut c.streams,
+        false,
+        true,
+        server,
+        OneRtt,
+        dest,
+        c.local_id,
+        false,
+        Some(clone(frame)),
+        BASE_MTU,
+        now,
+        false,
+        false,
+        false,
+        0,
+        mut c.tx_payload,
+        mut frames,
+        mut out,
+    )
+    take out
+}
+
 /// Frees slot `slot` if its connection has left Open: its CIDs, close datagram and
 /// deadline move to a closing record and the slot takes a new connection at once
 /// (RFC 9000 §10.2). True when the slot was freed.
@@ -307,8 +339,23 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
         Closing(f) => Some(clone(f)),
         _ => None,
     }
+    // The peer hears a close only on a path that still reaches it.
+    let on = if gone.route == 0 {
+        None
+    } else {
+        path_index(gone, gone.route)
+    }
+    let mut peer = gone.peer
+    let mut validated = gone.validated
+    if let Some(i) = on {
+        peer = gone.paths[i].peer
+        validated = gone.paths[i].validated
+    }
     let wire = match frame {
-        Some(f) => seal_close(mut gone, f, now, mtu),
+        Some(f) => match on {
+            Some(i) => seal_path_close(mut gone, i, f, now),
+            None => seal_close(mut gone, f, now, mtu),
+        },
         None => b"",
     }
     let mut cids: List[
@@ -343,13 +390,13 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
     let record = CloseRecord(
         serial: e.closing_serial,
         handle: gone.handle,
-        peer: gone.peer,
+        peer: peer,
         cids: take cids,
         initial: initial,
         wire: take wire,
         period: three_pto(gone),
         deadline: gone.deadline,
-        validated: gone.validated,
+        validated: validated,
         served: is_server(gone),
         received: gone.path_received,
         sent: gone.path_sent,
