@@ -903,8 +903,12 @@ fn commit_packet(
             }
             if c.path0_closed {
                 drop_path_inflight(mut c.streams, 0)
-            } else if p.eliciting && c.path0_silence == None {
-                c.path0_silence = Some(silence_from(now, three_pto(c)))
+            } else if p.eliciting && !p.mtu_probe {
+                if c.path0_silence == None {
+                    c.path0_silence = Some(silence_from(now, three_pto(c), p.size))
+                } else {
+                    silence_grows(mut c.path0_silence, p.size)
+                }
             }
         },
     }

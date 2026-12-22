@@ -525,6 +525,147 @@ fn path_mtu_fills_admitted_size(tasks: Tasks) -> Result[(), ()] waits {
     Ok(())
 }
 
+/// No IPv4 socket can send here.
+const REFUSED_PEER: Addr = Addr(ip: V6(0xfd00, 0, 0, 0, 0, 0, 0, 1), port: 4433)
+
+const REFUSED_COUNT: u64 = 500
+
+/// The largest max_mtu: 20 bytes more than a UDP datagram over IPv4 can hold.
+fn oversize_limits() -> quic.EndpointConfig {
+    let mut c = datagram_limits()
+    c.max_mtu = 65527
+    take c
+}
+
+/// Dials REFUSED_PEER and the server, then queues one numbered datagram for the server before
+/// each drive.
+fn refused_client(take plan: DatagramEnd) -> u64 waits {
+    let DatagramEnd(clock, socket: take given) = take plan
+    let mut socket = take given
+    let mut e = result.unwrap(quic.endpoint(provide.random(44), oversize_limits(), list.new()))
+    for peer in [REFUSED_PEER, SIM_SERVER] {
+        let _ = result
+            .unwrap(quic.connect(
+            mut e,
+            0,
+            peer,
+            "server",
+            cert_pin(old_digest()),
+            None,
+            datagram_transport(),
+        ))
+    }
+    let mut conn: Option[quic.ConnectionHandle] = None
+    let mut events: List[quic.Event] = list.new()
+    let mut sent = 0u64
+    while host.mono_ns(clock) < MTU_END {
+        if let Some(c) = conn {
+            if sent < REFUSED_COUNT {
+                result
+                    .unwrap(quic.send_datagram(
+                    mut e,
+                    c,
+                    filled(DATAGRAM_LEN + sent),
+                    quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0),
+                    quic.DatagramTag(owner: 0, tag: 0),
+                ))
+                sent += 1
+            }
+        }
+        let until = order.min(host.mono_ns(clock) + 10 * MS, MTU_END)
+        if let Error(_) = quic.drive(mut e, clock, mut socket, mut events, until) {
+            fail("one refused datagram failed the drive after \(sent) others were queued")
+        }
+        for event in events {
+            if let Connected(c: h, ..) = event {
+                conn = Some(h)
+            }
+        }
+        list.clear(mut events)
+    }
+    sent
+}
+
+/// The lengths of the datagrams it is handed.
+fn refused_server(take plan: DatagramEnd) -> List[u64] waits {
+    let DatagramEnd(clock, socket: take given) = take plan
+    let mut socket = take given
+    let mut e = result
+        .unwrap(quic.endpoint(
+        provide.random(45),
+        oversize_limits(),
+        serving(p256_identity(false), datagram_transport()),
+    ))
+    let mut lengths: List[u64] = list.new()
+    let mut events: List[quic.Event] = list.new()
+    while host.mono_ns(clock) < MTU_END {
+        if let Error(_) = quic.drive(mut e, clock, mut socket, mut events, MTU_END) {
+            fail("one refused datagram failed the server's drive")
+        }
+        for event in events {
+            if let Datagram(data: data, ..) = event {
+                list.push(mut lengths, quic.payload_len(data))
+            }
+        }
+        list.clear(mut events)
+    }
+    take lengths
+}
+
+/// bug: one datagram the socket cannot send, an MTU probe too large for the interface or a
+/// packet for an address it has no route to, fails every drive or takes the datagrams
+/// offered with it, so every connection of the endpoint stalls.
+/// oracle: RFC 9000 §14.4: a refused probe is a lost probe. The network here drops nothing,
+/// so every datagram for the peer that can be reached arrives once.
+@test
+fn a_refused_datagram_costs_only_itself(tasks: Tasks) -> Result[(), ()] waits {
+    let script = std.sim.world.Script(tail: Some(17), streams: list.new())
+    let mut config = std.sim.udp.defaults()
+    config.delay_ns = 10 * MS
+    let (vnet, take port) = provide.net(bytes 1048576)
+    let (take world, clock) = std.sim.world.new(1, 0, 0)
+    let sim = std.sim.udp.Server(
+        config,
+        plan: std.sim.world.plan_from(script, 0),
+        world: take world,
+        clock,
+        tasks,
+        port: take port,
+        captures: list.new(),
+    )
+    let served = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, mtu_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, mtu_socket()))
+    let client_task = task.spawn(
+        tasks,
+        bytes 16777216,
+        DatagramEnd(clock, socket: take client_socket),
+        refused_client,
+    )
+    let server_task = task.spawn(
+        tasks,
+        bytes 16777216,
+        DatagramEnd(clock, socket: take server_socket),
+        refused_server,
+    )
+    let sent = result.unwrap(task.join(take client_task))
+    let lengths = result.unwrap(task.join(take server_task))
+    result.unwrap(task.join(take served))
+    let mut arrived: List[u64] = list.new()
+    for i in 0u64 .. REFUSED_COUNT {
+        list.push(mut arrived, 0)
+    }
+    for len in lengths {
+        arrived[len - DATAGRAM_LEN] += 1
+    }
+    for i in 0u64 .. REFUSED_COUNT {
+        if arrived[i] != 1 {
+            fail("datagram \(i) of \(sent) arrived \(arrived[i]) times")
+        }
+    }
+    Ok(())
+}
+
 // RFC 8899 §5.1.1 PMTU_RAISE_TIMER: a path's MTU rises from 1,350 to 1,496 and then to
 // the 1,600-byte ceiling after each search has converged.
 const RAISE_MTU_LOW: u64 = 1350

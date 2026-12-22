@@ -17,6 +17,10 @@ type PathNetwork {
     cut_alt: bool,
     /// Every lose_alt-th datagram on the alternate link is lost; zero loses none.
     lose_alt: u64,
+    /// Datagrams over this many bytes are lost on the alternate link; zero loses none.
+    alt_mtu: u64,
+    /// The size limits lose only what the client sends.
+    limit_up: bool,
     /// Each poll's datagrams arrive in reverse order.
     reverse: bool,
     /// Client datagrams to SERVER_ALT are recorded here before delivery.
@@ -39,6 +43,8 @@ fn open_net() -> PathNetwork {
         cut_main: false,
         cut_alt: false,
         lose_alt: 0,
+        alt_mtu: 0,
+        limit_up: false,
         reverse: false,
         record_alt: false,
         alt_log: list.new(),
@@ -132,12 +138,15 @@ fn flow(
         }
         net.sent += 1
         let mut lost = !alt && !main
+        let limited = from_client || !net.limit_up
         if alt {
             net.alt_bytes += len
             if from_client && len > 1000 {
                 net.alt_large += 1
             }
-            lost = net.cut_alt || (net.lose_alt > 0 && net.sent % net.lose_alt == 0)
+            lost = net.cut_alt
+                || (limited && net.alt_mtu > 0 && len > net.alt_mtu)
+                || (net.lose_alt > 0 && net.sent % net.lose_alt == 0)
             if from_client && net.record_alt {
                 list.push(mut net.alt_log, clone(list.slice(wire, at, at + len)))
             }
@@ -146,7 +155,7 @@ fn flow(
             if from_client && len > 1000 {
                 net.main_large += 1
             }
-            lost = net.cut_main || (net.main_mtu > 0 && len > net.main_mtu)
+            lost = net.cut_main || (limited && net.main_mtu > 0 && len > net.main_mtu)
             if !from_client {
                 net.main_largest_from_server = order.max(net.main_largest_from_server, len)
             }
@@ -1216,6 +1225,80 @@ fn path_frames_need_negotiation() -> Result[(), ()] {
     settle(mut mp_client, mut mp_server, 3, mut at_mp_server, mut at_mp_client)
     if !transport_close(at_mp_server, 0x0a, 0x3e) {
         fail("a PATH_ACK of an unsent path 0 packet was not PROTOCOL_VIOLATION")
+    }
+    Ok(())
+}
+
+/// `route` starts to lose datagrams over `limit` bytes, at both ends or only from the client,
+/// while the other path works. `chatty`: the server also writes 100 bytes every 500 ms.
+fn shrink_route(random: Random, route: u32, limit: u64, up: bool, chatty: bool) {
+    let mut net = open_net()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let (client0, server0, c, s, t0) = raw_pair(random, 4, mut net, mut at_client, mut at_server)
+    let mut client = client0
+    let mut server = server0
+    let mut t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)
+    result.unwrap(quic.select_route(mut client, c, route))
+    result.unwrap(quic.select_route(mut server, s, route))
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let talk = result.unwrap(quic.open(mut server, s, true))
+    if route == 0 {
+        net.main_mtu = limit
+    } else {
+        net.alt_mtu = limit
+    }
+    net.limit_up = up
+    let data = pattern(8 * MP_ROUND, 23)
+    let total = list.len(data)
+    let mut into: Bytes = list.with_capacity(total)
+    let mut heard: Bytes = list.with_capacity(65536)
+    let mut written = 0u64
+    let mut returns = 0u64
+    let mut on = true
+    let start = t
+    let mut tick = 0u64
+    while tick < 3000 {
+        if written < total {
+            let rest = clone(list.slice(data, written, total))
+            written += result.unwrap(quic.write(mut client, c, id, rest, false))
+        }
+        if chatty && tick % 50 == 0 {
+            let _ = result.unwrap(quic.write(mut server, s, talk, pattern(100, 24), false))
+        }
+        step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+        let _ = quic.read(mut server, s, id, mut into)
+        if chatty {
+            let _ = quic.read(mut client, c, talk, mut heard)
+        }
+        let now_on = routes_on(client, c, route)
+        if now_on && !on {
+            returns += 1
+        }
+        on = now_on
+        t += 10 * MS
+        tick += 1
+    }
+    if into != data || returns > 0 || on || closed(at_client) || closed(at_server) {
+        fail(
+            "route \(route) limit \(limit): read \(list.len(into)) of \(total) bytes in \((t - start) / MS) ms; the route came back \(returns) times",
+        )
+    }
+}
+
+/// bug: The route stops passing full packets, or everything one way, but short packets still
+/// arrive on it. Each one heard counts as the path answering, so stream data goes back to it
+/// and is lost again, or never leaves it at all, although another path works.
+/// oracle: RFC 9000 14: a path that cannot carry 1,200-byte datagrams must not be used. The
+/// server reads exactly the bytes written, over the other path.
+@test
+fn a_route_that_loses_full_packets_is_left_for_good(random: Random) -> Result[(), ()] {
+    for route in [0u32, 1u32] {
+        for chatty in [false, true] {
+            shrink_route(random, route, 972, false, chatty)
+        }
+        shrink_route(random, route, 1199, false, true)
+        shrink_route(random, route, 1, true, true)
     }
     Ok(())
 }

@@ -39,13 +39,14 @@ the dialer can use `quic.open_path` to validate a new address. Wait for
 `quic.paths` to report it validated before calling `quic.select_route`.
 Streams stay open across route changes. Use `quic.close_path` to retire a path.
 Close a path as soon as its local address is gone. Path 0 closes like any other
-once another path has validated. When the route leaves this end unanswered for
-three probe timeouts and at least three seconds, QUIC asks every path for a sign of
-life. If another answers and the route stays silent for three more, the data goes
-over the one that answered. The route returns with the next packet heard on
-the silent path. After 15 seconds, or three probe timeouts if those are longer,
-QUIC asks again and abandons the silent path once another answers. Path 0 is
-given up like this only if it fell silent as the route.
+once another path has validated. A path answers when the peer acknowledges a datagram
+as large as the ones waiting there, up to the 1,200 bytes every QUIC path must carry, so
+a path that passes only short packets counts as silent. When the route leaves this end
+unanswered for three probe timeouts and at least three seconds, QUIC asks every path with
+a full-size PING. If another answers and the route stays silent for three more, the data
+goes over the one that answered, and returns once the route answers. After 15 seconds, or
+three probe timeouts if those are longer, QUIC asks again and abandons the silent path
+once another answers. Path 0 is given up like this only if it fell silent as the route.
 Unacknowledged data moves to an open path.
 `quic.unacknowledged` tells a route that owes nothing from one that has stalled.
 `quic.send_room` says how much more a connection can queue, and `quic.stream_held` how

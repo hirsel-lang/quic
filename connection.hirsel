@@ -221,6 +221,8 @@ type Space {
     gap_ping: bool,
     /// A Handshake probe or keep-alive is due until an ack-eliciting packet commits.
     ping_owed: bool,
+    /// The next PING or probe fills a datagram of BASE_MTU bytes, to prove its path does.
+    ping_full: bool,
     /// Sealed packets awaiting commit while qlog records (qlog.hirsel).
     sealed: Option[List[SealedLog]]
 }
@@ -328,7 +330,7 @@ pub opaque type Connection {
     path0_closed: bool,
     /// What path 0 left unanswered.
     path0_silence: Option[Silence],
-    path0_heard_at: u64,
+    path0_proven_at: u64,
     /// The route that fell silent, while another path carries its data.
     lent_from: Option[u32],
     qlog: Option[Qlog]
@@ -501,7 +503,7 @@ fn new_connection(
         path_cids: list.new(),
         path0_closed: false,
         path0_silence: None,
-        path0_heard_at: 0,
+        path0_proven_at: 0,
         lent_from: None,
         qlog: None,
     )
@@ -832,6 +834,7 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
                     if !has_pending_streams(c.streams) {
                         probe_streams(mut c.streams, 0, c.route)
                     }
+                    c.application.ping_full = c.application.ping_full || c.lent_from == Some(0)
                     probe_space(mut c.application, count)
                 },
             }

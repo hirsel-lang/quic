@@ -176,6 +176,8 @@ jobs:
         hirsel.ai/quic@1/laws/late_copy_of_the_first_initial_is_not_a_new_attempt
         hirsel.ai/quic@1/laws/many_streams_send_in_order
         hirsel.ai/quic@1/laws/a_reset_is_told_before_its_stream_goes
+        hirsel.ai/quic@1/laws/a_route_that_loses_full_packets_is_left_for_good
+        hirsel.ai/quic@1/laws/a_refused_datagram_costs_only_itself
       floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":139}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9000_final_size_traces

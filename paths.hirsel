@@ -2,12 +2,14 @@
 // the multipath registry, 1-RTT keys from the connection's path keys, and every path past
 // path 0 keeps its own application packet number space, loss recovery and validation.
 
-/// This end has heard nothing on a path since it sent there. A route is in doubt from `doubt`
-/// on: every path is asked for a sign of life, and if another answers and the route does not
-/// within `grace`, the other takes its data. At `until` they are asked for the `last` time,
-/// and a path silent through that has failed. The route is asked too because timers run late
-/// on a host that slept.
+/// This end sent `size` bytes in one datagram on a path, and no datagram that large has been
+/// acknowledged since. Smaller ones prove nothing: a path can pass those and lose every full
+/// one (RFC 9000 §14). A route is in doubt from `doubt` on: every path is asked with a
+/// full-size PING, and if another answers and the route does not within `grace`, the other
+/// takes its data. At `until` they are asked for the `last` time, and a path silent through
+/// that has failed. The route is asked too because timers run late on a host that slept.
 type Silence: key {
+    size: u64,
     doubt: u64,
     until: u64,
     grace: u64,
@@ -17,14 +19,22 @@ type Silence: key {
 
 type Verdict: key = Wait | Ask(Silence) | Lend(u32) | Fail
 
-fn silence_from(now: u64, three_pto: u64) -> Silence {
+fn silence_from(now: u64, three_pto: u64, size: u64) -> Silence {
     Silence(
+        size: order.min(size, BASE_MTU),
         doubt: deadline_after(now, order.max(PATH_DOUBT_NS, three_pto)),
         until: deadline_after(now, order.max(PATH_SILENCE_NS, three_pto)),
         grace: three_pto,
         asked: None,
         last: false,
     )
+}
+
+/// `size` more bytes left on a path that owes an answer already.
+fn silence_grows(mut silence: Option[Silence], size: u64) noalloc {
+    if let Some(mut s) = silence {
+        s.size = order.max(s.size, order.min(size, BASE_MTU))
+    }
 }
 
 /// One path past path 0. `opened_by_peer` paths stay under the anti-amplification limit
@@ -45,7 +55,8 @@ type ExtraPath {
     status_seq: Option[u64],
     keep_alive_at: Option[u64],
     silence: Option[Silence],
-    heard_at: u64,
+    /// When the last full-size datagram known to have arrived was sent.
+    proven_at: u64,
     closing: Option[u64]
 }
 
@@ -231,7 +242,7 @@ fn new_extra_path(
         status_seq: None,
         keep_alive_at: None,
         silence: None,
-        heard_at: 0,
+        proven_at: 0,
         closing: None,
     ))
 }
@@ -283,26 +294,50 @@ fn take_route(mut c: Connection, id: u32) {
 /// A new authenticated packet arrived on a path. A connection that keeps alive does so on
 /// each validated path, since another path's packets say nothing of it.
 fn path_heard(mut c: Connection, now: u64) {
-    if c.lent_from == Some(c.rx_path) {
-        c.lent_from = None
-        let home = c.rx_path
-        take_route(mut c, home)
-    }
-    if c.rx_path == 0 {
-        c.path0_silence = None
-        c.path0_heard_at = now
-        return
-    }
     let Some(i) = path_index(c, c.rx_path) else {
         return
     }
-    c.paths[i].silence = None
-    c.paths[i].heard_at = now
-    c.paths[i].space.ping_owed = false
+    if !c.paths[i].space.ping_full {
+        c.paths[i].space.ping_owed = false
+    }
     c.paths[i].keep_alive_at = if c.keep_alive == 0 || !c.paths[i].validated {
         None
     } else {
         Some(deadline_after(now, keep_alive_interval(c)))
+    }
+}
+
+/// The peer acknowledged a datagram of `size` bytes sent on path `id` at `sent`. That ends
+/// the path's silence if nothing larger is out, and a lent route returns.
+fn path_carried(mut c: Connection, id: u32, size: u64, sent: u64) {
+    let mut silence = c.path0_silence
+    let mut at = 0u64
+    if id != 0 {
+        let Some(i) = path_index(c, id) else {
+            return
+        }
+        silence = c.paths[i].silence
+        at = i
+    }
+    if let Some(s) = silence {
+        if size >= s.size {
+            silence = None
+        }
+    }
+    if id == 0 {
+        c.path0_silence = silence
+        if size >= BASE_MTU {
+            c.path0_proven_at = sent
+        }
+    } else {
+        c.paths[at].silence = silence
+        if size >= BASE_MTU {
+            c.paths[at].proven_at = sent
+        }
+    }
+    if silence == None && c.lent_from == Some(id) {
+        c.lent_from = None
+        take_route(mut c, id)
     }
 }
 
@@ -349,15 +384,15 @@ fn usable_without(c: Connection, id: u32) -> bool noalloc {
     false
 }
 
-/// Another path heard since this end asked at `asked`. One heard shortly before proves
-/// nothing: an outage ends every path at once, and each end would then give up a different
-/// one.
+/// Another path that carried a full-size datagram sent since this end asked at `asked`. One
+/// sent shortly before proves nothing: an outage ends every path at once, and each end would
+/// then give up a different one.
 fn answered(c: Connection, id: u32, asked: u64) -> Option[u32] noalloc {
-    if id != 0 && !c.path0_closed && c.path0_heard_at > asked {
+    if id != 0 && !c.path0_closed && c.path0_proven_at >= asked {
         return Some(0)
     }
     for p in c.paths {
-        if p.id != id && p.closing == None && p.validated && p.heard_at > asked {
+        if p.id != id && p.closing == None && p.validated && p.proven_at >= asked {
             return Some(p.id)
         }
     }
@@ -415,7 +450,7 @@ fn judge(c: Connection, id: u32, s: Silence, now: u64) -> Verdict noalloc {
     Ask(next)
 }
 
-/// Path `id` is in doubt and `other` answers: stream data goes there until `id` is heard
+/// Path `id` is in doubt and `other` answers: stream data goes there until `id` answers
 /// again. Nothing is given up, and `id` is still probed.
 fn lend_route(mut c: Connection, id: u32, other: u32) {
     drop_path_inflight(mut c.streams, id)
@@ -447,14 +482,16 @@ fn path_zero_deadline(c: Connection) -> Option[u64] noalloc {
     silence_deadline(c, 0, Some(s))
 }
 
-/// Owe a PING on every validated path.
+/// Owe a full-size PING on every validated path.
 fn ask_paths(mut c: Connection) {
     if !c.path0_closed {
         c.application.ping_owed = true
+        c.application.ping_full = true
     }
     for i in 0u64 .. list.len(c.paths) {
         if c.paths[i].validated && c.paths[i].closing == None {
             c.paths[i].space.ping_owed = true
+            c.paths[i].space.ping_full = true
         }
     }
 }
@@ -549,6 +586,7 @@ fn quiet_path_zero(mut c: Connection) {
     c.application.ack_due = None
     c.application.probes = 0
     c.application.ping_owed = false
+    c.application.ping_full = false
     c.application.gap_ping = false
     list.clear(mut c.application.challenge_out)
     for i in 0u64 .. list.len(c.path_replies) {
@@ -822,6 +860,8 @@ fn path_ack(
             ecn,
         )
         settle(mut c, now, recovery.APPLICATION, Some(ingress), acked, lost, mut events)
+        let (size, sent) = recovery.largest_acked(c.recovery, BASE_MTU)
+        path_carried(mut c, 0, size, sent)
         return Ok(())
     }
     let Some(i) = path_index(c, a.path_id) else {
@@ -845,6 +885,8 @@ fn path_ack(
     )
     settle_streams(mut c.streams, c.handle, a.path_id, now, Some(ingress), acked, lost, mut events)
     let _ = settle_space(mut c.paths[i].space, acked, lost)
+    let (size, sent) = recovery.largest_acked(c.paths[i].recovery, BASE_MTU)
+    path_carried(mut c, a.path_id, size, sent)
     Ok(())
 }
 
@@ -1302,7 +1344,9 @@ fn commit_path_packet(
     if p.eliciting {
         if c.paths[i].silence == None {
             let wait = int.saturating_mul(3, recovery.pto(c.paths[i].recovery))
-            c.paths[i].silence = Some(silence_from(now, wait))
+            c.paths[i].silence = Some(silence_from(now, wait, p.size))
+        } else {
+            silence_grows(mut c.paths[i].silence, p.size)
         }
         recovery.on_sent(
             mut c.paths[i].recovery,
@@ -1460,6 +1504,7 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
                     probe_streams(mut c.streams, id, c.route)
                 }
                 let _ = probe_space(mut c.paths[i].space, count)
+                c.paths[i].space.ping_full = c.paths[i].space.ping_full || c.lent_from == Some(id)
                 queued = true
             },
             TimeoutIdle => (),

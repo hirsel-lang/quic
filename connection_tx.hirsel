@@ -487,6 +487,9 @@ fn fill_packet(
                 eliciting = eliciting || list.len(staged_frames) > frame_start
             }
             let ping = s.ping_owed && send
+            if s.ping_full && (probe || ping) {
+                padding = order.max(padding, order.min(BASE_MTU, limit))
+            }
             if (probe || ping || (report_gap && ack)) && !eliciting && list.len(buf) < end {
                 if let Ok(()) = codec.write_frame(mut buf, Ping, b"") {
                     eliciting = true
@@ -549,6 +552,7 @@ fn commit_space(mut s: Space, p: StagedPacket) {
         }
         if p.path_reply == None && !p.measure {
             s.ping_owed = false
+            s.ping_full = false
             if s.probes > 0 {
                 s.probes -= 1
             }

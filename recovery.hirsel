@@ -315,6 +315,22 @@ pub fn set_mss(mut r: Recovery, mss: u64) noalloc {
     r.collapsed = false
 }
 
+/// The size and send time of the largest packet the last on_ack newly acknowledged. The
+/// latest one of at least `enough` bytes ends the search.
+pkg fn largest_acked(r: Recovery, enough: u64) -> (u64, u64) noalloc {
+    let mut size = 0u64
+    let mut sent = 0u64
+    let mut i = list.len(r.newly_buf)
+    while i > 0 && size < enough {
+        i -= 1
+        if r.newly_buf[i].size > size {
+            size = r.newly_buf[i].size
+            sent = r.newly_buf[i].time
+        }
+    }
+    (size, sent)
+}
+
 /// Whether persistent congestion was declared on the current MTU epoch since the last call.
 pub fn take_collapse(mut r: Recovery) -> bool {
     let collapsed = r.collapsed

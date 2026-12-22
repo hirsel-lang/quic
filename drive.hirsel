@@ -14,7 +14,8 @@ const DRIVE_SLOT: u64 = 1280
 /// the first send_at still ahead), commit what it took, then one udp_recv batch until the
 /// endpoint's next deadline or `until`, the batch to receive_batch. A truncated
 /// UdpPacket is dropped and counted. Polling first means data written between calls
-/// leaves on the next call, not after a receive wait.
+/// leaves on the next call, not after a receive wait. A datagram the socket refuses for its
+/// size or destination is lost like one the network drops, and the drive goes on.
 pub fn drive(
     mut e: Endpoint,
     clock: Clock,
@@ -56,8 +57,17 @@ pub fn drive(
         if wait > now {
             host.sleep_until(clock, wait)
         }
-        match host.udp_send(mut sock, out, udp, Never) {
+        let mut sent = host.udp_send(mut sock, out, udp, Never)
+        if let Error(err) = sent {
+            // The refusal may be for any datagram offered, so the first is tried alone.
+            if refuses_datagram(err) && list.len(udp) > 1 {
+                list.truncate(mut udp, 1)
+                sent = host.udp_send(mut sock, out, udp, Never)
+            }
+        }
+        match sent {
             Ok(k) => committed(mut e, host.mono_ns(clock), k),
+            Error(err) if refuses_datagram(err) => committed(mut e, host.mono_ns(clock), 1),
             Error(err) => {
                 committed(mut e, now, 0)
                 failed = Some(err)
@@ -108,6 +118,16 @@ pub fn drive(
         return Error(err)
     }
     Ok(())
+}
+
+/// Whether a send failed for a datagram's size or destination, not for the socket. A Linux
+/// packet filter's refusal is EPERM.
+fn refuses_datagram(err: NetError) -> bool noalloc {
+    match err {
+        Denied | Unreachable | Oversize(..) => true,
+        Other(code) => code == 1u32,
+        _ => false,
+    }
 }
 
 /// Receive one udp_recv batch at `at`. The datagram room `events` leaves is scanned once;

@@ -213,6 +213,8 @@ fn apply_frame(
             )
             settle(mut c, now, index, Some(ingress), acked, lost, mut events)
             if let Application = level {
+                let (size, sent) = recovery.largest_acked(c.recovery, BASE_MTU)
+                path_carried(mut c, 0, size, sent)
                 if let Client = c.side {
                     // RFC 9001 §4.1.2: a client also confirms the handshake when any
                     // 1-RTT packet it sent is acknowledged.
