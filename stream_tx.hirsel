@@ -53,69 +53,32 @@ fn has_work(s: Send) -> bool noalloc {
     owes_resend(s) || s.written > s.next || (s.fin_pending && s.next == s.written)
 }
 
-/// Lowest priority tuple first, followed by the earlier turn (QUIC-1).
+/// The stream with the lowest priority tuple, then the earlier turn (QUIC-1). `preferred` was the
+/// last answer; it stays ahead of streams of its own priority.
 fn next_stream(mut st: Streams, preferred: Option[u64]) -> Option[u64] {
-    let mut best: Option[u64] = None
-    let mut best_id = 0u64
-    let mut k = 0u64
-    while k < list.len(st.active_send) {
+    while !list.is_empty(st.active_send) {
         st.stream_visits += 1
-        let entry = st.active_send[k]
-        let id = entry.id
-        let Some(i) = find_listed(st, entry) else {
-            let _ = list.swap_remove(mut st.active_send, k)
-            continue
-        }
-        st.active_send[k].at = i
-        let mut active = false
-        if let Some(s) = st.list[i].send {
-            if has_work(s) {
-                active = true
-                let mut better = true
-                if let Some(b) = best {
-                    if let Some(other) = st.list[b].send {
-                        better = goes_before(
-                            s,
-                            id,
-                            other,
-                            best_id,
-                            preferred == Some(i),
-                            preferred == Some(b),
-                        )
-                    }
-                }
-                if better {
-                    best = Some(i)
-                    best_id = id
-                }
-            }
-        }
-        if !active {
+        let mut sends = false
+        if let Some(i) = find_sendable(st, st.active_send[0]) {
+            st.active_send[0].at = i
             if let Some(mut s) = st.list[i].send {
-                s.in_active_send = false
+                sends = has_work(s)
+                s.in_active_send = sends
+                if sends {
+                    // Only the first stream sends, so none has overtaken it since.
+                    if preferred == Some(i) || st.active_send[0].turn == s.turn {
+                        return Some(i)
+                    }
+                    st.active_send[0].turn = s.turn
+                }
             }
-            let _ = list.swap_remove(mut st.active_send, k)
-        } else {
-            k += 1
         }
+        if !sends {
+            let _ = list.swap_remove(mut st.active_send, 0)
+        }
+        move_back(mut st, 0)
     }
-    best
-}
-
-fn goes_before(a: Send, a_id: u64, b: Send, b_id: u64, lead_a: bool, lead_b: bool) -> bool noalloc {
-    if lead_a != lead_b
-        && a.priority.urgency_and_then_high == b.priority.urgency_and_then_high
-        && a.priority.order == b.priority.order
-        && a.priority.then == b.priority.then {
-        return lead_a
-    }
-    if ranks_before(a.priority, a.turn, b.priority, b.turn) {
-        return true
-    }
-    if ranks_before(b.priority, b.turn, a.priority, a.turn) {
-        return false
-    }
-    a_id < b_id
+    None
 }
 
 /// One schedule for streams and datagrams (QUIC-1): lower (urgency, order, then_high, then) first,
@@ -919,7 +882,7 @@ fn has_pending_streams(st: Streams) -> bool {
         return true
     }
     for entry in st.active_send {
-        if let Some(i) = find_listed(st, entry) {
+        if let Some(i) = find_sendable(st, entry) {
             if let Some(tx) = st.list[i].send {
                 if has_work(tx) {
                     return true
@@ -1314,7 +1277,7 @@ fn gate_wake(st: Streams, now: u64) -> Option[u64] {
         return None
     }
     for entry in st.active_send {
-        if let Some(i) = find_listed(st, entry) {
+        if let Some(i) = find_sendable(st, entry) {
             if let Some(tx) = st.list[i].send {
                 if has_work(tx) {
                     return Some(g.at)

@@ -196,10 +196,14 @@ type Pool {
     pages: u64
 }
 
-/// A stream in a list, with its slot when it was last looked up. Retiring a stream moves another.
-type Listed: key {
+/// A stream with data to send, its slot when it was last looked up, and its place in the schedule
+/// when it was last sorted. Retiring a stream moves another. Sending only moves a stream back, and
+/// `priority` sorts again, so the recorded place is never behind the stream's own.
+type Sendable {
     id: u64,
-    at: u64
+    at: u64,
+    priority: PriorityKey,
+    turn: u64
 }
 
 type Streams {
@@ -209,7 +213,9 @@ type Streams {
     side_server: bool,
     list: List[Stream],
     stream_index: Map[u64, u64],
-    active_send: List[Listed],
+    /// A binary heap, the next stream to send first. Streams that have no data left, or are gone,
+    /// leave it when they reach the front.
+    active_send: List[Sendable],
     control_pending: List[u64],
     waiting_writers: List[Waiter],
     grants: List[Grant],
@@ -444,24 +450,100 @@ fn find(st: Streams, id: u64) -> Option[u64] noalloc {
     option.copied(map.get(st.stream_index, id))
 }
 
-fn find_listed(st: Streams, s: Listed) -> Option[u64] noalloc {
+fn find_sendable(st: Streams, s: Sendable) -> Option[u64] noalloc {
     if s.at < list.len(st.list) && st.list[s.at].id == s.id {
         return Some(s.at)
     }
     find(st, s.id)
 }
 
+fn sends_before(a: Sendable, b: Sendable) -> bool noalloc {
+    if ranks_before(a.priority, a.turn, b.priority, b.turn) {
+        return true
+    }
+    if ranks_before(b.priority, b.turn, a.priority, a.turn) {
+        return false
+    }
+    a.id < b.id
+}
+
+fn move_forward(mut st: Streams, start: u64) noalloc {
+    let mut k = start
+    while k > 0 && sends_before(st.active_send[k], st.active_send[(k - 1) / 2]) {
+        st.stream_visits += 1
+        list.swap(mut st.active_send, k, (k - 1) / 2)
+        k = (k - 1) / 2
+    }
+}
+
+fn move_back(mut st: Streams, start: u64) noalloc {
+    let n = list.len(st.active_send)
+    let mut k = start
+    while 2 * k + 1 < n {
+        st.stream_visits += 1
+        let mut child = 2 * k + 1
+        if child + 1 < n && sends_before(st.active_send[child + 1], st.active_send[child]) {
+            child += 1
+        }
+        if !sends_before(st.active_send[child], st.active_send[k]) {
+            return
+        }
+        list.swap(mut st.active_send, k, child)
+        k = child
+    }
+}
+
 fn mark_active_send(mut st: Streams, i: u64) {
     let id = st.list[i].id
-    let mut push = false
+    let mut entry: Option[Sendable] = None
     if let Some(mut s) = st.list[i].send {
         if !s.in_active_send {
             s.in_active_send = true
-            push = true
+            entry = Some(Sendable(id: id, at: i, priority: s.priority, turn: s.turn))
         }
     }
-    if push {
-        list.push(mut st.active_send, Listed(id: id, at: i))
+    let Some(added) = entry else {
+        return
+    }
+    // Streams that were reset behind busier ones never reach the front.
+    if list.len(st.active_send) > 2 * list.len(st.list) {
+        let mut kept = 0u64
+        for k in 0u64 .. list.len(st.active_send) {
+            if find_sendable(st, st.active_send[k]) != None {
+                list.swap(mut st.active_send, kept, k)
+                kept += 1
+            }
+        }
+        list.truncate(mut st.active_send, kept)
+        for k in 0u64 .. kept {
+            move_forward(mut st, k)
+        }
+    }
+    list.push(mut st.active_send, added)
+    let last = list.len(st.active_send) - 1
+    move_forward(mut st, last)
+}
+
+/// Sort stream `i` again after its priority changed.
+fn sort_active_send(mut st: Streams, i: u64) noalloc {
+    let id = st.list[i].id
+    let mut place: Option[(PriorityKey, u64)] = None
+    if let Some(s) = st.list[i].send {
+        if s.in_active_send {
+            place = Some((s.priority, s.turn))
+        }
+    }
+    let Some((priority, turn)) = place else {
+        return
+    }
+    for k in 0u64 .. list.len(st.active_send) {
+        if st.active_send[k].id == id {
+            st.active_send[k].priority = priority
+            st.active_send[k].turn = turn
+            move_forward(mut st, k)
+            move_back(mut st, k)
+            return
+        }
     }
 }
 

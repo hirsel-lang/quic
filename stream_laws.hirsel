@@ -1988,6 +1988,139 @@ fn active_stream_ignores_idle_streams() -> Result[(), ()] {
     Ok(())
 }
 
+/// Whether stream `a` goes before `b`: the smaller (urgency, order, then_high, then), then the one
+/// served longer ago, then the older.
+fn sent_first(a: quic.Priority, a_last: u64, b: quic.Priority, b_last: u64) -> bool {
+    if a.urgency != b.urgency {
+        return a.urgency < b.urgency
+    }
+    if a.order != b.order {
+        return a.order < b.order
+    }
+    if a.then_high != b.then_high {
+        return a.then_high < b.then_high
+    }
+    if a.then != b.then {
+        return a.then < b.then
+    }
+    a_last < b_last
+}
+
+/// bug: The next stream to send comes out of order when hundreds have data, because a priority
+/// changed while the stream waited, a stream was reset, or one was served before. Or each packet
+/// looks at every stream with data, so the work grows with the square of their number.
+/// oracle: QUIC-1's order, by a selection over the caller's own record of priorities and of when each
+/// stream was last served. A binary heap of 512 looks at no more than 10 levels when a stream
+/// joins, is served and leaves, so 40 visits a stream; a scan takes 256 on average.
+@test
+fn many_streams_send_in_order() -> Result[(), ()] {
+    let count = 512u64
+    // Each stream takes a page of 1 KiB until it is read.
+    let mut t_srv = stream_transport(1024 * KIB, 16 * KIB, 64 * KIB)
+    t_srv.max_streams_uni = 600
+    let mut server = stream_server(take t_srv)
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, KIB, 64 * KIB))
+    let mut ids: List[quic.StreamId] = list.new()
+    let mut keys: List[quic.Priority] = list.new()
+    let mut last: List[u64] = list.new()
+    for _ in 0u64 .. count {
+        list.push(mut ids, result.unwrap(quic.open(mut client, c, false)))
+        list.push(mut keys, quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0))
+        list.push(mut last, 0)
+    }
+    let mut mix = 7u64
+    for round in 1u64 .. 5 {
+        let mut waits: List[bool] = list.new()
+        for _ in 0u64 .. count {
+            list.push(mut waits, true)
+        }
+        // One byte cannot be split over two packets. Half of the changes come before the write and half after it.
+        for step in 0u64 .. 2 {
+            for k in 0u64 .. count {
+                mix = (mix * 1103515245 + 12345) & 0x7fffffff
+                let draw = mix >> 8
+                if draw % 2 == 0 {
+                    keys[
+                        k
+                    ] = quic.Priority(
+                        urgency: int.narrow(draw / 2 % 3),
+                        then_high: int.narrow(draw / 8 % 2),
+                        order: draw / 16 % 2,
+                        then: draw / 32 % 3,
+                    )
+                    result.unwrap(quic.priority(mut client, c, ids[k], keys[k]))
+                }
+                if step == 0 && result.unwrap(quic.write(mut client, c, ids[k], b"a", false)) != 1 {
+                    fail("a small write came back short")
+                }
+            }
+        }
+        if round == 4 {
+            for k in 0u64 .. count {
+                if k % 5 == 2 {
+                    result.unwrap(quic.reset(mut client, c, ids[k], 9, 0))
+                    waits[k] = false
+                }
+            }
+        }
+        let before = quic.stream_visits(client, c)
+        let mut at_server: List[quic.Event] = list.new()
+        let mut at_client: List[quic.Event] = list.new()
+        // A second later the pacer lets a whole round go at once.
+        settle(mut client, mut server, round * 1000000000, mut at_server, mut at_client)
+        if quic.stream_visits(client, c) - before > 40 * count {
+            fail("sending looked at too many streams")
+        }
+        let mut served = 0u64
+        for event in at_server {
+            let Readable(s: id, ..) = event else {
+                continue
+            }
+            let mut best: Option[u64] = None
+            for k in 0u64 .. count {
+                if waits[k] {
+                    if let Some(b) = best {
+                        if sent_first(keys[k], last[k], keys[b], last[b]) {
+                            best = Some(k)
+                        }
+                    } else {
+                        best = Some(k)
+                    }
+                }
+            }
+            let Some(k) = best else {
+                fail("a stream was served twice")
+            }
+            if ids[k] != id {
+                fail("round \(round): stream \(k) was due at place \(served)")
+            }
+            waits[k] = false
+            served += 1
+            last[k] = round * count + served
+            let mut into: Bytes = list.with_capacity(8)
+            let _ = result.unwrap(quic.read(mut server, s, id, mut into))
+            if into != b"a" {
+                fail(
+                    "round \(round): stream \(k) brought \(list.len(into)) bytes at place \(served)",
+                )
+            }
+        }
+        if served
+            != count -
+                (
+                    if round == 4 {
+                        102
+                    } else {
+                        0
+                    }
+                ) {
+            fail("round \(round) served \(served) streams")
+        }
+    }
+    Ok(())
+}
+
 type StreamInput: key = D1 | D2 | F1 | F2 | R1 | R2
 
 type StreamOutcome: key = Open | Finished | ResetByPeer | CloseBoth

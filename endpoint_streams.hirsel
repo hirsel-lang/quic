@@ -689,9 +689,11 @@ pub fn priority(
         }
         if let Some(mut send) = conn.streams.list[k].send {
             send.priority = key
-            return Ok(())
+        } else {
+            return Error(StreamState)
         }
-        return Error(StreamState)
+        sort_active_send(mut conn.streams, k)
+        return Ok(())
     }
     Error(UnknownConnection)
 }
