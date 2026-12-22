@@ -7,8 +7,8 @@ EXTENDS Naturals, Sequences, FiniteSets, TLC
 \* A Lazy stream may never use its turn. A Fresh one may be replaced by a new stream.
 \* Keeps: a stream that asks again while it waits keeps its place. FALSE breaks Served.
 CONSTANTS a, b, c, Lazy, Fresh, Window, Memory, Turn, Keeps
-VARIABLES held, owed, line, ahead, grant, offered, used, waits, due
-vars == <<held, owed, line, ahead, grant, offered, used, waits, due>>
+VARIABLES held, owed, line, ahead, grant, offered, used, waits, due, over
+vars == <<held, owed, line, ahead, grant, offered, used, waits, due, over>>
 
 Min(x, y) == IF x < y THEN x ELSE y
 Max(x, y) == IF x > y THEN x ELSE y
@@ -20,7 +20,7 @@ None == [s \in S |-> 0]
 InLine(s) == \E k \in 1..Len(line) : line[k].id = s
 
 Init == /\ held = None /\ owed = 0 /\ line = <<>> /\ ahead = None /\ grant = None
-        /\ offered = {} /\ used = FALSE /\ waits = FALSE /\ due = FALSE
+        /\ offered = {} /\ used = FALSE /\ waits = FALSE /\ due = FALSE /\ over = 0
 
 \* turn_for
 TurnFor(want, n, cr, m, h) ==
@@ -29,15 +29,17 @@ TurnFor(want, n, cr, m, h) ==
       least == IF h > 0 THEN Min(Turn, Min(Window, Memory) \div 2) ELSE 0
   IN IF g = 0 \/ g < Min(least, want) THEN 0 ELSE g
 
-\* The loop of wake_writers: r is what it has done so far.
+\* The loop of wake_writers: r is what it has done so far. The line moves by an equal part of what
+\* each turn's writer asked for, and over is what that division left.
 RECURSIVE Serve(_, _, _)
 Serve(r, n, h) ==
   IF r.line = <<>> \/ r.waits THEN r
-  ELSE LET w == Head(r.line)  g == TurnFor(w.want, n, r.c, r.m, h) IN
+  ELSE LET w == Head(r.line)  g == TurnFor(w.want, n, r.c, r.m, h)
+           moved == r.over + Min(g, w.want) IN
     IF g = 0 THEN [r EXCEPT !.waits = TRUE]
     ELSE Serve([r EXCEPT !.line = Tail(@), !.c = @ - g, !.m = @ - g, !.grant[w.id] = @ + g,
                  !.offered = @ \cup {w.id},
-                 !.at = Max(@ + (g + n - 1) \div n, w.place)], n, h)
+                 !.over = moved % n, !.at = Max(@ + moved \div n, w.place)], n, h)
 
 \* wake_writers, after held and owed have become h and o.
 Wake(h, o) ==
@@ -47,16 +49,16 @@ Wake(h, o) ==
       expires(l, g) == Total(h) = 0 /\ l /= <<>> /\ Total(g) > 0
   IN IF line = <<>> THEN
        /\ waits' = FALSE /\ ahead' = None /\ grant' = kept /\ used' = FALSE /\ due' = FALSE
-       /\ UNCHANGED <<line, offered>>
+       /\ UNCHANGED <<line, offered, over>>
      ELSE IF cr = 0 \/ m = 0 THEN
        /\ grant' = kept /\ used' = expires(line, kept) /\ due' = expires(line, kept)
-       /\ UNCHANGED <<line, offered, ahead, waits>>
+       /\ UNCHANGED <<line, offered, ahead, waits, over>>
      ELSE \E r \in {Serve([line |-> line, c |-> cr, m |-> m, grant |-> kept, offered |-> offered,
-                           at |-> Turn, waits |-> FALSE], Len(line), Total(h))} :
+                           at |-> Turn, over |-> over, waits |-> FALSE], Len(line), Total(h))} :
           LET d == r.at - Turn
           IN /\ line' = [k \in 1..Len(r.line) |-> [r.line[k] EXCEPT !.place = Less(@, d)]]
              /\ ahead' = [s \in S |-> Less(ahead[s], d)]
-             /\ grant' = r.grant /\ offered' = r.offered /\ waits' = r.waits
+             /\ grant' = r.grant /\ offered' = r.offered /\ waits' = r.waits /\ over' = r.over
              /\ used' = expires(r.line, r.grant) /\ due' = expires(r.line, r.grant)
 
 Ack(s) == /\ held[s] > 0
@@ -78,12 +80,14 @@ Write(s) ==
       loose == IF waits THEN 0 ELSE Min(Less(fc, Total(grant)), Less(fm, Total(grant)))
       n == Min(want, loose + grant[s])
       alone == line = <<>> /\ Total(grant) = 0
-      fresh == IF alone THEN Turn ELSE ahead[s] + n
+      rest == want - n
+      \* A stream that used up its turn and wants more stands behind all the others.
+      behind == IF rest > 0 /\ n > 0 /\ grant[s] > 0 /\ line /= <<>> THEN line[Len(line)].place ELSE 0
+      fresh == IF alone THEN Turn ELSE Max(ahead[s] + n, behind)
       at == IF InLine(s) THEN CHOOSE k \in 1..Len(line) : line[k].id = s ELSE 0
       place == IF Keeps /\ at > 0 THEN Min(fresh, line[at].place + n) ELSE fresh
-      rest == want - n
   IN /\ held' = [held EXCEPT ![s] = @ + n] /\ owed' = owed + n
-     /\ used' = TRUE /\ offered' = offered \ {s}
+     /\ used' = TRUE /\ offered' = offered \ {s} /\ UNCHANGED over
      /\ ahead' = IF alone THEN ahead ELSE [ahead EXCEPT ![s] = fresh]
      /\ grant' = [grant EXCEPT ![s] = IF rest > 0 THEN 0 ELSE Less(@, n)]
      /\ IF rest > 0
@@ -95,7 +99,7 @@ Write(s) ==
 \* A new stream in the place of one that has finished.
 Reopen(s) == /\ s \in Fresh /\ ~InLine(s) /\ ahead[s] > 0
              /\ ahead' = [ahead EXCEPT ![s] = 0]
-             /\ UNCHANGED <<held, owed, line, grant, offered, used, waits, due>>
+             /\ UNCHANGED <<held, owed, line, grant, offered, used, waits, due, over>>
 
 Next == (\E s \in S : Ack(s) \/ Write(s) \/ Reopen(s)) \/ Credit \/ Timeout
 Spec == /\ Init /\ [][Next]_vars /\ WF_vars(Credit) /\ WF_vars(Timeout)

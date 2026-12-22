@@ -1,9 +1,10 @@
 // Turns to queue data. Connection credit and send memory are claimed when data is written, so
 // writers that found no room stand in line, and room that comes back is granted from the front.
 // The line is start-time fair queueing: a stream's place is the bytes it was served, or one turn
-// behind the line's own place if that is later. The line's place moves by an equal part of every
-// grant. One that asks for less than an equal share is therefore served first, however small or
-// large its writes are.
+// behind the line's own place if that is later. The line's place moves by an equal part of what each
+// turn's writer asked for: any faster, and new streams would start behind some that have waited.
+// One that asks for less than an equal share is therefore served first, however small or large its
+// writes are.
 /// A writer in line. `charge` is the memory a shared slice keeps alive, 0 for bytes to copy.
 type Waiter: key {
     id: u64,
@@ -88,19 +89,21 @@ fn start_place(st: Streams) -> u64 noalloc {
     headroom(st.line_place, LEAST_TURN)
 }
 
-/// Where stream `id` stands after `n` more bytes. Only a place past a new stream's is remembered.
-fn serve(mut st: Streams, id: u64, n: u64) -> u64 {
+/// Where stream `id` stands after `n` more bytes, no earlier than `behind`. Only a place past a new
+/// stream's is remembered.
+fn serve(mut st: Streams, id: u64, n: u64, behind: u64) -> u64 {
     let start = start_place(st)
     for k in 0u64 .. list.len(st.served) {
         if st.served[k].id == id {
-            st.served[k].place = order.max(st.served[k].place, start) + n
+            st.served[k].place = order.max(order.max(st.served[k].place, start) + n, behind)
             return st.served[k].place
         }
     }
+    let place = order.max(start + n, behind)
     if n > 0 {
-        list.push(mut st.served, Served(id: id, place: start + n))
+        list.push(mut st.served, Served(id: id, place: place))
     }
-    start + n
+    place
 }
 
 /// Settle a write that queued `n` bytes for `charge` bytes of memory. `rest` is what did not fit.
@@ -111,7 +114,14 @@ fn end_turn(mut st: Streams, i: u64, n: u64, charge: u64, rest: Option[Waiter]) 
     let mut place = if list.is_empty(st.waiting_writers) && list.is_empty(st.grants) {
         st.line_place
     } else {
-        serve(mut st, id, n)
+        // Turns differ by a few bytes. A stream that used one up and wants more stands behind all the
+        // others, or those bytes would one day cost it a whole round.
+        let mut behind = 0u64
+        let waiting = list.len(st.waiting_writers)
+        if rest != None && n > 0 && waiting > 0 && grant_at(st, id) != None {
+            behind = st.waiting_writers[waiting - 1].place
+        }
+        serve(mut st, id, n, behind)
     }
     if let Some(k) = grant_at(st, id) {
         let g = st.grants[k]
@@ -280,7 +290,9 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
             st.granted_credit += g.credit
             st.granted_memory += g.memory
             list.push(mut st.grants, g)
-            st.line_place = order.max(st.line_place + (g.credit + n - 1) / n, w.place)
+            let moved = st.line_rest + order.min(g.credit, w.want)
+            st.line_rest = moved % n
+            st.line_place = order.max(st.line_place + moved / n, w.place)
             list.push(mut events, Writable(handle, StreamId(w.id)))
         }
         if stays {

@@ -216,6 +216,8 @@ type Streams {
     served: List[Served],
     /// The place last served.
     line_place: u64,
+    /// What the division by the length of the line left over.
+    line_rest: u64,
     /// The sums of `grants`.
     granted_credit: u64,
     granted_memory: u64,
@@ -314,6 +316,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         grants: list.new(),
         served: list.new(),
         line_place: 0,
+        line_rest: 0,
         granted_credit: 0,
         granted_memory: 0,
         packet_room: LEAST_TURN,

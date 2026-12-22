@@ -241,7 +241,9 @@ fn calls_beside(tasks: Tasks, mix: Mix) -> (Relayed, u64) waits {
 }
 
 /// bug: Bulk data takes the peer's credit or our send memory as fast as it comes back, and a small
-/// message on another stream is never queued. Bulk data written in small pieces does the same.
+/// message on another stream is never queued. Bulk data written in small pieces does the same. Or
+/// new streams start behind some that already wait, and a caller that queues one call after another
+/// falls further and further behind.
 /// oracle: Every call is answered. Room comes back within a round trip, so no call waits longer.
 @test
 fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
@@ -274,6 +276,20 @@ fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
         for mix in [small, wide] {
             let _ = calls_beside(tasks, mix)
         }
+    }
+    // Allowances that hold less than a packet for each bulk stream.
+    for (window, send_bytes) in [(256 * KIB, 24 * KIB), (32 * KIB, 512 * KIB)] {
+        let tight = Mix(
+            one_stream: false,
+            every: 4 * MS,
+            kept: 0,
+            bulk: 64,
+            piece: 16 * KIB,
+            window,
+            stream_window: order.min(window, 128 * KIB),
+            send_bytes,
+        )
+        let _ = calls_beside(tasks, tight)
     }
     // A message that needs more memory than one acknowledgement frees.
     let slices = Mix(
