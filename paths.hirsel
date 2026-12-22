@@ -386,9 +386,12 @@ fn next_route(c: Connection, excluded: u32) -> u32 noalloc {
 /// again on the route.
 fn drop_path_inflight(mut st: Streams, path: u32) {
     let count = list.len(st.inflight)
-    let mut write_pkt = 0u64
-    let mut write_frame = 0u64
-    for i in 0u64 .. count {
+    if count == 0 {
+        return
+    }
+    let mut write_pkt = st.settled
+    let mut write_frame = st.inflight[st.settled].start
+    for i in st.settled .. count {
         let p = st.inflight[i]
         if p.path == path {
             for j in p.start .. p.start + p.len {
@@ -409,8 +412,7 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
             write_pkt += 1
         }
     }
-    list.truncate(mut st.inflight, write_pkt)
-    list.truncate(mut st.inflight_frames, write_frame)
+    close_inflight_gap(mut st, write_pkt, write_frame, count)
     release_inflight(mut st)
 }
 
@@ -1187,6 +1189,7 @@ fn commit_path_packet(
         if !p.measure {
             c.stream_packets += 1
         }
+        make_inflight_room(mut c.streams)
         let start = list.len(c.streams.inflight_frames)
         for j in p.frame_start .. p.frame_start + p.frame_len {
             let f = staged_frames[j]

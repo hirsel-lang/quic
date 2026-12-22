@@ -695,6 +695,83 @@ fn ack_frame(
     freed
 }
 
+/// Reuse the settled rows of a full in-flight table instead of growing it.
+fn make_inflight_room(mut st: Streams) {
+    if st.settled == 0 {
+        return
+    }
+    let n = list.len(st.inflight)
+    let frames = list.len(st.inflight_frames)
+    let base = st.inflight[st.settled].start
+    if (n < list.capacity(st.inflight) || 4 * st.settled < n)
+        && (frames < list.capacity(st.inflight_frames) || 4 * base < frames) {
+        return
+    }
+    list.copy_within(mut st.inflight, st.settled, 0, n - st.settled)
+    list.truncate(mut st.inflight, n - st.settled)
+    for i in 0u64 .. n - st.settled {
+        st.inflight[i].start -= base
+    }
+    list.copy_within(mut st.inflight_frames, base, 0, frames - base)
+    list.truncate(mut st.inflight_frames, frames - base)
+    st.settled = 0
+}
+
+/// Rows from `settled` to `kept` stay in flight, with frames up to `kept_frames`, and the
+/// ones up to `next` are settled. Join the kept rows to those from `next` on: at the front
+/// of the table when that moves no more rows than were settled, otherwise by moving the
+/// kept rows up.
+fn close_inflight_gap(mut st: Streams, kept: u64, kept_frames: u64, next: u64) {
+    let n = kept - st.settled
+    let count = list.len(st.inflight)
+    let frames = list.len(st.inflight_frames)
+    let later = count - next
+    let front = next - n
+    if n + later == 0 {
+        list.clear(mut st.inflight)
+        list.clear(mut st.inflight_frames)
+        st.settled = 0
+        return
+    }
+    let base = st.inflight[st.settled].start
+    let end = if later > 0 {
+        st.inflight[next].start
+    } else {
+        frames
+    }
+    let kept_n = kept_frames - base
+    if front >= n + later {
+        if n > 0 && st.settled > 0 {
+            list.copy_within(mut st.inflight, st.settled, 0, n)
+            list.copy_within(mut st.inflight_frames, base, 0, kept_n)
+            for i in 0u64 .. n {
+                st.inflight[i].start -= base
+            }
+        }
+        if later > 0 {
+            let down = end - kept_n
+            list.copy_within(mut st.inflight, next, n, later)
+            list.copy_within(mut st.inflight_frames, end, kept_n, frames - end)
+            for i in n .. n + later {
+                st.inflight[i].start -= down
+            }
+        }
+        list.truncate(mut st.inflight, n + later)
+        list.truncate(mut st.inflight_frames, kept_n + frames - end)
+        st.settled = 0
+        return
+    }
+    if n > 0 && kept < next {
+        let up = end - kept_frames
+        list.copy_within(mut st.inflight_frames, base, base + up, kept_n)
+        list.copy_within(mut st.inflight, st.settled, front, n)
+        for i in front .. next {
+            st.inflight[i].start += up
+        }
+    }
+    st.settled = front
+}
+
 /// Return the in-flight records a finished burst grew.
 fn release_inflight(mut st: Streams) {
     if list.len(st.inflight) > 0 {
@@ -710,7 +787,7 @@ fn release_inflight(mut st: Streams) {
 
 /// QS5's verdict for application packets: frames of an acknowledged packet settle first,
 /// then frames of a lost one go back on their queues unless already acknowledged.
-/// Compacts `inflight` and `inflight_frames` in place using ascending packet-number
+/// Settles packets up to the newest one in `acked` or `lost`, using ascending packet-number
 /// cursors. Opt-in path observations settle before the frame records disappear.
 fn settle_streams(
     mut st: Streams,
@@ -728,12 +805,22 @@ fn settle_streams(
     }
     let ack_n = list.len(acked)
     let lost_n = list.len(lost)
+    let mut newest = 0u64
+    if ack_n > 0 {
+        newest = acked[ack_n - 1]
+    }
+    if lost_n > 0 {
+        newest = order.max(newest, lost[lost_n - 1])
+    }
     if ack_n > 0 {
         let mut ack_i = 0u64
-        for i in 0u64 .. count {
+        for i in st.settled .. count {
             let p = st.inflight[i]
             if p.path != path {
                 continue
+            }
+            if p.number > newest {
+                break
             }
             while ack_i < ack_n && acked[ack_i] < p.number {
                 ack_i += 1
@@ -755,11 +842,16 @@ fn settle_streams(
     }
     let mut ack_i = 0u64
     let mut lost_i = 0u64
-    let mut write_pkt = 0u64
-    let mut write_frame = 0u64
-    for i in 0u64 .. count {
+    let mut write_pkt = st.settled
+    let mut write_frame = st.inflight[st.settled].start
+    let mut next = count
+    for i in st.settled .. count {
         let p = st.inflight[i]
         let mine = p.path == path
+        if mine && p.number > newest {
+            next = i
+            break
+        }
         while mine && ack_i < ack_n && acked[ack_i] < p.number {
             ack_i += 1
         }
@@ -788,8 +880,7 @@ fn settle_streams(
             write_pkt += 1
         }
     }
-    list.truncate(mut st.inflight, write_pkt)
-    list.truncate(mut st.inflight_frames, write_frame)
+    close_inflight_gap(mut st, write_pkt, write_frame, next)
     release_inflight(mut st)
     wake_writers(mut st, handle, mut events)
     retire(mut st)
@@ -874,7 +965,7 @@ fn probe_streams(mut st: Streams) {
     if !st.ready {
         return
     }
-    for i in 0u64 .. list.len(st.inflight) {
+    for i in st.settled .. list.len(st.inflight) {
         let p = st.inflight[i]
         let mut queued = false
         let mut kept = p.start

@@ -886,6 +886,7 @@ fn commit_packet(
                 if !p.measure {
                     c.stream_packets += 1
                 }
+                make_inflight_room(mut c.streams)
                 let start = list.len(c.streams.inflight_frames)
                 for j in p.frame_start .. p.frame_start + p.frame_len {
                     let f = staged_frames[j]

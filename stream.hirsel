@@ -223,7 +223,10 @@ type Streams {
     credit_uni: u64,
     turn: u64,
     tie_order: StreamTieOrder,
+    /// Packets in flight are `inflight[settled..]`, and their frames start at the first one's
+    /// `start`. With nothing in flight both lists are empty and `settled` is 0.
     inflight: List[SentPacket],
+    settled: u64,
     inflight_frames: List[SentFrame],
     seam: Bytes,
     datagrams: List[QueuedDatagram],
@@ -304,6 +307,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         turn: 0,
         tie_order: tie_order,
         inflight: list.new(),
+        settled: 0,
         inflight_frames: list.new(),
         seam: b"",
         datagrams: list.new(),

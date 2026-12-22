@@ -55,8 +55,11 @@ type Sent {
     delivery: Option[BbrSample]
 }
 
+/// Packets in flight are `sent[first..]`, in ascending number order. The rows before them
+/// are settled. An empty track has no settled rows.
 type Track {
     sent: List[Sent],
+    first: u64,
     largest: Option[u64],
     loss_time: Option[u64],
     last_eliciting: Option[u64],
@@ -129,6 +132,7 @@ pub opaque type Recovery {
 fn new_track() -> Track {
     Track(
         sent: list.with_capacity(8),
+        first: 0,
         largest: None,
         loss_time: None,
         last_eliciting: None,
@@ -213,6 +217,41 @@ pub fn set_algorithm(mut r: Recovery, algorithm: Algorithm) noalloc {
 /// window opens.
 pub fn reserve_application(mut r: Recovery, packets: u64) {
     list.reserve(mut r.tracks[APPLICATION].sent, packets)
+}
+
+/// Reuse the settled rows of a full table instead of growing it.
+fn make_room(mut t: Track) {
+    let n = list.len(t.sent)
+    if n < list.capacity(t.sent) || 4 * t.first < n {
+        return
+    }
+    list.copy_within(mut t.sent, t.first, 0, n - t.first)
+    list.truncate(mut t.sent, n - t.first)
+    t.first = 0
+}
+
+/// Rows from `first` to `kept` stay in flight and the ones up to `next` are settled. Join
+/// the kept rows to those from `next` on: at the front of the table when that moves no more
+/// rows than were settled, otherwise by moving the kept rows up.
+fn close_gap(mut t: Track, kept: u64, next: u64) {
+    let n = kept - t.first
+    let later = list.len(t.sent) - next
+    let front = next - n
+    if front >= n + later {
+        if n > 0 && t.first > 0 {
+            list.copy_within(mut t.sent, t.first, 0, n)
+        }
+        if later > 0 {
+            list.copy_within(mut t.sent, next, n, later)
+        }
+        list.truncate(mut t.sent, n + later)
+        t.first = 0
+        return
+    }
+    if n > 0 && kept < next {
+        list.copy_within(mut t.sent, t.first, front, n)
+    }
+    t.first = front
 }
 
 /// Return the records a finished burst grew once nothing is in flight in `space`.
@@ -416,6 +455,9 @@ pub fn on_sent(
             && !probe => Some(bbr_sent(mut r.bbr, now, inflight, size, r.app_limited)),
         _ => None,
     }
+    if r.tracks[space].first > 0 {
+        make_room(mut r.tracks[space])
+    }
     list.push(
         mut r.tracks[space].sent,
         Sent(
@@ -491,10 +533,15 @@ pub fn on_ack(
     )
     list.clear(mut r.newly_buf)
     let mut previous_path = false
-    let mut write = 0u64
-    let mut r_rem = list.len(ranges)
     let sent_len = list.len(r.tracks[space].sent)
-    for i in 0u64 .. sent_len {
+    let mut next = sent_len
+    let mut write = r.tracks[space].first
+    let mut r_rem = list.len(ranges)
+    for i in r.tracks[space].first .. sent_len {
+        if r.tracks[space].sent[i].number > largest {
+            next = i
+            break
+        }
         let p = r.tracks[space].sent[i]
         while r_rem > 0 && ranges[r_rem - 1].largest < p.number {
             r.ack_range_checks += 1
@@ -515,11 +562,14 @@ pub fn on_ack(
         } else if is_acked {
             list.push(mut r.newly_buf, p)
         } else {
-            r.tracks[space].sent[write] = p
+            if write != i {
+                r.tracks[space].sent[write] = p
+            }
             write += 1
         }
     }
-    list.truncate(mut r.tracks[space].sent, write)
+    close_gap(mut r.tracks[space], write, next)
+    let waiting = !list.is_empty(r.tracks[space].sent)
     let newly_len = list.len(r.newly_buf)
     if newly_len == 0 {
         if previous_path {
@@ -534,10 +584,10 @@ pub fn on_ack(
         // ACK-only packets are validated against the sent ranges but do not
         // occupy the flight list. A newly acknowledged one still exposes a
         // gap (RFC 9002 §6.1), without providing an RTT or delivery sample.
-        if previous_largest != r.tracks[space].largest && write > 0 {
+        if previous_largest != r.tracks[space].largest && waiting {
             losses_on_ack(mut r, mut lost, now, space)
         }
-        if previous_path || (previous_largest != r.tracks[space].largest && write > 0) {
+        if previous_path || (previous_largest != r.tracks[space].largest && waiting) {
             set_timer(mut r, now)
         }
         return
@@ -633,28 +683,33 @@ fn detect_lost(mut r: Recovery, now: u64, space: u64) {
         return
     }
     let delay = order.max(9 * order.max(r.latest_rtt, r.smoothed_rtt) / 8, GRANULARITY)
-    let mut write = 0u64
-    let mut loss_time: Option[u64] = None
     let sent_len = list.len(r.tracks[space].sent)
-    for i in 0u64 .. sent_len {
-        let p = r.tracks[space].sent[i]
-        if p.number > largest {
-            r.tracks[space].sent[write] = p
-            write += 1
-        } else if p.time + delay <= now || largest >= p.number + PACKET_THRESHOLD {
-            list.push(mut r.lost_buf, p)
+    let mut next = sent_len
+    let mut write = r.tracks[space].first
+    let mut loss_time: Option[u64] = None
+    for i in r.tracks[space].first .. sent_len {
+        let number = r.tracks[space].sent[i].number
+        if number > largest {
+            next = i
+            break
+        }
+        let due = r.tracks[space].sent[i].time + delay
+        if due <= now || largest >= number + PACKET_THRESHOLD {
+            list.push(mut r.lost_buf, r.tracks[space].sent[i])
         } else {
             loss_time = Some(
                 match loss_time {
-                    None => p.time + delay,
-                    Some(t) => order.min(t, p.time + delay),
+                    None => due,
+                    Some(t) => order.min(t, due),
                 },
             )
-            r.tracks[space].sent[write] = p
+            if write != i {
+                r.tracks[space].sent[write] = r.tracks[space].sent[i]
+            }
             write += 1
         }
     }
-    list.truncate(mut r.tracks[space].sent, write)
+    close_gap(mut r.tracks[space], write, next)
     r.tracks[space].loss_time = loss_time
     for i in 0u64 .. list.len(r.lost_buf) {
         let p = r.lost_buf[i]
@@ -1204,12 +1259,14 @@ pub fn on_timeout(mut r: Recovery, mut lost: List[u64], now: u64) -> TimeoutOutc
 
 /// A.11 and B.9.
 pub fn discard(mut r: Recovery, now: u64, space: u64) {
-    for p in r.tracks[space].sent {
+    for i in r.tracks[space].first .. list.len(r.tracks[space].sent) {
+        let p = r.tracks[space].sent[i]
         if p.in_flight && p.seq >= r.path_start {
             r.in_flight -= p.size
         }
     }
     r.tracks[space].sent = list.new()
+    r.tracks[space].first = 0
     r.tracks[space].largest = None
     r.tracks[space].loss_time = None
     r.tracks[space].last_eliciting = None
