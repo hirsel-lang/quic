@@ -194,11 +194,10 @@ fn receive_page_count(
     Ok(pages)
 }
 
-/// The receive pool's page bytes and free-page index. Both allocations are fallible and
-/// whole here; pages are zeroed on first use, so none is resident before data arrives.
+/// The receive pool's page bytes, fallible and whole here. Pages are zeroed on first use,
+/// so none is resident before data arrives. The free-page index grows as pages come back.
 fn reserve_pool(mut st: Streams, pages: u64) -> Result[(), Capacity] {
     list.try_reserve(mut st.pool.data, pages * PAGE)?
-    list.try_reserve(mut st.pool.free, pages)?
     st.pool.pages = pages
     Ok(())
 }

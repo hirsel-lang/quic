@@ -680,6 +680,20 @@ fn confirm(mut c: Connection, now: u64) {
     if let Some(mut k) = c.keys {
         path_keys.confirm(mut k)
     }
+    if let Some(mut h) = c.tls {
+        handshake.settle(mut h)
+    }
+    compact(mut c)
+}
+
+/// Copy the tables a connection keeps for life. Allocated between the handshake's
+/// temporaries, the old ones keep whole slabs of that memory from being returned.
+fn compact(mut c: Connection) {
+    c.recovery = clone(c.recovery)
+    c.application.sent = clone(c.application.sent)
+    c.application.received = clone(c.application.received)
+    c.application.flights = clone(c.application.flights)
+    c.tx_payload = b""
 }
 
 /// Apply recovery's verdict to the frames those packets carried.

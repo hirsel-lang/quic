@@ -907,6 +907,31 @@ pub fn receive_at(
     }
 }
 
+/// Release what only the handshake's own messages read. The caller has read every one and
+/// a server has issued its ticket, so a client keeps just what a later ticket needs.
+pkg fn settle(mut h: Handshake) {
+    if !connected(h) {
+        return
+    }
+    h.client = None
+    h.client_signatures = None
+    h.pins = list.new()
+    h.client_random = b""
+    h.public = b""
+    h.log = transcript()
+    h.peer_key = Unset
+    h.early = None
+    h.local_parameters = None
+    let resumable = match h.side {
+        Client => h.ticket_enabled,
+        Server => false,
+    }
+    if !resumable {
+        h.master = None
+        h.peer_parameters = None
+    }
+}
+
 pub fn connected(h: Handshake) -> bool {
     match h.stage {
         Complete => true,
