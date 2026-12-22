@@ -1457,7 +1457,7 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
             TimeoutProbe(_) => {
                 let count = order.min(order.max(recovery.pto_count(c.paths[i].recovery), 1), 2)
                 if !has_pending_streams(c.streams) {
-                    probe_streams(mut c.streams)
+                    probe_streams(mut c.streams, id, c.route)
                 }
                 let _ = probe_space(mut c.paths[i].space, count)
                 queued = true

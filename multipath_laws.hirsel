@@ -28,7 +28,10 @@ type Net {
     /// Datagrams over this many bytes are lost on the main link; zero loses none.
     main_mtu: u64,
     /// The largest server datagram sent to the client's main address.
-    main_largest_from_server: u64
+    main_largest_from_server: u64,
+    /// Client datagrams over 1000 bytes sent on the main and on the alternate link.
+    main_large: u64,
+    alt_large: u64
 }
 
 fn open_net() -> Net {
@@ -44,6 +47,8 @@ fn open_net() -> Net {
         sent: 0,
         main_mtu: 0,
         main_largest_from_server: 0,
+        main_large: 0,
+        alt_large: 0,
     )
 }
 
@@ -129,12 +134,18 @@ fn flow(
         let mut lost = !alt && !main
         if alt {
             net.alt_bytes += len
+            if from_client && len > 1000 {
+                net.alt_large += 1
+            }
             lost = net.cut_alt || (net.lose_alt > 0 && net.sent % net.lose_alt == 0)
             if from_client && net.record_alt {
                 list.push(mut net.alt_log, clone(list.slice(wire, at, at + len)))
             }
         } else if main {
             net.main_bytes += len
+            if from_client && len > 1000 {
+                net.main_large += 1
+            }
             lost = net.cut_main || (net.main_mtu > 0 && len > net.main_mtu)
             if !from_client {
                 net.main_largest_from_server = order.max(net.main_largest_from_server, len)
@@ -851,14 +862,16 @@ fn lose_path(random: Random, lost: u32) {
 /// unasked because the host slept with a packet out, an outsider
 /// repeating its old packets keeps it, or a path that is only idle or briefly cut is given
 /// up or loses the route for good, or an outage of every path leaves none because each end
-/// gives up a different one.
+/// gives up a different one, or probes of a silent path make a sound route repeat its data.
 /// oracle: §3.4 and RFC 9000 §10.1 per path: 15 s unanswered ends a path and anything
 /// shorter does not; one PING and its answer each 5 s is all an idle path needs; the bytes
-/// written, once each, and over the other path while the route is cut.
+/// written, once each, and over the other path while the route is cut; a route that loses
+/// nothing carries each message in one packet, once.
 @test
 fn silent_path_is_given_up_and_an_idle_one_kept(random: Random) -> Result[(), ()] {
     for silent in [1u32, 0u32] {
         silence_path(random, silent)
+        silence_beside(random, silent)
     }
     let returns: List[Option[u32]] = [None, Some(0), Some(1)]
     for route in [1u32, 0u32] {
@@ -922,6 +935,61 @@ fn silence_all(random: Random, route: u32, back: Option[u32]) {
     }
     if at_s != up || at_c != down {
         fail("data in flight over an outage of every path did not arrive once and in order")
+    }
+}
+
+/// Path `silent` goes while the other is the route, loses nothing and stays busy. Answers
+/// come 20 ms late, so data is in flight when a probe is due.
+fn silence_beside(random: Random, silent: u32) {
+    let mut net = open_net()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let (client0, server0, c, s, t0) = raw_pair(random, 4, mut net, mut at_client, mut at_server)
+    let mut client = client0
+    let mut server = server0
+    let mut t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)
+    result.unwrap(quic.select_route(mut client, c, 1 - silent))
+    result.unwrap(quic.select_route(mut server, s, 1 - silent))
+    let id = result.unwrap(quic.open(mut client, c, true))
+    net.cut_main = silent == 0
+    net.cut_alt = silent == 1
+    net.main_large = 0
+    net.alt_large = 0
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let messages = 600u64
+    let mut into: Bytes = list.with_capacity(messages * 1000)
+    for k in 0u64 .. messages {
+        if result.unwrap(quic.write(mut client, c, id, pattern(1000, k % 200), false)) != 1000 {
+            fail("a write within credit came back short")
+        }
+        for _ in 0u64 .. 2 {
+            quic.timeout(mut client, mut at_client, t)
+            let _ = flow(
+                mut client,
+                mut server,
+                true,
+                mut net,
+                t,
+                mut wire,
+                mut packets,
+                mut at_server,
+            )
+            t += 10 * MS
+        }
+        step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+        let _ = quic.read(mut server, s, id, mut into)
+    }
+    if list.len(into) != messages * 1000 {
+        fail("a sound route did not deliver each message as it was sent")
+    }
+    let carried = if silent == 0 {
+        net.alt_large
+    } else {
+        net.main_large
+    }
+    if carried != messages {
+        fail("a route that lost nothing carried \(messages) messages in \(carried) packets")
     }
 }
 
