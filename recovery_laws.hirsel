@@ -175,19 +175,32 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
 /// slow start paces 2 * 88800 bytes per RTT, 1776 a microsecond. An idle second still buys
 /// ten packets. Data held for the pacer 20 us past its deadline is owed the 1200 bytes due
 /// then and 35520 since: 36720, 30 packets. 1 ms past it is owed the 64-packet limit. Once a
-/// packet is lost, being late buys no more than being idle.
+/// packet is lost, being late buys no more than being idle; nor does it on a 4 ms path,
+/// whose round trip is longer than a late timer, or for BBRv2.
 fn late_timer_keeps_the_pacing_rate() {
-    for (late, lossy, packets) in [(MS / 50, false, 30u64), (MS, false, 64u64), (MS, true, 10u64)] {
-        let mut path = recovery.new(Reno, 1200, true)
+    for (
+        algorithm,
+        rtt,
+        late,
+        lossy,
+        packets,
+    ) in [
+        (recovery.Reno, MS / 10, MS / 50, false, 30u64),
+        (recovery.Reno, MS / 10, MS, false, 64u64),
+        (recovery.Reno, MS / 10, MS, true, 10u64),
+        (recovery.Reno, 4 * MS, MS, false, 10u64),
+        (recovery.Bbr2, MS / 10, MS, false, 10u64),
+    ] {
+        let mut path = recovery.new(algorithm, 1200, true)
         for n in 0u64 .. 64 {
             send(mut path, 0, n, 1200)
         }
-        let _ = ack(mut path, MS / 10, 0, 63, 0)
+        let _ = ack(mut path, rtt, 0, 63, 0)
         if lossy {
             for n in 64u64 .. 75 {
-                send(mut path, MS / 10, n, 1200)
+                send(mut path, rtt, n, 1200)
             }
-            let _ = ack(mut path, MS / 5, 74, 74, 0)
+            let _ = ack(mut path, 2 * rtt, 74, 74, 0)
         }
         let idle = 1000 * MS
         if option.is_some(recovery.pacing_delay(mut path, idle, 9 * 1200, 1200)) {

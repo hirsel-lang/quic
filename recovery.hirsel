@@ -1203,16 +1203,21 @@ fn tokens_at(r: Recovery, now: u64) -> u64 noalloc {
     order.min(cap, int.saturating_add(r.tokens, mul_div(numerator, elapsed, denominator)))
 }
 
-/// Data that waited for the pacer past its deadline leaves at the pacing rate all the
-/// same: it gets what the rate released since then, up to one timer granularity and 64
-/// packets. An idle sender's credit, and any on a path that has met congestion, is held to
-/// RFC 9002 §7.7's 10 packets.
+/// On a path whose round trip is shorter than one timer granularity, data that waited for
+/// the pacer past its deadline leaves at the pacing rate all the same: it gets what the rate
+/// released since then, up to one granularity and 64 packets. A longer path is paced across
+/// its round trip, and there that much at once overflows a short queue and ends slow start
+/// early. An idle sender's credit, any on a path that has met congestion, and BBRv2's, which
+/// paces at the bandwidth it measured, are held to RFC 9002 §7.7's 10 packets.
 fn credit_late(mut r: Recovery, now: u64) noalloc {
     let Some(due) = r.held else {
         return ()
     }
     r.held = None
-    if now <= due || r.congested {
+    if let Bbr2 = r.algorithm {
+        return ()
+    }
+    if now <= due || r.congested || r.min_rtt >= GRANULARITY {
         return ()
     }
     let (numerator, denominator) = pacing_rate(r)
