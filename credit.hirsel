@@ -40,35 +40,3 @@ fn connection_limit(window: u64, limit: u64, arrived: u64, read: u64) -> Option[
     }
     None
 }
-
-/// What a stream that has queued `written` bytes so far may take of an allowance the whole
-/// connection sends from. The last of it is kept for streams that have only begun, or bulk data
-/// would take every byte as it came back and a small message could never be queued. An allowance
-/// of a few packets is too small to divide.
-fn sender_share(total: u64, free: u64, written: u64) -> u64 noalloc {
-    if total < 32768 {
-        return free
-    }
-    let kept = order.min(total / 64, 65536)
-    order.max(headroom(free, kept), order.min(free, headroom(kept / 8, written)))
-}
-
-/// The bytes and the send memory one stream may queue now. With nothing in flight there is
-/// nobody to leave room for.
-fn sender_room(st: Streams, s: Send) -> (u64, u64) noalloc {
-    let own = headroom(s.credit, s.written)
-    let credit = headroom(st.peer_max_data, st.written_data)
-    let memory = headroom(st.send_bytes, st.held)
-    if st.held == 0 {
-        return (order.min(own, credit), memory)
-    }
-    (
-        order.min(own, sender_share(st.peer_window, credit, s.written)),
-        sender_share(st.send_bytes, memory, s.written),
-    )
-}
-
-fn may_queue(st: Streams, s: Send) -> bool noalloc {
-    let (credit, memory) = sender_room(st, s)
-    credit > 0 && memory >= 8
-}

@@ -205,7 +205,17 @@ type Streams {
     stream_index: Map[u64, u64],
     active_send: List[u64],
     control_pending: List[u64],
-    waiting_writers: List[u64],
+    waiting_writers: List[Waiter],
+    grants: List[Grant],
+    served: List[Served],
+    /// The place last served.
+    line_place: u64,
+    /// The sums of `grants`.
+    granted_credit: u64,
+    granted_memory: u64,
+    grants_used: bool,
+    /// Somebody in line could write if there were room.
+    line_waits: bool,
     retire_candidates: List[u64],
     pool: Pool,
     max_gaps: u64,
@@ -293,6 +303,13 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         active_send: list.new(),
         control_pending: list.new(),
         waiting_writers: list.new(),
+        grants: list.new(),
+        served: list.new(),
+        line_place: 0,
+        granted_credit: 0,
+        granted_memory: 0,
+        grants_used: false,
+        line_waits: false,
         retire_candidates: list.new(),
         pool: Pool(data: b"", free: list.new(), pages: 0),
         max_gaps: 0,
@@ -433,20 +450,6 @@ fn mark_control_pending(mut st: Streams, i: u64) {
     if !st.list[i].in_control_pending {
         st.list[i].in_control_pending = true
         list.push(mut st.control_pending, st.list[i].id)
-    }
-}
-
-fn mark_waiting_writer(mut st: Streams, i: u64) {
-    let id = st.list[i].id
-    let mut push = false
-    if let Some(mut s) = st.list[i].send {
-        if !s.in_waiting_writers {
-            s.in_waiting_writers = true
-            push = true
-        }
-    }
-    if push {
-        list.push(mut st.waiting_writers, id)
     }
 }
 

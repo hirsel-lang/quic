@@ -301,14 +301,8 @@ fn receive_max_stream_data(
     } else {
         return Error(Wire(0x05, 0x11))
     }
-    let wake = raised && writer_ready(st, i)
-    if wake {
-        if let Some(mut s) = st.list[i].send {
-            s.want_writable = false
-        }
-    }
-    if wake {
-        list.push(mut events, Writable(handle, StreamId(id)))
+    if raised {
+        wake_writers(mut st, handle, mut events)
     }
     Ok(())
 }
@@ -335,54 +329,6 @@ fn receive_max_streams(mut st: Streams, bidi: bool, limit: u64) {
     } else if limit > st.local_uni_limit {
         st.local_uni_limit = limit
         st.local_uni_notice = NoNotice
-    }
-}
-
-fn writer_ready(st: Streams, i: u64) -> bool noalloc {
-    if let Some(s) = st.list[i].send {
-        return may_queue(st, s)
-    }
-    false
-}
-
-/// Emit Writable for waiting streams when memory and flow control allow another write.
-fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Event]) {
-    st.writers_due = false
-    if st.held >= st.send_bytes || st.written_data >= st.peer_max_data {
-        return
-    }
-    let mut k = 0u64
-    while k < list.len(st.waiting_writers) {
-        st.stream_visits += 1
-        let id = st.waiting_writers[k]
-        let Some(i) = find(st, id) else {
-            let _ = list.swap_remove(mut st.waiting_writers, k)
-            continue
-        }
-        let ready = writer_ready(st, i)
-        let mut keep = false
-        let mut woke = false
-        if let Some(mut s) = st.list[i].send {
-            if s.want_writable {
-                if ready {
-                    s.want_writable = false
-                    s.in_waiting_writers = false
-                    woke = true
-                } else {
-                    keep = true
-                }
-            } else {
-                s.in_waiting_writers = false
-            }
-        }
-        if woke {
-            list.push(mut events, Writable(handle, StreamId(id)))
-        }
-        if keep {
-            k += 1
-        } else {
-            let _ = list.swap_remove(mut st.waiting_writers, k)
-        }
     }
 }
 

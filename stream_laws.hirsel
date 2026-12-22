@@ -1165,7 +1165,22 @@ fn unread_streams_leave_credit(window: u64, stream_window: u64, blockers: u64, b
         fail("the unread streams must leave part of the window")
     }
     while carried < window {
-        let taken = result.unwrap(quic.write(mut client, c, active, data, false))
+        let mut taken = result.unwrap(quic.write(mut client, c, active, data, false))
+        if taken == 0 {
+            // The unread streams were offered the room first and never write again.
+            let mut events: List[quic.Event] = list.new()
+            for _ in 0u64 .. blockers {
+                now += MS
+                quic.timeout(mut client, mut events, now)
+            }
+            for event in events {
+                if let Writable(_, id) = event {
+                    if id == active {
+                        taken = result.unwrap(quic.write(mut client, c, active, data, false))
+                    }
+                }
+            }
+        }
         if taken == 0 {
             fail(
                 "a stream being read stalled at \(carried) bytes with \(unread) of \(window) unread",

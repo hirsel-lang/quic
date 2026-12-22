@@ -8,13 +8,26 @@ const MIXED_CALLS_END: u64 = 1700000000
 /// The link's round trip: four hops of 10 ms.
 const MIXED_RTT: u64 = 40000000
 
-type MixedEnd: send {
-    clock: Clock,
-    socket: UdpSocket,
+type Mix: key {
+    /// Calls are messages on one open stream, not a stream each.
+    one_stream: bool,
+    /// Time between calls. A stream gets no more than an equal share, so messages on one stream
+    /// must ask for less than that.
+    every: u64,
+    /// Send memory one message keeps, as a shared slice. 0 copies it.
+    kept: u64,
     bulk: u64,
+    /// The size of one bulk write.
+    piece: u64,
     window: u64,
     stream_window: u64,
     send_bytes: u64
+}
+
+type MixedEnd: send {
+    clock: Clock,
+    socket: UdpSocket,
+    mix: Mix
 }
 
 type MixedCall {
@@ -26,7 +39,7 @@ type MixedCall {
 }
 
 fn mixed_transport(end: MixedEnd) -> quic.TransportConfig {
-    let mut t = stream_transport(end.window, end.stream_window, end.send_bytes)
+    let mut t = stream_transport(end.mix.window, end.mix.stream_window, end.mix.send_bytes)
     t.max_streams_bidi = 256
     t.flow.congestion_controller = Bbr2
     take t
@@ -83,10 +96,11 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
     ))
     let mut events: List[quic.Event] = list.new()
     let mut out: Bytes = list.with_capacity(KIB)
-    let piece = pattern(16 * KIB, 7)
+    let piece = pattern(end.mix.piece, 7)
     let mut bulk: List[quic.StreamId] = list.new()
     let mut calls: List[MixedCall] = list.new()
     let mut due = MIXED_CALLS_FROM
+    let mut line: Option[quic.StreamId] = None
     let mut turn = 0u64
     while host.mono_ns(end.clock) < MIXED_END {
         let until = order.min(due, MIXED_END)
@@ -95,7 +109,7 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
         for event in events {
             match event {
                 Connected(..) => {
-                    for _ in 0u64 .. end.bulk {
+                    for _ in 0u64 .. end.mix.bulk {
                         list.push(mut bulk, result.unwrap(quic.open(mut e, c, true)))
                     }
                 },
@@ -119,25 +133,42 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
         }
         while due <= now {
             if due < MIXED_CALLS_END {
-                let id = result.unwrap(quic.open(mut e, c, true))
+                let id = match line {
+                    Some(id) => id,
+                    None => result.unwrap(quic.open(mut e, c, true)),
+                }
+                if end.mix.one_stream {
+                    line = Some(id)
+                }
                 list.push(mut calls, MixedCall(id, due, at: 0, written: None, done: false))
             }
-            due += 4 * MS
+            due += end.mix.every
         }
         for i in 0u64 .. list.len(calls) {
             if calls[i].written == None {
                 let rest = pattern(100 - calls[i].at, 3)
-                calls[i].at += result.unwrap(quic.write(mut e, c, calls[i].id, rest, true))
-                if calls[i].at == 100 {
-                    calls[i].written = Some(now)
+                let fin = !end.mix.one_stream
+                if end.mix.kept > 0 {
+                    let mut whole: Bytes = list.with_capacity(end.mix.kept)
+                    list.append(mut whole, rest)
+                    let slice = quic.payload_whole(shared.new(take whole))
+                    if result.unwrap(quic.write_shared(mut e, c, calls[i].id, take slice, fin)) {
+                        calls[i].at = 100
+                    }
+                } else {
+                    calls[i].at += result.unwrap(quic.write(mut e, c, calls[i].id, rest, fin))
                 }
+                if calls[i].at < 100 {
+                    break
+                }
+                calls[i].written = Some(now)
             }
         }
     }
     let mut longest = 0u64
     let mut unanswered = 0u64
     for call in calls {
-        if !call.done {
+        if !call.done && !end.mix.one_stream {
             unanswered += 1
         }
         longest = order.max(longest, option.unwrap_or(call.written, MIXED_END) - call.due)
@@ -145,7 +176,7 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
     (longest, unanswered)
 }
 
-fn calls_beside(tasks: Tasks, bulk: u64, window: u64, stream_window: u64, send_bytes: u64) waits {
+fn calls_beside(tasks: Tasks, mix: Mix) waits {
     let mut config = std.sim.udp.defaults()
     config.delay_ns = BBR_HOP
     let (vnet, take port) = provide.net(bytes 1048576)
@@ -172,13 +203,13 @@ fn calls_beside(tasks: Tasks, bulk: u64, window: u64, stream_window: u64, send_b
     let client = task.spawn(
         tasks,
         bytes 12582912,
-        MixedEnd(clock, socket: take client_socket, bulk, window, stream_window, send_bytes),
+        MixedEnd(clock, socket: take client_socket, mix),
         mixed_client,
     )
     let server = task.spawn(
         tasks,
         bytes 12582912,
-        MixedEnd(clock, socket: take server_socket, bulk, window, stream_window, send_bytes),
+        MixedEnd(clock, socket: take server_socket, mix),
         mixed_server,
     )
     result.unwrap(task.join(take server))
@@ -187,18 +218,57 @@ fn calls_beside(tasks: Tasks, bulk: u64, window: u64, stream_window: u64, send_b
     result.unwrap(task.join(take network))
     if unanswered > 0 || longest > MIXED_RTT {
         fail(
-            "beside \(bulk) bulk streams \(unanswered) calls were lost and one waited \(longest) ns",
+            "beside \(mix.bulk) bulk streams \(unanswered) calls were lost and one waited \(longest) ns",
         )
     }
 }
 
 /// bug: Bulk data takes the peer's credit or our send memory as fast as it comes back, and a small
-/// message on another stream is never queued.
+/// message on another stream is never queued. Bulk data written in small pieces does the same.
 /// oracle: Every call is answered. Room comes back within a round trip, so no call waits longer.
 @test
 fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
-    // Our send memory is the limit, then the connection's credit.
-    calls_beside(tasks, 1, 64 * KIB, 64 * KIB, 64 * KIB)
-    calls_beside(tasks, 64, 256 * KIB, 128 * KIB, 512 * KIB)
+    for (one_stream, piece) in [(false, 16 * KIB), (true, 16 * KIB), (true, 100u64)] {
+        // Our send memory is the limit, then the connection's credit.
+        let small = Mix(
+            one_stream,
+            every: 4 * MS,
+            kept: 0,
+            bulk: 1,
+            piece,
+            window: 64 * KIB,
+            stream_window: 64 * KIB,
+            send_bytes: 64 * KIB,
+        )
+        let wide = Mix(
+            one_stream,
+            every: if one_stream {
+                16 * MS
+            } else {
+                4 * MS
+            },
+            kept: 0,
+            bulk: 64,
+            piece,
+            window: 256 * KIB,
+            stream_window: 128 * KIB,
+            send_bytes: 512 * KIB,
+        )
+        for mix in [small, wide] {
+            calls_beside(tasks, mix)
+        }
+    }
+    // A message that needs more memory than one acknowledgement frees.
+    let slices = Mix(
+        one_stream: true,
+        every: 80 * MS,
+        kept: 16 * KIB,
+        bulk: 1,
+        piece: 1000,
+        window: 256 * KIB,
+        stream_window: 256 * KIB,
+        send_bytes: 64 * KIB,
+    )
+    calls_beside(tasks, slices)
     Ok(())
 }

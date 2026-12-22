@@ -303,26 +303,15 @@ fn stream_needs_control(s: Stream) -> bool {
 }
 
 fn has_waiting_writer(mut st: Streams) -> bool noalloc {
-    let mut k = 0u64
-    while k < list.len(st.waiting_writers) {
+    for w in st.waiting_writers {
         st.stream_visits += 1
-        let id = st.waiting_writers[k]
-        let Some(i) = find(st, id) else {
-            let _ = list.swap_remove(mut st.waiting_writers, k)
-            continue
-        }
-        let mut waiting = false
-        if let Some(mut s) = st.list[i].send {
-            if s.want_writable {
-                waiting = true
-            } else {
-                s.in_waiting_writers = false
+        if let Some(i) = find(st, w.id) {
+            if let Some(s) = st.list[i].send {
+                if s.want_writable {
+                    return true
+                }
             }
         }
-        if waiting {
-            return true
-        }
-        let _ = list.swap_remove(mut st.waiting_writers, k)
     }
     false
 }
