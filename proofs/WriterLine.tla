@@ -1,0 +1,108 @@
+---------------------------- MODULE WriterLine ----------------------------
+\* The line that grants returned room (writers.hirsel), in units of half a packet.
+\* No room is granted twice, and every writer in line gets its turn.
+\* Places are relative to where a new stream starts, which keeps the states finite.
+\* Left out: the reserve for new streams, stream credit and shared slices.
+EXTENDS Naturals, Sequences, FiniteSets, TLC
+\* A Lazy stream may never use its turn. A Fresh one may be replaced by a new stream.
+\* Keeps: a stream that asks again while it waits keeps its place. FALSE breaks Served.
+CONSTANTS a, b, c, Lazy, Fresh, Window, Memory, Turn, Keeps
+VARIABLES held, owed, line, ahead, grant, offered, used, waits, due
+vars == <<held, owed, line, ahead, grant, offered, used, waits, due>>
+
+Min(x, y) == IF x < y THEN x ELSE y
+Max(x, y) == IF x > y THEN x ELSE y
+Less(x, y) == IF x > y THEN x - y ELSE 0
+S == {a, b, c}
+Wants == (a :> 3) @@ (b :> 3) @@ (c :> 1)
+Total(f) == f[a] + f[b] + f[c]
+None == [s \in S |-> 0]
+InLine(s) == \E k \in 1..Len(line) : line[k].id = s
+
+Init == /\ held = None /\ owed = 0 /\ line = <<>> /\ ahead = None /\ grant = None
+        /\ offered = {} /\ used = FALSE /\ waits = FALSE /\ due = FALSE
+
+\* turn_for
+TurnFor(want, n, cr, m, h) ==
+  LET share == Min(cr, m) \div n
+      g == Min(Min(Max(want, Turn), Max(share \div Turn, 1) * Turn), Min(cr, m))
+      least == IF h > 0 THEN Min(Turn, Min(Window, Memory) \div 2) ELSE 0
+  IN IF g = 0 \/ g < Min(least, want) THEN 0 ELSE g
+
+\* The loop of wake_writers: r is what it has done so far.
+RECURSIVE Serve(_, _, _)
+Serve(r, n, h) ==
+  IF r.line = <<>> \/ r.waits THEN r
+  ELSE LET w == Head(r.line)  g == TurnFor(w.want, n, r.c, r.m, h) IN
+    IF g = 0 THEN [r EXCEPT !.waits = TRUE]
+    ELSE Serve([r EXCEPT !.line = Tail(@), !.c = @ - g, !.m = @ - g, !.grant[w.id] = @ + g,
+                 !.offered = @ \cup {w.id},
+                 !.at = Max(@ + (g + n - 1) \div n, w.place)], n, h)
+
+\* wake_writers, after held and owed have become h and o.
+Wake(h, o) ==
+  LET kept == IF used THEN None ELSE grant
+      cr == Less(Window - o, Total(kept))
+      m == Less(Memory - Total(h), Total(kept))
+      expires(l, g) == Total(h) = 0 /\ l /= <<>> /\ Total(g) > 0
+  IN IF line = <<>> THEN
+       /\ waits' = FALSE /\ ahead' = None /\ grant' = kept /\ used' = FALSE /\ due' = FALSE
+       /\ UNCHANGED <<line, offered>>
+     ELSE IF cr = 0 \/ m = 0 THEN
+       /\ grant' = kept /\ used' = expires(line, kept) /\ due' = expires(line, kept)
+       /\ UNCHANGED <<line, offered, ahead, waits>>
+     ELSE \E r \in {Serve([line |-> line, c |-> cr, m |-> m, grant |-> kept, offered |-> offered,
+                           at |-> Turn, waits |-> FALSE], Len(line), Total(h))} :
+          LET d == r.at - Turn
+          IN /\ line' = [k \in 1..Len(r.line) |-> [r.line[k] EXCEPT !.place = Less(@, d)]]
+             /\ ahead' = [s \in S |-> Less(ahead[s], d)]
+             /\ grant' = r.grant /\ offered' = r.offered /\ waits' = r.waits
+             /\ used' = expires(r.line, r.grant) /\ due' = expires(r.line, r.grant)
+
+Ack(s) == /\ held[s] > 0
+          /\ held' = [held EXCEPT ![s] = @ - 1] /\ UNCHANGED owed
+          /\ Wake([held EXCEPT ![s] = @ - 1], owed)
+Credit == /\ owed > Total(held)
+          /\ owed' = owed - 1 /\ UNCHANGED held
+          /\ Wake(held, owed - 1)
+Timeout == /\ due /\ UNCHANGED <<held, owed>> /\ Wake(held, owed)
+
+\* write: writer_room, then end_turn. The caller may write whenever it likes.
+Without(s) == SelectSeq(line, LAMBDA w : w.id /= s)
+Insert(l, w) ==
+  LET at == Cardinality({k \in 1..Len(l) : l[k].place <= w.place})
+  IN SubSeq(l, 1, at) \o <<w>> \o SubSeq(l, at + 1, Len(l))
+Write(s) ==
+  LET want == Wants[s]
+      fc == Window - owed   fm == Memory - Total(held)
+      loose == IF waits THEN 0 ELSE Min(Less(fc, Total(grant)), Less(fm, Total(grant)))
+      n == Min(want, loose + grant[s])
+      alone == line = <<>> /\ Total(grant) = 0
+      fresh == IF alone THEN Turn ELSE ahead[s] + n
+      at == IF InLine(s) THEN CHOOSE k \in 1..Len(line) : line[k].id = s ELSE 0
+      place == IF Keeps /\ at > 0 THEN Min(fresh, line[at].place + n) ELSE fresh
+      rest == want - n
+  IN /\ held' = [held EXCEPT ![s] = @ + n] /\ owed' = owed + n
+     /\ used' = TRUE /\ offered' = offered \ {s}
+     /\ ahead' = IF alone THEN ahead ELSE [ahead EXCEPT ![s] = fresh]
+     /\ grant' = [grant EXCEPT ![s] = IF rest > 0 THEN 0 ELSE Less(@, n)]
+     /\ IF rest > 0
+        THEN /\ line' = IF Keeps /\ at > 0 /\ n = 0 THEN [line EXCEPT ![at].want = rest]
+                          ELSE Insert(Without(s), [id |-> s, place |-> place, want |-> rest])
+             /\ waits' = TRUE /\ due' = (due \/ Total(held) + n = 0)
+        ELSE UNCHANGED <<line, waits, due>>
+
+\* A new stream in the place of one that has finished.
+Reopen(s) == /\ s \in Fresh /\ ~InLine(s) /\ ahead[s] > 0
+             /\ ahead' = [ahead EXCEPT ![s] = 0]
+             /\ UNCHANGED <<held, owed, line, grant, offered, used, waits, due>>
+
+Next == (\E s \in S : Ack(s) \/ Write(s) \/ Reopen(s)) \/ Credit \/ Timeout
+Spec == /\ Init /\ [][Next]_vars /\ WF_vars(Credit) /\ WF_vars(Timeout)
+        /\ \A s \in S : WF_vars(Ack(s))
+        /\ \A s \in S \ Lazy : WF_vars(s \in offered /\ Write(s))
+
+OnceOnly == /\ Total(held) + Total(grant) <= Memory
+            /\ owed + Total(grant) <= Window
+Served == \A s \in S : InLine(s) ~> (~InLine(s))
+============================================================================

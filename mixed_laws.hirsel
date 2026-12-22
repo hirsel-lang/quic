@@ -80,8 +80,9 @@ fn mixed_server(take given: MixedEnd) -> () waits {
 }
 
 /// Queues all the bulk data that fits at every wake, and only then makes a 100-byte call every
-/// 4 ms. Returns the longest a call waited to be queued, and how many were never answered.
-fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
+/// 4 ms. Returns the longest a call waited to be queued, how many were never answered, and the
+/// longest a bulk stream went without queueing anything.
+fn mixed_client(take given: MixedEnd) -> (u64, u64, u64) waits {
     let mut end = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(50), endpoint_config(), list.new()))
     let c = result
@@ -102,6 +103,8 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
     let mut due = MIXED_CALLS_FROM
     let mut line: Option[quic.StreamId] = None
     let mut turn = 0u64
+    let mut gap = 0u64
+    let mut fed: List[u64] = list.new()
     while host.mono_ns(end.clock) < MIXED_END {
         let until = order.min(due, MIXED_END)
         result.unwrap(quic.drive(mut e, end.clock, mut end.socket, mut events, until))
@@ -111,6 +114,7 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
                 Connected(..) => {
                     for _ in 0u64 .. end.mix.bulk {
                         list.push(mut bulk, result.unwrap(quic.open(mut e, c, true)))
+                        list.push(mut fed, MIXED_CALLS_FROM)
                     }
                 },
                 Readable(s: s, ..) => {
@@ -128,8 +132,19 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
         list.clear(mut events)
         turn += 1
         for k in 0u64 .. list.len(bulk) {
-            let s = bulk[(turn + k) % list.len(bulk)]
-            while result.unwrap(quic.write(mut e, c, s, piece, false)) == list.len(piece) {}
+            let at = (turn + k) % list.len(bulk)
+            loop {
+                let n = result.unwrap(quic.write(mut e, c, bulk[at], piece, false))
+                if now >= MIXED_CALLS_FROM && now < MIXED_CALLS_END {
+                    gap = order.max(gap, now - fed[at])
+                    if n > 0 {
+                        fed[at] = now
+                    }
+                }
+                if n < list.len(piece) {
+                    break
+                }
+            }
         }
         while due <= now {
             if due < MIXED_CALLS_END {
@@ -173,10 +188,11 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
         }
         longest = order.max(longest, option.unwrap_or(call.written, MIXED_END) - call.due)
     }
-    (longest, unanswered)
+    (longest, unanswered, gap)
 }
 
-fn calls_beside(tasks: Tasks, mix: Mix) -> Relayed waits {
+/// What the relay saw, and the longest a bulk stream went without queueing anything.
+fn calls_beside(tasks: Tasks, mix: Mix) -> (Relayed, u64) waits {
     let mut config = std.sim.udp.defaults()
     config.delay_ns = BBR_HOP
     let (vnet, take port) = provide.net(bytes 1048576)
@@ -213,7 +229,7 @@ fn calls_beside(tasks: Tasks, mix: Mix) -> Relayed waits {
         mixed_server,
     )
     result.unwrap(task.join(take server))
-    let (longest, unanswered) = result.unwrap(task.join(take client))
+    let (longest, unanswered, gap) = result.unwrap(task.join(take client))
     let seen = result.unwrap(task.join(take relay))
     result.unwrap(task.join(take network))
     if unanswered > 0 || longest > MIXED_RTT {
@@ -221,7 +237,7 @@ fn calls_beside(tasks: Tasks, mix: Mix) -> Relayed waits {
             "beside \(mix.bulk) bulk streams \(unanswered) calls were lost and one waited \(longest) ns",
         )
     }
-    seen
+    (seen, gap)
 }
 
 /// bug: Bulk data takes the peer's credit or our send memory as fast as it comes back, and a small
@@ -275,13 +291,18 @@ fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
 }
 
 /// bug: Streams waiting for send memory or credit are given room in pieces smaller than a packet,
-/// and every piece leaves in a packet of its own. Or a new stream waits for all of them in turn.
+/// and every piece leaves in a packet of its own. Or a new stream waits for all of them in turn. Or
+/// a stream that asks again while it waits goes to the back of the line.
 /// oracle: RFC 1122 §4.2.3.4: a sender with more to send waits for a full packet, 1200 bytes here.
-/// The calls and the end of a window may fall short, 5% on average.
+/// The calls and the end of a window may fall short, 5% on average. The allowance comes back once a
+/// round trip, so every stream has had a packet's worth after that many round trips and one more.
 @test
 fn waiting_writers_fill_packets(tasks: Tasks) -> Result[(), ()] waits {
     for (bulk, window, send_bytes) in [(8u64, 256 * KIB, 32 * KIB), (64u64, 32 * KIB, 512 * KIB)] {
-        let seen = calls_beside(
+        let (
+            seen,
+            gap,
+        ) = calls_beside(
             tasks,
             Mix(
                 one_stream: false,
@@ -297,6 +318,10 @@ fn waiting_writers_fill_packets(tasks: Tasks) -> Result[(), ()] waits {
         let mean = seen.bytes / seen.packets
         if mean < 1140 {
             fail("\(bulk) streams filled \(mean) of 1200 bytes")
+        }
+        let round = bulk * 1200 * MIXED_RTT / order.min(window, send_bytes)
+        if gap > round + MIXED_RTT {
+            fail("one of \(bulk) streams waited \(gap) ns and a round takes \(round) ns")
         }
     }
     Ok(())

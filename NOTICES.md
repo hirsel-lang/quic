@@ -13,3 +13,7 @@ RFC 9000 §4.5 covers final stream size. The law `rfc9000_final_size_traces` rep
 The model in `proofs/StreamEnd.tla` emits the expected traces with TLC 1.7.4
 (tla2tools.jar SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
 From `proofs` run `java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 StreamEnd`.
+
+The model in `proofs/WriterLine.tla` covers the line in `writers.hirsel`: no room is granted twice, and every
+waiting stream gets its turn. From `proofs` run
+`java -cp /path/to/tla2tools.jar tlc2.TLC -workers 8 -lncheck final WriterLine`.
