@@ -12,7 +12,7 @@ cannot decrypt without a key log come back `unsupported` from the runner; Hirsel
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
 run_endpoint.sh declines (exit 127) are `unsupported` too.
 
-Three peer faults fail a cell when the simulator drops the wrong packets. All still count
+Five peer faults fail a cell when the simulator drops the wrong packets. All still count
 as failures, because the saved traces cannot tell them from a fault of ours: without keys, a
 lost CONNECTION_CLOSE looks like msquic's lost challenge, and no trace shows why a peer
 stopped sending.
@@ -31,6 +31,14 @@ stopped sending.
   even the ACK of our PING, and its PTO probes only Handshake, so the handshake idles
   out. RFC 9002 §7 exempts ACK-only packets from congestion control and RFC 9000 §13.2.1
   requires that ACK at once.
+- quinn server, `rebind-port` and `rebind-addr`: its first PATH_CHALLENGE to the new address
+  leaves in a 1,452-byte datagram. If that is lost and the client's ACKs since the rebind add
+  up to under 484 bytes, three times what arrived (RFC 9000 §8.1) does not allow a second.
+  It then returns to the old address, which the simulator no longer delivers to. An early
+  rebind does this, while ACKs are still short.
+- quiche server, `handshakecorruption`: with five ServerHellos lost it never sent another,
+  though ACKs of later Initial packets showed the loss and it still acknowledged our PINGs.
+  RFC 9000 §13.3 requires lost CRYPTO data to be sent again.
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool

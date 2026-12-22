@@ -345,7 +345,12 @@ fn uncertain_copy(mut st: Streams, f: SentFrame) {
     if let Data(stream: id, offset: offset, len: len, ..) = f {
         if let Some(i) = find(st, id) {
             if let Some(mut s) = st.list[i].send {
-                s.uncertain_end = order.max(s.uncertain_end, offset + len)
+                if offset + len > s.floor {
+                    start_repair(mut s)
+                }
+                if let Some(mut r) = s.repair {
+                    r.uncertain_end = order.max(r.uncertain_end, offset + len)
+                }
             }
         }
     }
@@ -364,14 +369,19 @@ fn new_stream_bytes(st: Streams, f: SentFrame) -> u64 {
         if let Some(_) = s.reset {
             return 0
         }
-        let start = order.max(offset, order.max(s.floor, s.uncertain_end))
+        let mut start = order.max(offset, s.floor)
+        if let Some(r) = s.repair {
+            start = order.max(start, r.uncertain_end)
+        }
         let end = order.min(offset + len, s.written)
         let mut fresh = int.saturating_sub(end, start)
-        for run in s.acked {
-            if run.start >= end {
-                break
+        if let Some(r) = s.repair {
+            for run in r.acked {
+                if run.start >= end {
+                    break
+                }
+                fresh -= int.saturating_sub(order.min(run.end, end), order.max(run.start, start))
             }
-            fresh -= int.saturating_sub(order.min(run.end, end), order.max(run.start, start))
         }
         return fresh
     }

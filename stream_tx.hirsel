@@ -22,17 +22,35 @@ fn reset_send(mut s: Send, code: u64, reliable: u64) -> (u64, u64) {
     list.truncate(mut s.pieces, n)
     s.held -= freed
     freed += free_pieces(mut s, s.floor)
-    trim_runs_above(mut s.resend, reliable)
+    if let Some(mut r) = s.repair {
+        trim_runs_above(mut r.resend, reliable)
+    }
     s.fin = false
     s.fin_pending = false
-    s.reset = Some(StreamReset(code: code, reliable: reliable, final_size: final_size))
+    s.reset = Some(box.new(StreamReset(code: code, reliable: reliable, final_size: final_size)))
     s.reset_pending = true
     s.want_writable = false
     (freed, refunded)
 }
 
+/// The first range to send again, and whether it is the only one.
+fn first_resend(s: Send) -> Option[(Run, bool)] noalloc {
+    if !owes_resend(s) {
+        return None
+    }
+    let r = s.repair?
+    Some((r.resend[0], list.len(r.resend) == 1))
+}
+
+fn owes_resend(s: Send) -> bool noalloc {
+    if let Some(r) = s.repair {
+        return !list.is_empty(r.resend)
+    }
+    false
+}
+
 fn has_work(s: Send) -> bool noalloc {
-    list.len(s.resend) > 0 || s.written > s.next || (s.fin_pending && s.next == s.written)
+    owes_resend(s) || s.written > s.next || (s.fin_pending && s.next == s.written)
 }
 
 /// Lowest priority tuple first, followed by the earlier turn (QUIC-1).
@@ -186,16 +204,11 @@ fn write_frame_from(
     mut payload: Bytes,
     mut frames: List[SentFrame],
 ) -> bool {
-    let retransmit = list.len(s.resend) > 0
-    let offset = if retransmit {
-        s.resend[0].start
-    } else {
-        s.next
-    }
-    let ready = if retransmit {
-        s.resend[0].end - s.resend[0].start
-    } else {
-        headroom(s.written, s.next)
+    let again = first_resend(s)
+    let retransmit = option.is_some(again)
+    let (offset, ready, last) = match again {
+        Some((run, only)) => (run.start, run.end - run.start, only),
+        None => (s.next, headroom(s.written, s.next), true),
     }
     let fixed = if offset == 0 {
         1 + varint_width(id)
@@ -212,7 +225,6 @@ fn write_frame_from(
         with_length - 2
     }
     let len = order.min(order.min(ready, data_room), STREAM_FRAME_MAX)
-    let last = !retransmit || list.len(s.resend) == 1
     let fin = s.fin_pending
         && last
         && offset + len == s.written
@@ -235,9 +247,8 @@ fn write_frame_from(
     let _ = codec.write_varint(mut payload, len)
     copy_stream(s, offset, len, mut payload)
     if retransmit {
-        s.resend[0].start += len
-        if s.resend[0].start == s.resend[0].end {
-            trim_runs_below(mut s.resend, s.resend[0].end)
+        if let Some(mut r) = s.repair {
+            trim_runs_below(mut r.resend, offset + len)
         }
     } else {
         s.next += len
@@ -637,30 +648,36 @@ fn ack_frame(
         match f {
             Data(offset: offset, len: len, fin: fin, ..) => {
                 let end = order.min(offset + len, s.written)
-                if list.len(s.resend) > 0 {
-                    remove_run(mut s.resend, offset, end)
+                let from = s.floor
+                let mut floor = from
+                if offset <= from {
+                    floor = order.max(from, end)
+                } else if end > from {
+                    start_repair(mut s)
                 }
-                let mut floor = s.floor
-                if end > floor {
-                    if offset <= floor {
-                        floor = end
-                    } else {
-                        add_run(mut s.acked, offset, end)
+                if let Some(mut r) = s.repair {
+                    if !list.is_empty(r.resend) {
+                        remove_run(mut r.resend, offset, end)
+                    }
+                    if offset > from {
+                        add_run(mut r.acked, offset, end)
+                    }
+                    let mut k = 0u64
+                    while k < list.len(r.acked) && r.acked[k].start <= floor {
+                        floor = order.max(floor, r.acked[k].end)
+                        k += 1
+                    }
+                    if k > 0 {
+                        trim_runs_below(mut r.acked, floor)
+                    }
+                    if !list.is_empty(r.resend) && r.resend[0].start < floor {
+                        trim_runs_below(mut r.resend, floor)
                     }
                 }
-                let mut k = 0u64
-                while k < list.len(s.acked) && s.acked[k].start <= floor {
-                    floor = order.max(floor, s.acked[k].end)
-                    k += 1
-                }
-                if k > 0 || (list.len(s.acked) > 0 && s.acked[0].start < floor) {
-                    trim_runs_below(mut s.acked, floor)
-                }
-                if list.len(s.resend) > 0 && s.resend[0].start < floor {
-                    trim_runs_below(mut s.resend, floor)
-                }
-                let from = s.floor
                 s.floor = floor
+                if floor == s.next {
+                    s.repair = None
+                }
                 freed = free_pieces(mut s, from)
                 if fin {
                     s.fin_acked = true
@@ -1093,9 +1110,15 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
                     if let Some(x) = s.reset {
                         end = order.min(end, x.reliable)
                     }
-                    add_run(mut s.resend, order.max(offset, s.floor), end)
-                    for r in s.acked {
-                        remove_run(mut s.resend, r.start, r.end)
+                    let from = order.max(offset, s.floor)
+                    if end > from {
+                        start_repair(mut s)
+                    }
+                    if let Some(mut r) = s.repair {
+                        add_run(mut r.resend, from, end)
+                        for run in r.acked {
+                            remove_run(mut r.resend, run.start, run.end)
+                        }
                     }
                     if fin && s.fin && !s.fin_acked {
                         s.fin_pending = true

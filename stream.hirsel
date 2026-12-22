@@ -60,6 +60,13 @@ type StreamReset {
     final_size: u64
 }
 
+/// What loss and reordering leave on a send stream until every byte sent is settled.
+type Repair {
+    resend: List[Run],
+    acked: List[Run],
+    uncertain_end: u64
+}
+
 type Recv {
     early_data: bool,
     base: u64,
@@ -69,7 +76,7 @@ type Recv {
     highest: u64,
     limit: u64,
     final_size: Option[u64],
-    reset: Option[StreamReset],
+    reset: Option[Box[StreamReset]],
     stop: Option[u64],
     stop_pending: bool,
     limit_pending: bool
@@ -85,17 +92,15 @@ type Send {
     next: u64,
     /// Highest end offset transmitted in a committed batch.
     sent: u64,
-    uncertain_end: u64,
     /// Highest end offset in the outstanding batch, until commit or abandonment.
     staged_end: u64,
-    resend: List[Run],
-    acked: List[Run],
+    repair: Option[Box[Repair]],
     floor: u64,
     credit: u64,
     fin: bool,
     fin_pending: bool,
     fin_acked: bool,
-    reset: Option[StreamReset],
+    reset: Option[Box[StreamReset]],
     reset_pending: bool,
     reset_acked: bool,
     want_writable: bool,
@@ -454,10 +459,8 @@ fn new_send(credit: u64) -> Send {
         written: 0,
         next: 0,
         sent: 0,
-        uncertain_end: 0,
         staged_end: 0,
-        resend: list.new(),
-        acked: list.new(),
+        repair: None,
         floor: 0,
         credit: credit,
         fin: false,
@@ -474,6 +477,12 @@ fn new_send(credit: u64) -> Send {
         priority: initial_priority,
         turn: 0,
     )
+}
+
+fn start_repair(mut s: Send) {
+    if option.is_none(s.repair) {
+        s.repair = Some(box.new(Repair(resend: list.new(), acked: list.new(), uncertain_end: 0)))
+    }
 }
 
 /// Create a stream record. Locally opened bidi streams take the peer's bidi_remote credit,

@@ -189,7 +189,7 @@ fn receive_reset(
             return Error(Wire(0x03, frame))
         }
         consumed = used
-        let previous: Option[StreamReset] = clone(r.reset)
+        let previous: Option[Box[StreamReset]] = clone(r.reset)
         match previous {
             Some(prev) => {
                 if prev.code != code {
@@ -200,18 +200,17 @@ fn receive_reset(
                     trim_runs_above(mut r.runs, reliable)
                     release_pages_from(mut st.pool, mut r, reliable)
                     r
-                        .reset = Some(StreamReset(
-                        code: code,
-                        reliable: reliable,
-                        final_size: final_size,
-                    ))
+                        .reset = Some(box
+                        .new(StreamReset(code: code, reliable: reliable, final_size: final_size)))
                 }
             },
             None => {
                 release = final_size - order.max(r.read, reliable)
                 trim_runs_above(mut r.runs, reliable)
                 release_pages_from(mut st.pool, mut r, reliable)
-                r.reset = Some(StreamReset(code: code, reliable: reliable, final_size: final_size))
+                r
+                    .reset = Some(box
+                    .new(StreamReset(code: code, reliable: reliable, final_size: final_size)))
                 r.final_size = Some(final_size)
                 report = true
             },
