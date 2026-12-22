@@ -1032,9 +1032,38 @@ fn unread_streams_leave_credit(window: u64, stream_window: u64, blockers: u64, b
     }
 }
 
+/// Read a full window in two uneven parts. The second part is owed to the peer too, up to the
+/// eighth a receiver may hold back.
+fn a_read_window_returns(window: u64) {
+    let mut server = stream_server(stream_transport(window, window, 64 * KIB))
+    let mut client = qs3_client()
+    let limits = stream_transport(64 * KIB, 16 * KIB, 4 * window)
+    let (c, s) = handshake_pair(mut client, mut server, take limits)
+    let data = pattern(window, 5)
+    let mut now = MS
+    let id = result.unwrap(quic.open(mut client, c, true))
+    if result.unwrap(quic.write(mut client, c, id, data, false)) != window {
+        fail("the first window was not writable")
+    }
+    deliver_until(mut client, mut server, s, id, window, mut now)
+    for part in [window / 2 + 1, window / 2 - 1] {
+        let mut into: Bytes = list.with_capacity(part)
+        let _ = result.unwrap(quic.read(mut server, s, id, mut into))
+        if list.len(into) != part {
+            fail("the window did not arrive whole")
+        }
+        deliver_until(mut client, mut server, s, id, window, mut now)
+    }
+    let room = result.unwrap(quic.write(mut client, c, id, data, false))
+    if room < window - window / 8 {
+        fail("the peer may send \(room) of \(window) bytes when nothing is unread")
+    }
+}
+
 /// bug: A peer, or our own writer, can make a connection hold more than its credit or
 /// send_bytes. A blocked open can fail to notify the peer, including after abandoning a poll.
-/// Streams nobody reads can hold back the credit a stream being read has earned.
+/// Streams nobody reads can hold back the credit a stream being read has earned. The end of a
+/// burst can leave half a window owed for a round trip.
 /// oracle: QUIC-9 and QUIC-5 bounds with the configured windows and QUIC-1 commit rules.
 /// RFC 9000 §4.1 defines FLOW_CONTROL_ERROR and §19.14 defines STREAMS_BLOCKED. Under §4.2
 /// a receiver may not leave a sender blocked while it has credit to give.
@@ -1050,8 +1079,9 @@ fn flow_control_bounds_memory() -> Result[(), ()] {
     unread_streams_leave_credit(2 * KIB, 512, 3, 0)
     unread_streams_leave_credit(KIB, 256, 3, 0)
     // The last unread stream takes the remaining credit after the final read.
-    unread_streams_leave_credit(4096 * KIB, 2048 * KIB, 2, 900 * KIB)
+    unread_streams_leave_credit(4096 * KIB, 2048 * KIB, 2, 500 * KIB)
     unread_streams_leave_credit(2 * KIB, KIB, 2, 450)
+    a_read_window_returns(64 * KIB)
     send_bound()
     Ok(())
 }

@@ -84,7 +84,8 @@ fn receive_stream(
         return Ok(None)
     }
     let end = offset + list.len(data)
-    let room = st.max_data - st.consumed
+    let connection_max = st.max_data
+    let mut consumed = st.consumed
     let gaps = st.max_gaps
     let mut grow = 0u64
     let mut readable = false
@@ -98,15 +99,16 @@ fn receive_stream(
         if fin && end < r.highest {
             return Error(Wire(0x06, frame))
         }
-        if end > r.limit {
-            return Error(Wire(0x03, frame))
-        }
         if end > r.highest {
             grow = end - r.highest
         }
-        if grow > room {
+        let Some(highest) = use_credit(r.limit, r.highest, grow) else {
             return Error(Wire(0x03, frame))
         }
+        let Some(used) = use_credit(connection_max, consumed, grow) else {
+            return Error(Wire(0x03, frame))
+        }
+        consumed = used
         let keep = match r.reset {
             Some(x) => order.min(end, x.reliable),
             None => end,
@@ -125,7 +127,7 @@ fn receive_stream(
             add_run(mut r.runs, from, keep)
             readable = contiguous(r) > before
         }
-        r.highest = order.max(r.highest, end)
+        r.highest = highest
         r.early_data = r.early_data || (st.receiving_early && (keep > from || fin))
         early_data = r.early_data
         if fin {
@@ -137,7 +139,7 @@ fn receive_stream(
     } else {
         return Error(Wire(0x05, frame))
     }
-    st.consumed += grow
+    st.consumed = consumed
     if grow > 0 {
         raise_connection_credit(mut st)
     }
@@ -166,8 +168,8 @@ fn receive_reset(
     let Some(i) = peer_stream(mut st, id, frame, handle, mut events)? else {
         return Ok(())
     }
-    let room = st.max_data - st.consumed
-    let mut grow = 0u64
+    let connection_max = st.max_data
+    let mut consumed = st.consumed
     let mut release = 0u64
     let mut report = false
     if let Some(mut r) = st.list[i].recv {
@@ -179,13 +181,14 @@ fn receive_reset(
                 return Error(Wire(0x06, frame))
             }
         }
-        if final_size > r.limit {
+        let grow = final_size - r.highest
+        let Some(highest) = use_credit(r.limit, r.highest, grow) else {
             return Error(Wire(0x03, frame))
         }
-        grow = final_size - r.highest
-        if grow > room {
+        let Some(used) = use_credit(connection_max, consumed, grow) else {
             return Error(Wire(0x03, frame))
         }
+        consumed = used
         let previous: Option[StreamReset] = clone(r.reset)
         match previous {
             Some(prev) => {
@@ -213,11 +216,11 @@ fn receive_reset(
                 report = true
             },
         }
-        r.highest = final_size
+        r.highest = highest
     } else {
         return Error(Wire(0x05, frame))
     }
-    st.consumed += grow
+    st.consumed = consumed
     list.push(mut st.retire_candidates, id)
     release_data(mut st, release)
     if report {
