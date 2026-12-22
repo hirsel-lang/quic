@@ -1079,6 +1079,59 @@ fn client_opens_handshake_packets_that_overtook_the_server_hello() -> Result[(),
     Ok(())
 }
 
+/// bug: a server sends a Handshake packet between the two Initial packets of a post-quantum
+/// ServerHello. A client that drops it reports it lost, and the server's rate collapses.
+/// oracle: RFC 9000 §12.2: a receiver may discard a packet whose keys it does not have yet,
+/// and the Handshake keys need the whole ServerHello (RFC 9001 §5.1).
+@test
+fn no_handshake_packet_leaves_before_the_whole_server_hello(random: Random) -> Result[(), ()] {
+    let policy = pq_policy(BridgeHybrid1)
+    let mut mutual = long_idle()
+    mutual.client_pins = Some(cert_pin(rotated_digest()))
+    let mut server = result
+        .unwrap(quic.endpoint(
+        random,
+        endpoint_config(),
+        serving(p256_identity(false), take mutual),
+    ))
+    result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
+    let mut client = result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
+    let _ = result
+        .unwrap(quic.connect_with_policy(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        Some(p256_identity_for(true, "sign(p256)")),
+        long_idle(),
+        None,
+        None,
+        false,
+        policy,
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    deliver_each(mut server, mut at_server, CLIENT_ADDR, drain_datagrams(mut client, 0), 10 * MS)
+    let mut hellos = 0u64
+    let mut handshakes = 0u64
+    for d in drain_datagrams(mut server, 10 * MS) {
+        let (_, cut) = kind_bytes(d, Initial)
+        if cut > 0 {
+            if handshakes > 0 {
+                fail("a Handshake packet left before the last packet of the ServerHello")
+            }
+            hellos += 1
+        }
+        if cut < list.len(d) {
+            handshakes += 1
+        }
+    }
+    if hellos < 2 || handshakes == 0 {
+        fail("the server's first flight lacked a split ServerHello or its Handshake packets")
+    }
+    Ok(())
+}
+
 /// bug: a server forgets the connection ID its client first chose once the handshake
 /// completes, so a late copy of the client's Initial is answered as a new attempt.
 /// oracle: RFC 9000 §7.2: that connection ID keeps naming this connection, whose Initial

@@ -438,6 +438,17 @@ fn staged_connection(
         // RFC 9001 §4.9.1: a client's first Handshake packet ends its Initial space, so
         // no Initial packet follows a coalesced Handshake one.
         let initial_over = level == 0 && followed && !server
+        // A peer may drop a Handshake packet that arrives before the whole ServerHello, so none
+        // leaves while part of the ServerHello has yet to be sent.
+        if level == 0 && server && list.len(staged) > before_staged {
+            if let Packet(packet: p, ..) = staged[before_staged] {
+                let sent = order.max(p.crypto_end, c.initial.crypto_committed)
+                if p.crypto_end > p.crypto_at && sent < list.len(c.initial.crypto_out) {
+                    recovery.set_app_limited(mut c.recovery, limited)
+                    return true
+                }
+            }
+        }
         let again = (probed < level_probes && eliciting && !initial_over)
             || (level == 2 && more && send)
         if again {

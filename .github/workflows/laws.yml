@@ -168,6 +168,7 @@ jobs:
         hirsel.ai/quic@1/laws/varint_and_packet_number_vectors
         hirsel.ai/quic@1/laws/zero_rtt_replay_is_issuer_local
         hirsel.ai/quic@1/laws/client_opens_handshake_packets_that_overtook_the_server_hello
+        hirsel.ai/quic@1/laws/no_handshake_packet_leaves_before_the_whole_server_hello
         hirsel.ai/quic@1/laws/late_copy_of_the_first_initial_is_not_a_new_attempt
       floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":139}'
       corpus: |-
