@@ -328,6 +328,7 @@ pub opaque type Connection {
     path0_closed: bool,
     /// What path 0 left unanswered.
     path0_silence: Option[Silence],
+    path0_heard_at: u64,
     qlog: Option[Qlog]
 }
 
@@ -498,6 +499,7 @@ fn new_connection(
         path_cids: list.new(),
         path0_closed: false,
         path0_silence: None,
+        path0_heard_at: 0,
         qlog: None,
     )
     refresh_idle(mut c, now)

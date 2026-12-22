@@ -4,16 +4,15 @@
 
 /// One path past path 0. `opened_by_peer` paths stay under the anti-amplification limit
 /// until validated (RFC 9000 §8.2 and §9.3).
-/// This end has heard nothing on a path since it sent at `since`. At `until` the path has
-/// failed, if another can take over. `asked` once the others were asked for a sign of life.
+/// This end has heard nothing on a path since it sent there. At `until` it asks the others
+/// for a sign of life, and once one answers the path has failed.
 type Silence: key {
-    since: u64,
     until: u64,
-    asked: bool
+    asked: Option[u64]
 }
 
 fn silence_from(now: u64, wait: u64) -> Silence {
-    Silence(since: now, until: deadline_after(now, wait), asked: false)
+    Silence(until: deadline_after(now, wait), asked: None)
 }
 
 type ExtraPath {
@@ -269,6 +268,7 @@ fn take_route(mut c: Connection, id: u32) {
 fn path_heard(mut c: Connection, now: u64) {
     if c.rx_path == 0 {
         c.path0_silence = None
+        c.path0_heard_at = now
         return
     }
     let Some(i) = path_index(c, c.rx_path) else {
@@ -323,15 +323,15 @@ fn usable_without(c: Connection, id: u32) -> bool noalloc {
     false
 }
 
-/// Whether path `id` may be given up for a silence that began at `since`. Both ends can lose
-/// every path at once and each blame its own route, so while no path 0 stands behind it,
-/// another path must have been heard since. Path 0 itself always needs that proof.
-fn outlived(c: Connection, id: u32, since: u64) -> bool noalloc {
-    if id != 0 && !c.path0_closed {
+/// Whether another path was heard since this end asked at `asked`. One heard shortly before
+/// proves nothing: an outage ends every path at once, and each end would then give up a
+/// different one.
+fn outlived(c: Connection, id: u32, asked: u64) -> bool noalloc {
+    if id != 0 && !c.path0_closed && c.path0_heard_at > asked {
         return true
     }
     for p in c.paths {
-        if p.id != id && p.closing == None && p.validated && p.heard_at > since {
+        if p.id != id && p.closing == None && p.validated && p.heard_at > asked {
             return true
         }
     }
@@ -341,8 +341,10 @@ fn outlived(c: Connection, id: u32, since: u64) -> bool noalloc {
 /// When the silence of path `id` next needs work: to give it up, or to ask the others once.
 fn silence_deadline(c: Connection, id: u32, silence: Option[Silence]) -> Option[u64] noalloc {
     let s = silence?
-    if s.asked && !outlived(c, id, s.since) {
-        return None
+    if let Some(at) = s.asked {
+        if !outlived(c, id, at) {
+            return None
+        }
     }
     Some(s.until)
 }
@@ -356,6 +358,9 @@ fn path_zero_deadline(c: Connection) -> Option[u64] noalloc {
 
 /// Owe a PING on every validated path but `id`.
 fn ask_other_paths(mut c: Connection, id: u32) {
+    if id != 0 && !c.path0_closed {
+        c.application.ping_owed = true
+    }
     for i in 0u64 .. list.len(c.paths) {
         if c.paths[i].id != id && c.paths[i].validated && c.paths[i].closing == None {
             c.paths[i].space.ping_owed = true
@@ -1267,8 +1272,8 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
     let mut queued = false
     if due(path_zero_deadline(c), now) {
         if let Some(mut s) = c.path0_silence {
-            if !outlived(c, 0, s.since) {
-                s.asked = true
+            if s.asked == None {
+                s.asked = Some(now)
                 c.path0_silence = Some(s)
                 ask_other_paths(mut c, 0)
             } else if abandon_failed(mut c, 0) {
@@ -1306,8 +1311,8 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
         let id = c.paths[i].id
         if c.paths[i].validated && due(silence_deadline(c, id, c.paths[i].silence), now) {
             if let Some(mut s) = c.paths[i].silence {
-                if !outlived(c, id, s.since) {
-                    s.asked = true
+                if s.asked == None {
+                    s.asked = Some(now)
                     c.paths[i].silence = Some(s)
                     ask_other_paths(mut c, id)
                 } else {

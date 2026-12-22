@@ -858,13 +858,17 @@ fn silent_path_is_given_up_and_an_idle_one_kept(random: Random) -> Result[(), ()
     for silent in [1u32, 0u32] {
         silence_path(random, silent)
     }
+    let returns: List[Option[u32]] = [None, Some(0), Some(1)]
     for route in [1u32, 0u32] {
-        silence_all(random, route)
+        for back in returns {
+            silence_all(random, route, back)
+        }
     }
     Ok(())
 }
 
-fn silence_all(random: Random, route: u32) {
+/// Every path goes at once. All of them return, or only `back`.
+fn silence_all(random: Random, route: u32, back: Option[u32]) {
     let mut net = open_net()
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
@@ -901,8 +905,8 @@ fn silence_all(random: Random, route: u32) {
     net.cut_main = true
     net.cut_alt = true
     t = run_for(mut client, mut server, mut net, t, 170, 100 * MS, mut at_client, mut at_server)
-    net.cut_main = false
-    net.cut_alt = false
+    net.cut_main = back == Some(1)
+    net.cut_alt = back == Some(0)
     let mut at_s: Bytes = list.with_capacity(MP_ROUND)
     let mut at_c: Bytes = list.with_capacity(MP_ROUND)
     for _ in 0u64 .. 80 {
