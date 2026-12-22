@@ -1,7 +1,7 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). Version 1.9.32 requires Hirsel 0.6.0.
+(RFC 9001) and loss recovery (RFC 9002). Version 1.9.33 requires Hirsel 0.6.0.
 
 The `vendor` store contains the locked bitpack, multipath and path_keys packages.
 Use `--frozen --package-store vendor` to build offline.

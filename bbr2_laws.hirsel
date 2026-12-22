@@ -32,18 +32,25 @@ fn bbr_test_send(mut socket: UdpSocket, to: Addr, wire: Bytes, ecn: u8) waits {
     }
 }
 
-fn bbr_relay(take plan: BbrTestEnd) -> u64 waits {
+/// What the bottleneck saw: its longest queue, and the client's datagrams of more than 100 bytes.
+type Relayed: key {
+    backlog: u64,
+    packets: u64,
+    bytes: u64
+}
+
+fn bbr_relay(take plan: BbrTestEnd) -> Relayed waits {
     let BbrTestEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut depart = 0u64
-    let mut max_backlog = 0u64
+    let mut seen = Relayed(backlog: 0, packets: 0, bytes: 0)
     let mut waiting: List[BbrTestDatagram] = list.new()
     let mut buf: Bytes = list.with_capacity(64 * 1536)
     let mut packets: List[UdpPacket] = list.with_capacity(64)
     loop {
         let now = host.mono_ns(clock)
         if now >= BBR_END {
-            return max_backlog
+            return seen
         }
         let mut wake = BBR_END
         while list.len(waiting) > 0 {
@@ -70,7 +77,11 @@ fn bbr_relay(take plan: BbrTestEnd) -> u64 waits {
             let wire = list.slice(buf, start, start + len)
             if peer == SIM_CLIENT {
                 depart = order.max(depart, at) + len * 1000000000 / BBR_RATE
-                max_backlog = order.max(max_backlog, (depart - at) * BBR_RATE / 1000000000)
+                seen.backlog = order.max(seen.backlog, (depart - at) * BBR_RATE / 1000000000)
+                if len > 100 {
+                    seen.packets += 1
+                    seen.bytes += len
+                }
                 list.push(mut waiting, BbrTestDatagram(at: depart, ecn: ecn, wire: clone(wire)))
             } else if peer == SIM_SERVER {
                 bbr_test_send(mut socket, SIM_CLIENT, wire, ecn)
@@ -188,7 +199,7 @@ fn bbr2_fills_simulated_bottleneck(tasks: Tasks) -> Result[(), ()] waits {
     )
     let delivered = result.unwrap(task.join(take server))
     result.unwrap(task.join(take client))
-    let queue = result.unwrap(task.join(take relay))
+    let queue = result.unwrap(task.join(take relay)).backlog
     result.unwrap(task.join(take network))
     let expected = BBR_RATE * (BBR_END - BBR_MEASURE) / 1000000000
     if delivered < expected * 9 / 10 || delivered > expected * 11 / 10 {

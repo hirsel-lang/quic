@@ -176,7 +176,7 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
     (longest, unanswered)
 }
 
-fn calls_beside(tasks: Tasks, mix: Mix) waits {
+fn calls_beside(tasks: Tasks, mix: Mix) -> Relayed waits {
     let mut config = std.sim.udp.defaults()
     config.delay_ns = BBR_HOP
     let (vnet, take port) = provide.net(bytes 1048576)
@@ -214,13 +214,14 @@ fn calls_beside(tasks: Tasks, mix: Mix) waits {
     )
     result.unwrap(task.join(take server))
     let (longest, unanswered) = result.unwrap(task.join(take client))
-    let _ = result.unwrap(task.join(take relay))
+    let seen = result.unwrap(task.join(take relay))
     result.unwrap(task.join(take network))
     if unanswered > 0 || longest > MIXED_RTT {
         fail(
             "beside \(mix.bulk) bulk streams \(unanswered) calls were lost and one waited \(longest) ns",
         )
     }
+    seen
 }
 
 /// bug: Bulk data takes the peer's credit or our send memory as fast as it comes back, and a small
@@ -255,7 +256,7 @@ fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
             send_bytes: 512 * KIB,
         )
         for mix in [small, wide] {
-            calls_beside(tasks, mix)
+            let _ = calls_beside(tasks, mix)
         }
     }
     // A message that needs more memory than one acknowledgement frees.
@@ -269,6 +270,34 @@ fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
         stream_window: 256 * KIB,
         send_bytes: 64 * KIB,
     )
-    calls_beside(tasks, slices)
+    let _ = calls_beside(tasks, slices)
+    Ok(())
+}
+
+/// bug: Streams waiting for send memory or credit are given room in pieces smaller than a packet,
+/// and every piece leaves in a packet of its own. Or a new stream waits for all of them in turn.
+/// oracle: RFC 1122 §4.2.3.4: a sender with more to send waits for a full packet, 1200 bytes here.
+/// The calls and the end of a window may fall short, 5% on average.
+@test
+fn waiting_writers_fill_packets(tasks: Tasks) -> Result[(), ()] waits {
+    for (bulk, window, send_bytes) in [(8u64, 256 * KIB, 32 * KIB), (64u64, 32 * KIB, 512 * KIB)] {
+        let seen = calls_beside(
+            tasks,
+            Mix(
+                one_stream: false,
+                every: 100 * MS,
+                kept: 0,
+                bulk,
+                piece: 16 * KIB,
+                window,
+                stream_window: window,
+                send_bytes,
+            ),
+        )
+        let mean = seen.bytes / seen.packets
+        if mean < 1140 {
+            fail("\(bulk) streams filled \(mean) of 1200 bytes")
+        }
+    }
     Ok(())
 }

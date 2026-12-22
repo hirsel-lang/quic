@@ -494,6 +494,7 @@ fn fill_streams(
         return false
     }
     control_frames(mut st, is_confirmed, cap, mut payload, mut frames)
+    st.packet_room = order.max(LEAST_TURN, headroom(cap, list.len(payload)))
     let mut preferred: Option[u64] = None
     while cap - list.len(payload) >= 3 {
         let stream = if data {

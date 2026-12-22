@@ -219,6 +219,8 @@ type Streams {
     /// The sums of `grants`.
     granted_credit: u64,
     granted_memory: u64,
+    /// What the last full packet had for stream frames.
+    packet_room: u64,
     grants_used: bool,
     /// Somebody in line could write if there were room.
     line_waits: bool,
@@ -314,6 +316,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         line_place: 0,
         granted_credit: 0,
         granted_memory: 0,
+        packet_room: LEAST_TURN,
         grants_used: false,
         line_waits: false,
         retire_candidates: list.new(),
