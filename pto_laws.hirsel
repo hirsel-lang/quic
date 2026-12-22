@@ -1081,8 +1081,10 @@ fn client_opens_handshake_packets_that_overtook_the_server_hello() -> Result[(),
 
 /// bug: a server sends a Handshake packet between the two Initial packets of a post-quantum
 /// ServerHello. A client that drops it reports it lost, and the server's rate collapses.
+/// Or, holding that packet back, the server ends its batch and leaves out other clients.
 /// oracle: RFC 9000 §12.2: a receiver may discard a packet whose keys it does not have yet,
-/// and the Handshake keys need the whole ServerHello (RFC 9001 §5.1).
+/// and the Handshake keys need the whole ServerHello (RFC 9001 §5.1). The first batch has
+/// room for eight datagrams and two clients to answer.
 @test
 fn no_handshake_packet_leaves_before_the_whole_server_hello(random: Random) -> Result[(), ()] {
     let policy = pq_policy(BridgeHybrid1)
@@ -1095,39 +1097,54 @@ fn no_handshake_packet_leaves_before_the_whole_server_hello(random: Random) -> R
         serving(p256_identity(false), take mutual),
     ))
     result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
-    let mut client = result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
-    let _ = result
-        .unwrap(quic.connect_with_policy(
-        mut client,
-        0,
-        SERVER_ADDR,
-        "server",
-        cert_pin(old_digest()),
-        Some(p256_identity_for(true, "sign(p256)")),
-        long_idle(),
-        None,
-        None,
-        false,
-        policy,
-    ))
     let mut at_server: List[quic.Event] = list.new()
-    deliver_each(mut server, mut at_server, CLIENT_ADDR, drain_datagrams(mut client, 0), 10 * MS)
-    let mut hellos = 0u64
-    let mut handshakes = 0u64
-    for d in drain_datagrams(mut server, 10 * MS) {
-        let (_, cut) = kind_bytes(d, Initial)
-        if cut > 0 {
-            if handshakes > 0 {
-                fail("a Handshake packet left before the last packet of the ServerHello")
-            }
-            hellos += 1
-        }
-        if cut < list.len(d) {
-            handshakes += 1
+    for from in [CLIENT_ADDR, SECOND_ADDR] {
+        let mut client = result.unwrap(quic.endpoint(random, endpoint_config(), list.new()))
+        let _ = result
+            .unwrap(quic.connect_with_policy(
+            mut client,
+            0,
+            SERVER_ADDR,
+            "server",
+            cert_pin(old_digest()),
+            Some(p256_identity_for(true, "sign(p256)")),
+            long_idle(),
+            None,
+            None,
+            false,
+            policy,
+        ))
+        deliver_each(mut server, mut at_server, from, drain_datagrams(mut client, 0), 10 * MS)
+    }
+    let mut sent = poll_datagrams(mut server, 10 * MS)
+    for to in [CLIENT_ADDR, SECOND_ADDR] {
+        if list.len(sent_to(sent, to)) == 0 {
+            fail("the first batch left out a client")
         }
     }
-    if hellos < 2 || handshakes == 0 {
-        fail("the server's first flight lacked a split ServerHello or its Handshake packets")
+    for _ in 0u64 .. 16 {
+        for d in poll_datagrams(mut server, 10 * MS) {
+            list.push(mut sent, clone(d))
+        }
+    }
+    for to in [CLIENT_ADDR, SECOND_ADDR] {
+        let mut hellos = 0u64
+        let mut handshakes = 0u64
+        for d in sent_to(sent, to) {
+            let (_, cut) = kind_bytes(d, Initial)
+            if cut > 0 {
+                if handshakes > 0 {
+                    fail("a Handshake packet left before the last packet of the ServerHello")
+                }
+                hellos += 1
+            }
+            if cut < list.len(d) {
+                handshakes += 1
+            }
+        }
+        if hellos < 2 || handshakes == 0 {
+            fail("a first flight lacked a split ServerHello or its Handshake packets")
+        }
     }
     Ok(())
 }
