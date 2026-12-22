@@ -156,6 +156,7 @@ jobs:
         hirsel.ai/quic@1/laws/shared_write_obeys_connection_credit
         hirsel.ai/quic@1/laws/silent_path_is_given_up_and_an_idle_one_kept
         hirsel.ai/quic@1/laws/stale_handshake_ack_does_not_inflate_the_first_rtt_sample
+        hirsel.ai/quic@1/laws/small_calls_pass_bulk_data
         hirsel.ai/quic@1/laws/stateless_reset_closes_and_never_loops
         hirsel.ai/quic@1/laws/stateless_reset_redraws_rejected_length
         hirsel.ai/quic@1/laws/steer_reaches_owner
