@@ -714,6 +714,143 @@ fn consecutive_application_ptos_probe_successive_lost_packets() -> Result[(), ()
     Ok(())
 }
 
+/// bug: a client's Application PTO probe leaves out the ACK, so when its first ACK was lost
+/// the peer keeps backing off and probing data that arrived, although packets reach it
+/// (QNS handshakecorruption: MsQuic closed the connection 16 s after that data was sent).
+/// oracle: RFC 9000 §13.2.1 (any packet should carry an ACK if none was sent recently) and
+/// RFC 9002 §6.2.1 (no PTO without ack-eliciting packets in flight): once the probe arrives,
+/// the server has nothing left to probe.
+@test
+fn application_probe_repeats_a_lost_ack() -> Result[(), ()] {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), q9_transport()),
+    ))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        q9_transport(),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut now = 0u64
+    let mut sent = false
+    for _ in 0u64 .. 8 {
+        for d in drain_datagrams(mut client, now) {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(
+                mut server,
+                mut at_server,
+                now + 10 * MS,
+                CLIENT_ADDR,
+                0,
+                mut wire,
+                0,
+                len,
+            )
+        }
+        now += 10 * MS
+        for d in drain_datagrams(mut server, now) {
+            let mut wire: Bytes = clone(d)
+            let len = list.len(wire)
+            quic.receive_datagram(
+                mut client,
+                mut at_client,
+                now + 10 * MS,
+                SERVER_ADDR,
+                0,
+                mut wire,
+                0,
+                len,
+            )
+        }
+        now += 10 * MS
+        if connected(at_client) && !sent {
+            sent = true
+            let s = result.unwrap(quic.open(mut client, ch, true))
+            let _ = result.unwrap(quic.write(mut client, ch, s, b"GET /first", true))
+        }
+    }
+    let mut answered = false
+    for event in at_server {
+        if let Readable(c: sc, s: sid, ..) = event {
+            if !answered {
+                let _ = result.unwrap(quic.write(mut server, sc, sid, b"response", true))
+                answered = true
+            }
+        }
+    }
+    if !answered {
+        fail("the request never reached the server")
+    }
+    let mut responses = 0u64
+    for d in drain_datagrams(mut server, now) {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(
+            mut client,
+            mut at_client,
+            now + 10 * MS,
+            SERVER_ADDR,
+            0,
+            mut wire,
+            0,
+            len,
+        )
+        responses += 1
+    }
+    if responses == 0 {
+        fail("the server sent no response")
+    }
+    // The ACK of the response is lost, and so is the next request.
+    now += 100 * MS
+    quic.timeout(mut client, mut at_client, now)
+    if list.len(drain_datagrams(mut client, now)) == 0 {
+        fail("the client never acknowledged the response")
+    }
+    let next = result.unwrap(quic.open(mut client, ch, true))
+    let _ = result.unwrap(quic.write(mut client, ch, next, b"GET /second", true))
+    let _ = drain_datagrams(mut client, now)
+    now += 1000 * MS
+    quic.timeout(mut client, mut at_client, now)
+    let probes = drain_datagrams(mut client, now)
+    if list.len(probes) == 0 {
+        fail("the client's PTO sent no probe")
+    }
+    for d in probes {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(
+            mut server,
+            mut at_server,
+            now + 10 * MS,
+            CLIENT_ADDR,
+            0,
+            mut wire,
+            0,
+            len,
+        )
+    }
+    // Lets the server's delayed ACK of the probe out before its own PTO is due.
+    now += 60 * MS
+    let _ = drain_datagrams(mut server, now)
+    now += 3000 * MS
+    quic.timeout(mut server, mut at_server, now)
+    if list.len(drain_datagrams(mut server, now)) != 0 {
+        fail("the server still probes a response the client received")
+    }
+    Ok(())
+}
+
 /// bug: a client that receives the server's Handshake packets but not its Initial drops
 /// them as undecryptable and waits for its own PTO, which doubles from 1 s without an RTT
 /// sample; a run of lost server Initials then outlasts the idle timeout before the client

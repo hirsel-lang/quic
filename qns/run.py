@@ -13,9 +13,11 @@ exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
 run_endpoint.sh declines (exit 127) are `unsupported` too.
 
 Three peer faults fail a cell when the simulator drops the wrong packets. All still count
-as failures:
-- msquic server, `rebind-addr`: if its PATH_CHALLENGE to the new address is lost, it never
-  sends that address another. It leaves `PathId` unset in its sent-packet records, so loss
+as failures, because the saved traces cannot tell them from a fault of ours: without keys, a
+lost CONNECTION_CLOSE looks like msquic's lost challenge, and no trace shows why a peer
+stopped sending.
+- msquic server, `rebind-port` and `rebind-addr`: if its PATH_CHALLENGE to the new address is
+  lost, it never sends that address another. It leaves `PathId` unset in its sent-packet records, so loss
   recovery takes the lost challenge for one of the first path and resends to the old address.
   After about 0.5 s it drops the connection without a CONNECTION_CLOSE and answers with a
   stateless reset. RFC 9000 §8.2.4 recommends waiting three times the larger of the current

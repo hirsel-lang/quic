@@ -375,9 +375,9 @@ fn fill_packet(
         let want_piggyback = if report_gap {
             true
         } else if kind == OneRtt {
-            // Use an already scheduled data packet instead of a separate delayed ACK.
-            s.ack_due != None
-                || (probe && server && list.len(s.received) > 0 && s.received[0].smallest > 0)
+            // Use an already scheduled data packet instead of a separate delayed ACK. A probe
+            // repeats the last ACK, which may have been lost too (RFC 9000 §13.2.1).
+            s.ack_due != None || probe
         } else {
             (cap > 32 && (list.len(s.resend) != 0 || list.len(s.crypto_out) > s.crypto_committed))
                 || (probe && cap > 16)
