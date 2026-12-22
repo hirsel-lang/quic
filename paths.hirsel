@@ -541,6 +541,9 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
         }
     }
     close_inflight_gap(mut st, write_pkt, write_frame, count)
+    if list.is_empty(st.inflight) {
+        credit_returned(mut st)
+    }
     release_inflight(mut st)
 }
 

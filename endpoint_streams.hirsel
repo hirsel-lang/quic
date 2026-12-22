@@ -165,8 +165,8 @@ fn headroom(limit: u64, used: u64) -> u64 noalloc {
     0
 }
 
-/// Queue at most what fits under the stream's credit, the connection's and send_bytes
-/// (QUIC-5); the count says how much. A short write asks for Writable.
+/// Queue at most what fits under the stream's credit and send_bytes (QUIC-5); the count says how
+/// much. A short write asks for Writable. The connection's credit is claimed when data leaves.
 fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, QuicError] {
     let i = writable_send(st, id)?
     // The copy's storage is n bytes rounded up to 8 (MEM-24), so at most the headroom
@@ -204,7 +204,6 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
         }
     }
     st.held += charge
-    st.written_data += n
     if active {
         mark_active_send(mut st, i)
     }
@@ -293,7 +292,6 @@ fn write_shared_in(
     }
     if n > 0 {
         st.held += charge
-        st.written_data += n
     }
     if active {
         mark_active_send(mut st, i)
@@ -349,7 +347,7 @@ fn queue_shared(
     out
 }
 
-/// Queue a whole payload slice against the stream credit, connection credit and send budget.
+/// Queue a whole payload slice against the stream credit and send budget.
 /// Ok(false) leaves the stream unchanged and requests Writable.
 pub fn write_shared(
     mut e: Endpoint,
@@ -499,10 +497,10 @@ pub fn unacknowledged(e: Endpoint, c: ConnectionHandle) -> bool {
     conn.streams.held > 0
 }
 
-/// How much more connection `c` can queue: what is left of send_bytes or of the peer's
-/// connection credit, whichever is smaller. Bytes count against send_bytes until they are
-/// acknowledged or their stream is reset. A stream's own credit can still be smaller.
-/// Zero for an unknown connection.
+/// How much more connection `c` can queue: what is left of send_bytes. Bytes count against it
+/// until they are acknowledged or their stream is reset. A stream's own credit can be smaller.
+/// The peer's connection credit limits what leaves, not what is queued. Zero for an unknown
+/// connection.
 pub fn send_room(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     let Some(i) = slot_at(e, c) else {
         return 0
@@ -510,10 +508,7 @@ pub fn send_room(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     let Some(conn) = e.connections[i] else {
         return 0
     }
-    order.min(
-        headroom(conn.streams.send_bytes, conn.streams.held),
-        headroom(conn.streams.peer_max_data, conn.streams.written_data),
-    )
+    headroom(conn.streams.send_bytes, conn.streams.held)
 }
 
 /// What one stream's unsent and unacknowledged bytes take of send_bytes.
@@ -604,8 +599,9 @@ fn reset_in(mut st: Streams, id: u64, code: u64, reliable: u64) -> Result[(), Qu
     }
     if done {
         st.held -= freed
-        st.written_data -= refunded
-        st.writers_due = st.writers_due || waited || freed > 0 || refunded > 0
+        st.claimed -= refunded
+        credit_returned(mut st)
+        st.writers_due = st.writers_due || waited || freed > 0
         mark_control_pending(mut st, i)
         return Ok(())
     }

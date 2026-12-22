@@ -281,14 +281,15 @@ fn receive_stop(
         return Error(Wire(0x05, 0x05))
     }
     st.held -= freed
-    st.written_data -= refunded
+    st.claimed -= refunded
+    credit_returned(mut st)
     if fresh {
         mark_control_pending(mut st, i)
         list.push(
             mut events,
             Stopped(c: handle, s: StreamId(id), code: code, early_data: st.receiving_early),
         )
-        if freed > 0 || refunded > 0 {
+        if freed > 0 {
             wake_writers(mut st, handle, mut events)
         }
     }
@@ -320,17 +321,12 @@ fn receive_max_stream_data(
     Ok(())
 }
 
-fn receive_max_data(
-    mut st: Streams,
-    handle: ConnectionHandle,
-    limit: u64,
-    mut events: List[Event],
-) {
+fn receive_max_data(mut st: Streams, limit: u64) {
     if limit <= st.peer_max_data {
         return
     }
     st.peer_max_data = limit
-    wake_writers(mut st, handle, mut events)
+    credit_returned(mut st)
 }
 
 fn receive_max_streams(mut st: Streams, bidi: bool, limit: u64) {
@@ -380,7 +376,7 @@ fn stream_frame(
             Ok(None)
         },
         MaxData(limit) => {
-            receive_max_data(mut st, handle, limit, mut events)
+            receive_max_data(mut st, limit)
             Ok(None)
         },
         MaxStreamData(stream: id, limit: limit) => {

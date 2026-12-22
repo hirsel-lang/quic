@@ -6,7 +6,7 @@
 /// can still be committed, so its offsets remain reserved until it is settled.
 fn reset_send(mut s: Send, code: u64, reliable: u64) -> (u64, u64) {
     let final_size = order.max(order.max(s.sent, s.staged_end), reliable)
-    let refunded = s.written - final_size
+    let refunded = headroom(s.next, final_size)
     let keep = order.max(reliable, s.floor)
     if s.written > keep {
         s.written = keep
@@ -56,14 +56,19 @@ fn has_work(s: Send) -> bool noalloc {
 /// The stream with the lowest priority tuple, then the earlier turn (QUIC-1). `preferred` was the
 /// last answer; it stays ahead of streams of its own priority.
 fn next_stream(mut st: Streams, preferred: Option[u64]) -> Option[u64] {
+    let credit = send_credit(st)
     while !list.is_empty(st.active_send) {
         st.stream_visits += 1
         let mut sends = false
+        let mut waits: Option[u64] = None
         if let Some(i) = find_sendable(st, st.active_send[0]) {
             st.active_send[0].at = i
             if let Some(mut s) = st.list[i].send {
-                sends = has_work(s)
+                sends = can_send(credit, st.active_send[0].id, s)
                 s.in_active_send = sends
+                if !sends && s.written > s.next {
+                    waits = Some(i)
+                }
                 if sends {
                     // Only the first stream sends, so none has overtaken it since.
                     if preferred == Some(i) || st.active_send[0].turn == s.turn {
@@ -75,6 +80,9 @@ fn next_stream(mut st: Streams, preferred: Option[u64]) -> Option[u64] {
         }
         if !sends {
             let _ = list.swap_remove(mut st.active_send, 0)
+        }
+        if let Some(i) = waits {
+            await_credit(mut st, i)
         }
         move_back(mut st, 0)
     }
@@ -148,12 +156,18 @@ fn write_stream_frame(
     let room = cap - list.len(payload)
     let id = st.list[i].id
     let turn = st.turn
+    let credit = send_credit(st)
     let mut wrote = false
+    let mut claimed = 0u64
     if let Some(mut s) = st.list[i].send {
-        wrote = write_frame_from(mut s, id, room, turn, mut payload, mut frames)
+        let before = s.next
+        let open = claimable(credit, id, s)
+        wrote = write_frame_from(mut s, id, room, turn, open, mut payload, mut frames)
+        claimed = s.next - before
     }
     if wrote {
         st.turn += 1
+        st.claimed += claimed
         if let Data(len: n, ..) = frames[list.len(frames) - 1] {
             st.payload_copied += n
         }
@@ -166,6 +180,7 @@ fn write_frame_from(
     id: u64,
     room: u64,
     turn: u64,
+    open: u64,
     mut payload: Bytes,
     mut frames: List[SentFrame],
 ) -> bool {
@@ -173,7 +188,7 @@ fn write_frame_from(
     let retransmit = option.is_some(again)
     let (offset, ready, last) = match again {
         Some((run, only)) => (run.start, run.end - run.start, only),
-        None => (s.next, headroom(s.written, s.next), true),
+        None => (s.next, order.min(headroom(s.written, s.next), open), true),
     }
     let fixed = if offset == 0 {
         1 + varint_width(id)
@@ -221,7 +236,10 @@ fn write_frame_from(
     if fin {
         s.fin_pending = false
     }
-    s.turn = turn
+    // A frame that credit cut short was no whole turn: its stream keeps its place.
+    if retransmit || len < open || s.next == s.written {
+        s.turn = turn
+    }
     list.push(mut frames, Data(stream: id, offset: offset, len: len, fin: fin))
     true
 }
@@ -262,20 +280,6 @@ fn stream_needs_control(s: Stream) -> bool {
         }
         if tx.want_writable && tx.written == tx.credit && tx.blocked_at != Some(tx.credit) {
             return true
-        }
-    }
-    false
-}
-
-fn has_waiting_writer(mut st: Streams) -> bool noalloc {
-    for w in st.waiting_writers {
-        st.stream_visits += 1
-        if let Some(i) = find(st, w.id) {
-            if let Some(s) = st.list[i].send {
-                if s.want_writable {
-                    return true
-                }
-            }
         }
     }
     false
@@ -371,8 +375,11 @@ fn control_frames(
                 }
             }
         }
+        let free = headroom(st.peer_max_data, st.claimed)
+        let mut claimed = 0u64
         if let Some(mut s) = st.list[i].send {
             if let Some(x) = s.reset {
+                let owed = reset_owes(x.final_size, s)
                 let f: codec.Frame = if x.reliable == 0 {
                     ResetStream(stream: id, code: x.code, final_size: x.final_size)
                 } else {
@@ -383,9 +390,20 @@ fn control_frames(
                         reliable_size: x.reliable,
                     )
                 }
-                if s.reset_pending && control(f, ResetSent(id), cap, mut payload, mut frames) {
+                if s.reset_pending
+                    && owed <= free
+                    && control(f, ResetSent(id), cap, mut payload, mut frames) {
                     s.reset_pending = false
+                    claimed = owed
                 }
+            }
+            if claimed > 0 {
+                // The reliable bytes that never went out are paid for now, like bytes to resend.
+                start_repair(mut s)
+                if let Some(mut r) = s.repair {
+                    add_run(mut r.resend, s.next, s.next + claimed)
+                }
+                s.next += claimed
             }
             if s.want_writable && s.written == s.credit && s.blocked_at != Some(s.credit) {
                 if control(
@@ -399,6 +417,10 @@ fn control_frames(
                 }
             }
         }
+        if claimed > 0 {
+            st.claimed += claimed
+            mark_active_send(mut st, i)
+        }
         if !stream_needs_control(st.list[i]) {
             st.list[i].in_control_pending = false
             let _ = list.swap_remove(mut st.control_pending, k)
@@ -406,12 +428,9 @@ fn control_frames(
             k += 1
         }
     }
-    if st.written_data == st.peer_max_data
-        && st.data_blocked_at != Some(st.peer_max_data)
-        && has_waiting_writer(mut st) {
-        if control(DataBlocked(st.peer_max_data), DataBlockedSent, cap, mut payload, mut frames) {
-            st.data_blocked_at = Some(st.peer_max_data)
-        }
+    if owes_data_blocked(st)
+        && control(DataBlocked(st.peer_max_data), DataBlockedSent, cap, mut payload, mut frames) {
+        st.data_blocked_at = Some(st.peer_max_data)
     }
     cid_frames(mut st, is_confirmed, cap, mut payload, mut frames)
     path_frames(mut st, cap, mut payload, mut frames)
@@ -851,6 +870,9 @@ fn settle_streams(
     }
     close_inflight_gap(mut st, write_pkt, write_frame, next)
     release_inflight(mut st)
+    if list.is_empty(st.inflight) {
+        credit_returned(mut st)
+    }
     wake_writers(mut st, handle, mut events)
     retire(mut st)
 }
@@ -878,13 +900,14 @@ fn has_pending_streams(st: Streams) -> bool {
             return true
         }
     }
-    if path_frames_pending(st) {
+    if path_frames_pending(st) || owes_data_blocked(st) {
         return true
     }
+    let credit = send_credit(st)
     for entry in st.active_send {
         if let Some(i) = find_sendable(st, entry) {
             if let Some(tx) = st.list[i].send {
-                if has_work(tx) {
+                if can_send(credit, entry.id, tx) {
                     return true
                 }
             }
@@ -901,8 +924,8 @@ fn has_pending_streams(st: Streams) -> bool {
                 }
             }
             if let Some(tx) = st.list[i].send {
-                if let Some(_) = tx.reset {
-                    if tx.reset_pending {
+                if let Some(x) = tx.reset {
+                    if tx.reset_pending && reset_owes(x.final_size, tx) <= credit.free {
                         return true
                     }
                 }
@@ -997,8 +1020,8 @@ fn abandon_stream_offsets(mut st: Streams, frames: List[SentFrame], start: u64, 
                         final_state.final_size = final_size
                     }
                 }
-                st.written_data -= refunded
-                st.writers_due = st.writers_due || refunded > 0
+                st.claimed -= refunded
+                credit_returned(mut st)
             }
         }
     }
@@ -1273,10 +1296,11 @@ fn gate_wake(st: Streams, now: u64) -> Option[u64] {
     if now >= g.at || !st.ready {
         return None
     }
+    let credit = send_credit(st)
     for entry in st.active_send {
         if let Some(i) = find_sendable(st, entry) {
             if let Some(tx) = st.list[i].send {
-                if has_work(tx) {
+                if can_send(credit, entry.id, tx) {
                     return Some(g.at)
                 }
             }

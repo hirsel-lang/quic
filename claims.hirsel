@@ -1,0 +1,121 @@
+// Connection credit on the sending side (RFC 9000 §4.1). New stream bytes claim it when they go into
+// a packet, so data that only waits in a queue holds none, however slow the path is.
+/// What the connection may claim now. `kept` stays for streams that have only begun.
+type SendCredit: key {
+    free: u64,
+    kept: u64,
+    /// More than this is never needed to be worth a packet.
+    least: u64
+}
+
+/// With nothing in flight no acknowledgement will come, and the peer may owe no update either, so
+/// any credit at all is used.
+fn send_credit(st: Streams) -> SendCredit noalloc {
+    let free = headroom(st.peer_max_data, st.claimed)
+    if list.is_empty(st.inflight) {
+        return SendCredit(free: free, kept: 0, least: 0)
+    }
+    SendCredit(
+        free: free,
+        kept: sender_reserve(st.peer_window),
+        least: order.min(st.packet_room, st.peer_window / 2),
+    )
+}
+
+/// The new bytes stream `id` may send. Past its beginning a stream sends whole packets, or all it
+/// has queued.
+fn claimable(c: SendCredit, id: u64, s: Send) -> u64 noalloc {
+    let open = headroom(c.free, c.kept)
+    let begun = order.min(c.free, headroom(c.kept / 8, s.next))
+    if open < c.least {
+        let turn = headroom(c.least, 3 + varint_width(id) + varint_width(s.next))
+        if open < order.min(turn, headroom(s.written, s.next)) {
+            return begun
+        }
+    }
+    order.max(open, begun)
+}
+
+fn can_send(c: SendCredit, id: u64, s: Send) -> bool noalloc {
+    owes_resend(s)
+        || (s.written > s.next && claimable(c, id, s) > 0)
+        || (s.fin_pending && s.next == s.written)
+}
+
+/// The credit a reset still has to claim: its final size counts even where no byte was sent.
+fn reset_owes(final_size: u64, s: Send) -> u64 noalloc {
+    headroom(final_size, s.next)
+}
+
+/// Stream `i` has new data and no credit for it. It leaves the schedule until credit returns.
+fn await_credit(mut st: Streams, i: u64) {
+    let id = st.list[i].id
+    let mut joins = false
+    if let Some(mut s) = st.list[i].send {
+        joins = !s.awaits_credit
+        s.awaits_credit = true
+    }
+    if !joins {
+        return
+    }
+    // Streams that are gone stay listed until credit returns, which a silent peer never gives.
+    if list.len(st.credit_waiters) > 2 * list.len(st.list) {
+        let mut kept = 0u64
+        for k in 0u64 .. list.len(st.credit_waiters) {
+            if find(st, st.credit_waiters[k]) != None {
+                st.credit_waiters[kept] = st.credit_waiters[k]
+                kept += 1
+            }
+        }
+        list.truncate(mut st.credit_waiters, kept)
+    }
+    list.push(mut st.credit_waiters, id)
+}
+
+/// More credit is there, or the last packet in flight was settled. Every stream that waited is
+/// back in the schedule, in its old place.
+fn credit_returned(mut st: Streams) {
+    if list.is_empty(st.credit_waiters) || st.claimed >= st.peer_max_data {
+        return
+    }
+    while let Some(id) = list.pop(mut st.credit_waiters) {
+        st.stream_visits += 1
+        if let Some(i) = find(st, id) {
+            let mut active = false
+            if let Some(mut s) = st.list[i].send {
+                s.awaits_credit = false
+                active = has_work(s)
+            }
+            if active {
+                mark_active_send(mut st, i)
+            }
+        }
+    }
+}
+
+fn has_unsent(st: Streams, at: Option[u64]) -> bool noalloc {
+    if let Some(i) = at {
+        if let Some(s) = st.list[i].send {
+            return s.written > s.next
+        }
+    }
+    false
+}
+
+/// Whether the peer is owed DATA_BLOCKED at its current limit.
+fn owes_data_blocked(st: Streams) -> bool noalloc {
+    if st.claimed < st.peer_max_data || st.data_blocked_at == Some(st.peer_max_data) {
+        return false
+    }
+    for id in st.credit_waiters {
+        if has_unsent(st, find(st, id)) {
+            return true
+        }
+    }
+    for entry in st.active_send {
+        if has_unsent(st, find_sendable(st, entry)) {
+            return true
+        }
+    }
+    false
+}

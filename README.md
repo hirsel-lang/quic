@@ -1,7 +1,7 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). Version 1.9.36 requires Hirsel 0.6.0.
+(RFC 9001) and loss recovery (RFC 9002). Version 1.9.37 requires Hirsel 0.6.0.
 
 The `vendor` store contains the locked bitpack, multipath and path_keys packages.
 Use `--frozen --package-store vendor` to build offline.
@@ -50,7 +50,8 @@ once another answers. Path 0 is given up like this only if it fell silent as the
 Unacknowledged data moves to an open path.
 `quic.unacknowledged` tells a route that owes nothing from one that has stalled.
 `quic.send_room` says how much more a connection can queue, and `quic.stream_held` how
-much of that budget one stream is using.
+much of that budget one stream is using. The peer's connection credit limits what is sent,
+not what is queued.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
 Each validated path gets its own.
 

@@ -430,4 +430,5 @@ fn extend_early_send_credit(mut st: Streams, p: handshake.TransportParameters) {
             send.credit = credit
         }
     }
+    credit_returned(mut st)
 }

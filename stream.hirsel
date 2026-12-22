@@ -122,6 +122,8 @@ type Send {
     reset_acked: bool,
     want_writable: bool,
     in_active_send: bool,
+    /// Listed in `credit_waiters`.
+    awaits_credit: bool,
     in_waiting_writers: bool,
     acked_reported: bool,
     blocked_at: Option[u64],
@@ -230,8 +232,7 @@ type Streams {
     line_place: u64,
     /// What the division by the length of the line left over.
     line_rest: u64,
-    /// The sums of `grants`.
-    granted_credit: u64,
+    /// The sum of `grants`.
     granted_memory: u64,
     /// What the last full packet had for stream frames.
     packet_room: u64,
@@ -262,9 +263,11 @@ type Streams {
     peer_max_data: u64,
     /// The connection credit the peer began with.
     peer_window: u64,
-    /// Committed final sizes plus reserved stream offsets. Reset releases only
-    /// offsets beyond both the final size and the outstanding send batch.
-    written_data: u64,
+    /// The connection credit used: every stream's bytes up to the last one put into a packet. Reset
+    /// releases only offsets beyond both the final size and the outstanding send batch.
+    claimed: u64,
+    /// Streams with new data that found no credit.
+    credit_waiters: List[u64],
     writers_due: bool,
     data_blocked_at: Option[u64],
     held: u64,
@@ -332,7 +335,6 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         served: list.new(),
         line_place: 0,
         line_rest: 0,
-        granted_credit: 0,
         granted_memory: 0,
         packet_room: LEAST_TURN,
         grants_used: false,
@@ -358,7 +360,8 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         retired_credit: list.new(),
         peer_max_data: 0,
         peer_window: 0,
-        written_data: 0,
+        claimed: 0,
+        credit_waiters: list.new(),
         writers_due: false,
         data_blocked_at: None,
         held: 0,
@@ -610,6 +613,7 @@ fn new_send(credit: u64) -> Send {
         reset_acked: false,
         want_writable: false,
         in_active_send: false,
+        awaits_credit: false,
         in_waiting_writers: false,
         acked_reported: false,
         blocked_at: None,

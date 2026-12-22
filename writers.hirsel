@@ -1,5 +1,5 @@
-// Turns to queue data. Connection credit and send memory are claimed when data is written, so
-// writers that found no room stand in line, and room that comes back is granted from the front.
+// Turns to queue data. Send memory is claimed when data is written, so writers that found no room
+// stand in line, and room that comes back is granted from the front.
 // The line is start-time fair queueing: a stream's place is the bytes it was served, or one turn
 // behind the line's own place if that is later. The line's place moves by an equal part of what each
 // turn's writer asked for: any faster, and new streams would start behind some that have waited.
@@ -14,10 +14,11 @@ type Waiter: key {
     whole: bool
 }
 
-/// Room only this stream may take, until the first wake after the caller has written again.
+/// Room only this stream may take, until the first wake after the caller has written again. The
+/// memory is rounded up, and those few bytes more would not fit the packet.
 type Grant: key {
     id: u64,
-    credit: u64,
+    count: u64,
     memory: u64
 }
 
@@ -60,29 +61,28 @@ fn grant_at(st: Streams, id: u64) -> Option[u64] noalloc {
     None
 }
 
-/// The credit and the send memory stream `i` may take now: its own grant, and what is neither
-/// granted nor awaited by the line.
+/// The bytes stream `i` may queue now, and the send memory for them: its own grant, and what is
+/// neither granted nor awaited by the line.
 fn writer_room(st: Streams, i: u64) -> (u64, u64) noalloc {
     let Some(s) = st.list[i].send else {
         return (0, 0)
     }
-    let own = headroom(s.credit, s.written)
-    let free_credit = headroom(st.peer_max_data, st.written_data)
+    let mut own = headroom(s.credit, s.written)
     let free_memory = headroom(st.send_bytes, st.held)
-    let mut credit = headroom(free_credit, st.granted_credit)
     let mut memory = headroom(free_memory, st.granted_memory)
     if st.held > 0 {
-        credit = sender_share(st.peer_window, credit, s.written, st.line_waits)
         memory = sender_share(st.send_bytes, memory, s.written, st.line_waits)
     } else if st.line_waits {
-        credit = 0
         memory = 0
     }
     if let Some(k) = grant_at(st, st.list[i].id) {
-        credit += st.grants[k].credit
-        memory += st.grants[k].memory
+        let g = st.grants[k]
+        if memory < 8 {
+            own = order.min(own, g.count)
+        }
+        memory += g.memory
     }
-    (order.min(own, order.min(credit, free_credit)), order.min(memory, free_memory))
+    (own, order.min(memory, free_memory))
 }
 
 fn start_place(st: Streams) -> u64 noalloc {
@@ -125,22 +125,14 @@ fn end_turn(mut st: Streams, i: u64, n: u64, charge: u64, rest: Option[Waiter]) 
     }
     if let Some(k) = grant_at(st, id) {
         let g = st.grants[k]
-        let mut left = Grant(
-            id: id,
-            credit: headroom(g.credit, n),
-            memory: headroom(g.memory, charge),
-        )
-        if rest != None {
-            left = Grant(id: id, credit: 0, memory: 0)
-        }
-        st.granted_credit -= g.credit - left.credit
-        st.granted_memory -= g.memory - left.memory
-        if left.credit == 0 || left.memory == 0 {
-            st.granted_credit -= left.credit
-            st.granted_memory -= left.memory
+        let count = headroom(g.count, n)
+        let memory = headroom(g.memory, charge)
+        if rest != None || count == 0 || memory == 0 {
+            st.granted_memory -= g.memory
             let _ = list.swap_remove(mut st.grants, k)
         } else {
-            st.grants[k] = left
+            st.granted_memory -= g.memory - memory
+            st.grants[k] = Grant(id: id, count: count, memory: memory)
         }
     }
     let Some(waiter) = rest else {
@@ -187,7 +179,7 @@ fn packet_turn(st: Streams, id: u64, written: u64) -> u64 noalloc {
     headroom(st.packet_room, 3 + varint_width(id) + varint_width(written))
 }
 
-/// What `w` gets of the room, or None if it isn't enough to be worth its turn. A turn is whole
+/// What `w` gets of the memory, or None if it isn't enough to be worth its turn. A turn is whole
 /// packets, or all `w` wants or its stream allows. `least` is what the line waits for.
 fn turn_for(
     w: Waiter,
@@ -195,24 +187,23 @@ fn turn_for(
     turn: u64,
     share: u64,
     least: u64,
-    credit: u64,
     memory: u64,
 ) -> Option[Grant] noalloc {
     if w.charge > 0 {
-        let n = order.min(w.want, order.min(own, credit))
+        let n = order.min(w.want, own)
         if n == 0 || w.charge > memory || (w.whole && n < w.want) {
             return None
         }
-        return Some(Grant(id: w.id, credit: n, memory: w.charge))
+        return Some(Grant(id: w.id, count: n, memory: w.charge))
     }
     let n = order.min(
         order.min(order.max(w.want, turn), order.max(share / turn, 1) * turn),
-        order.min(own, order.min(credit, memory / 8 * 8)),
+        order.min(own, memory / 8 * 8),
     )
     if n == 0 || n < order.min(least, order.min(w.want, own)) {
         return None
     }
-    Some(Grant(id: w.id, credit: n, memory: round8(n)))
+    Some(Grant(id: w.id, count: n, memory: round8(n)))
 }
 
 /// With nothing in flight no acknowledgement will come to end a turn nobody uses, so the next
@@ -229,7 +220,6 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
     st.writers_due = false
     if st.grants_used {
         list.clear(mut st.grants)
-        st.granted_credit = 0
         st.granted_memory = 0
         st.grants_used = false
     }
@@ -239,23 +229,21 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
         list.clear(mut st.served)
         return
     }
-    let mut credit = headroom(headroom(st.peer_max_data, st.written_data), st.granted_credit)
     let mut memory = headroom(headroom(st.send_bytes, st.held), st.granted_memory)
     if st.held > 0 {
-        credit = headroom(credit, sender_reserve(st.peer_window))
         memory = headroom(memory, sender_reserve(st.send_bytes))
     }
-    if credit == 0 || memory < 8 {
+    if memory < 8 {
         expire_unused(mut st)
         return
     }
     st.line_waits = false
     let most = headroom(st.send_bytes, sender_reserve(st.send_bytes))
-    let share = order.min(credit, memory) / n
+    let share = memory / n
     // RFC 1122 §4.2.3.4: less than a packet, or half of a smaller allowance, waits for more while
     // an acknowledgement is still to come.
     let small = if st.held > 0 {
-        order.min(st.peer_window, st.send_bytes) / 2
+        st.send_bytes / 2
     } else {
         0
     }
@@ -271,10 +259,10 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
                 if s.want_writable {
                     let own = headroom(s.credit, s.written)
                     let whole = packet_turn(st, w.id, s.written)
-                    turn = turn_for(w, own, whole, share, order.min(whole, small), credit, memory)
+                    turn = turn_for(w, own, whole, share, order.min(whole, small), memory)
                     stays = turn == None
                     // Acknowledgements always free memory, so the line waits for a slice that can
-                    // fit. Credit may never come, so a stream or slice short of it is passed.
+                    // fit. A stream's credit may never come, so one short of it is passed.
                     let fits_later = w.charge > memory && w.charge <= most
                     st.line_waits = stays && own > 0 && (w.charge == 0 || fits_later)
                 }
@@ -285,12 +273,10 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
             }
         }
         if let Some(g) = turn {
-            credit -= g.credit
             memory -= g.memory
-            st.granted_credit += g.credit
             st.granted_memory += g.memory
             list.push(mut st.grants, g)
-            let moved = st.line_rest + order.min(g.credit, w.want)
+            let moved = st.line_rest + order.min(g.count, w.want)
             st.line_rest = moved % n
             st.line_place = order.max(st.line_place + moved / n, w.place)
             list.push(mut events, Writable(handle, StreamId(w.id)))

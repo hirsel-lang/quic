@@ -24,6 +24,7 @@ pkg_v1.Workspace(members: ["interop", "qns", "qns/verdict"], root_package: Some(
         ("mtu_recovery.hirsel", "recovery"),
         ("bbr2.hirsel", "recovery"),
         ("connection.hirsel", "quic"),
+        ("claims.hirsel", "quic"),
         ("credit.hirsel", "quic"),
         ("writers.hirsel", "quic"),
         ("space.hirsel", "quic"),
