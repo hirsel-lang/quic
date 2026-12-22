@@ -22,6 +22,33 @@ pub fn drive(
     mut events: List[Event],
     until: u64,
 ) -> Result[(), NetError] waits {
+    drive_with_wait(
+        mut e,
+        clock,
+        mut sock,
+        mut events,
+        scoped fn(next: Option[u64]) -> Until {
+            At(
+                clock,
+                match next {
+                    Some(at) => order.min(at, until),
+                    None => until,
+                },
+            )
+        },
+    )
+}
+
+/// Choose the receive wait after sends have armed their timers. The callback
+/// must arrange a wake by the given monotonic deadline, if any. Ready work
+/// skips the callback and polls the socket immediately.
+pub fn drive_with_wait(
+    mut e: Endpoint,
+    clock: Clock,
+    mut sock: UdpSocket,
+    mut events: List[Event],
+    wait_for: scoped fn(Option[u64]) -> Until waits,
+) -> Result[(), NetError] waits {
     let now = host.mono_ns(clock)
     let before = list.len(events)
     timeout(mut e, mut events, now)
@@ -75,12 +102,9 @@ pub fn drive(
     // Taken after committed(): the batch just sent armed its loss timers.
     // Unsent ready work keeps the loop runnable without waiting for a timer deadline.
     let wake = if has_ready_work(e) || list.len(events) > before {
-        order.min(now, until)
+        At(clock, now + 1)
     } else {
-        match next_deadline(e) {
-            Some(at) => order.min(at, until),
-            None => until,
-        }
+        wait_for(next_deadline(e))
     }
     let mut buf = replace(mut e.drive_in, b"")
     let room = DRIVE_BATCH * DRIVE_SLOT + int.widen(e.config.max_mtu)
@@ -93,7 +117,7 @@ pub fn drive(
         packets = list.with_capacity(DRIVE_BATCH)
     }
     list.clear(mut packets)
-    match host.udp_recv(mut sock, mut buf, mut packets, At(clock, order.max(wake, now + 1))) {
+    match host.udp_recv(mut sock, mut buf, mut packets, wake) {
         Ok(_) => (),
         Error(TimedOut) => (),
         Error(err) => {
