@@ -24,12 +24,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@bf44d0a19ff846c0a2dfbd813923d78e57371560
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@3500792fc2e122c3dc8c1ab70f0dba36bc0d5c5f
       - name: Clone the pinned quinn
         run: |
           git clone -q --filter=blob:none https://github.com/quinn-rs/quinn /tmp/ref-quinn
           git -C /tmp/ref-quinn checkout -q "$(sed -n "s/^QUINN_COMMIT = '\(.*\)'$/\1/p" interop.py)"
-      - name: Build the Direct endpoint
+      - name: Build the Hirsel endpoint
         run: >-
           hirsel build interop --frozen --package-store vendor --set build.root_limit=268435456
           --grant Clock --grant Random --grant Stdout

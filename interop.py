@@ -3,7 +3,7 @@
 transfer halves (datagrams are QS7), and the live part of Q16 `pin_mismatch_refuses`
 (docs/spec/quic.md, Laws).
 
-Uses the Direct interop endpoint, builds interop_quinn.rs against
+Uses the Hirsel interop endpoint, builds interop_quinn.rs against
 quinn at QUINN_COMMIT (a clone outside the repo, /tmp/ref-quinn by default), and runs the
 Hirsel endpoint on loopback UDP against quinn in both roles. Each quinn run offers exactly
 one cipher suite and one key-exchange group.
