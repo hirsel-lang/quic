@@ -172,7 +172,7 @@ fn staged_connection(
             mut staged,
             mut c.application,
             mut c.keys,
-            c.recovery,
+            mut c.recovery,
             handle,
             peer,
             c.peer_id,
@@ -262,9 +262,10 @@ fn staged_connection(
             limit
         }
         let level_limit = order.min(probe_limit, room)
+        let paced = recovery.pacing_delay(mut c.recovery, now, pending, limit)
         let mut send = recovery.window_allows(c.recovery, pending, limit)
         if send {
-            if let Some(at) = recovery.pacing_delay(c.recovery, now, pending, limit) {
+            if let Some(at) = paced {
                 send = false
                 c.wake = Some(at)
             }

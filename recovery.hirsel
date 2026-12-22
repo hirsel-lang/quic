@@ -114,6 +114,10 @@ pub opaque type Recovery {
     path_start: u64,
     tokens: u64,
     refilled: Option[u64],
+    // The deadline the pacer gave data that is still waiting.
+    held: Option[u64],
+    // A congestion event has shown what this path's buffers hold.
+    congested: bool,
     collapsed: bool,
     mtu: MtuRecovery,
     newly_buf: List[Sent],
@@ -176,6 +180,8 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
         path_start: 0,
         tokens: BURST_PACKETS * mss,
         refilled: None,
+        held: None,
+        congested: false,
         collapsed: false,
         mtu: new_mtu_recovery(),
         newly_buf: list.new(),
@@ -230,6 +236,8 @@ pub fn new_path(mut r: Recovery) {
     r.ecn = Testing
     r.tokens = BURST_PACKETS * r.mss
     r.refilled = None
+    r.held = None
+    r.congested = false
 }
 
 /// RFC 9002 §7.2: max_datagram_size follows the path MTU that DPLPMTUD validates (QUIC-1),
@@ -717,6 +725,7 @@ fn on_lost(mut r: Recovery, now: u64) {
 /// B.6 for NewReno; RFC 9438 §4.6 and §4.7 for CUBIC, which also ends HyStart++
 /// (RFC 9406 §4.2).
 fn congestion_event(mut r: Recovery, now: u64, sent: u64) {
+    r.congested = true
     if let Bbr2 = r.algorithm {
         return
     }
@@ -1176,16 +1185,7 @@ pub fn window_allows(r: Recovery, pending: u64, size: u64) -> bool noalloc {
     r.in_flight + pending + size <= r.window
 }
 
-/// The bucket holds what the pacing rate sends in one timer granularity, because no timer
-/// releases smaller bursts than that. A slow path keeps RFC 9002 §7.7's 10 packets.
-fn burst_cap(r: Recovery) -> u64 noalloc {
-    let (numerator, denominator) = pacing_rate(r)
-    let released = mul_div(numerator, GRANULARITY, denominator)
-    order.max(BURST_PACKETS * r.mss, order.min(released, BURST_PACKETS_MAX * r.mss))
-}
-
 fn tokens_at(r: Recovery, now: u64) -> u64 noalloc {
-    let cap = burst_cap(r)
     let Some(at) = r.refilled else {
         return r.tokens
     }
@@ -1193,8 +1193,33 @@ fn tokens_at(r: Recovery, now: u64) -> u64 noalloc {
         return r.tokens
     }
     let elapsed = now - at
+    // Credit a late timer left stays spendable for one more tick.
+    let cap = if elapsed <= GRANULARITY {
+        order.max(BURST_PACKETS * r.mss, r.tokens)
+    } else {
+        BURST_PACKETS * r.mss
+    }
     let (numerator, denominator) = pacing_rate(r)
     order.min(cap, int.saturating_add(r.tokens, mul_div(numerator, elapsed, denominator)))
+}
+
+/// Data that waited for the pacer past its deadline leaves at the pacing rate all the
+/// same: it gets what the rate released since then, up to one timer granularity and 64
+/// packets. An idle sender's credit, and any on a path that has met congestion, is held to
+/// RFC 9002 §7.7's 10 packets.
+fn credit_late(mut r: Recovery, now: u64) noalloc {
+    let Some(due) = r.held else {
+        return ()
+    }
+    r.held = None
+    if now <= due || r.congested {
+        return ()
+    }
+    let (numerator, denominator) = pacing_rate(r)
+    let released = mul_div(numerator, order.min(now - due, GRANULARITY), denominator)
+    let late = order.min(BURST_PACKETS_MAX * r.mss, int.saturating_add(r.mss, released))
+    r.tokens = order.max(tokens_at(r, now), late)
+    r.refilled = Some(now)
 }
 
 /// Pace the window-based controllers at two windows per RTT during slow start and
@@ -1213,7 +1238,8 @@ fn pacing_rate(r: Recovery) -> (u64, u64) noalloc {
 }
 
 /// None when `size` more bytes after `pending` can leave now, otherwise the earliest time.
-pub fn pacing_delay(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u64] noalloc {
+pub fn pacing_delay(mut r: Recovery, now: u64, pending: u64, size: u64) -> Option[u64] noalloc {
+    credit_late(mut r, now)
     let tokens = tokens_at(r, now)
     if tokens >= pending + size {
         return None
@@ -1228,7 +1254,11 @@ pub fn pacing_delay(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u6
     } else {
         div_wide(hi - 1, 0xffffffffffffffff, numerator)
     }
-    Some(int.saturating_add(now, int.saturating_add(before, 1)))
+    let due = int.saturating_add(now, int.saturating_add(before, 1))
+    if window_allows(r, pending, size) {
+        r.held = Some(due)
+    }
+    Some(due)
 }
 
 fn bbr_pacing_rate(r: Recovery) -> u64 noalloc {

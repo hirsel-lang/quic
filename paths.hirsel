@@ -813,7 +813,7 @@ fn stage_extra_ping(
         mut staged,
         mut p.space,
         mut keys,
-        p.recovery,
+        mut p.recovery,
         handle,
         p.peer,
         dest,
@@ -912,9 +912,10 @@ fn stage_paths(
             if limit < PACKET_TAG_BYTES + 32 {
                 break
             }
+            let paced = recovery.pacing_delay(mut c.paths[i].recovery, now, pending, limit)
             let mut send = recovery.window_allows(c.paths[i].recovery, pending, limit)
             if send {
-                if let Some(at) = recovery.pacing_delay(c.paths[i].recovery, now, pending, limit) {
+                if let Some(at) = paced {
                     send = false
                     c.wake = earliest(c.wake, Some(at))
                 }

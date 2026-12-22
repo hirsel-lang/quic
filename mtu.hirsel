@@ -257,7 +257,7 @@ fn stage_mtu_probe(
         mut staged,
         mut c.application,
         mut c.keys,
-        c.recovery,
+        mut c.recovery,
         c.handle,
         c.peer,
         c.peer_id,
@@ -280,7 +280,7 @@ fn stage_padded_ping(
     mut staged: List[Staged],
     mut space: Space,
     mut keys: Option[path_keys.PathKeys],
-    rec: recovery.Recovery,
+    mut rec: recovery.Recovery,
     handle: ConnectionHandle,
     peer: Addr,
     dest: Bytes,
@@ -300,7 +300,7 @@ fn stage_padded_ping(
     if size > room || !recovery.window_allows(rec, pending, size) {
         return ProbeHeld
     }
-    if let Some(at) = recovery.pacing_delay(rec, now, pending, size) {
+    if let Some(at) = recovery.pacing_delay(mut rec, now, pending, size) {
         return ProbePaced(at)
     }
     let start = list.len(out)
