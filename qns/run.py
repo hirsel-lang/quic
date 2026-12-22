@@ -22,6 +22,8 @@ stopped sending.
   After about 0.5 s it drops the connection without a CONNECTION_CLOSE and answers with a
   stateless reset. RFC 9000 §8.2.4 recommends waiting three times the larger of the current
   PTO and the new path's initial PTO, about 3 s.
+  The reset only answers a packet: when we have acknowledged everything and send nothing
+  more, the case ends in our idle timeout instead.
 - quiche client, `handshakeloss`: with its Finished unacknowledged, every other PTO probes
   only 1-RTT, which doubles the wait for the next Finished. RFC 9002 §6.2.1 forbids an
   Application Data PTO before the handshake is confirmed.
@@ -46,6 +48,18 @@ stopped sending.
   congestion window, while Handshake packets the client has no keys for stay in flight. Once
   they fill the window, the pending ServerHello waits, and its PTO probes only Handshake,
   which puts more in flight. RFC 9000 §13.3 requires lost CRYPTO data to be sent again.
+
+Two more failures of the rebind cases are neither side's fault:
+- msquic client, `rebind-port` and `rebind-addr`, "First server packet on new path did not
+  contain a PATH_CHALLENGE frame": the challenge can be there and undecoded. msquic's
+  connection ID is empty, so tshark finds the connection by address, and it does not learn
+  a new address from a datagram that opens with a Handshake packet. It takes a server
+  stalled in the handshake until the first rebind at 1 s. The server's qlog shows the
+  challenge, and the same data comes back in msquic's PATH_RESPONSE.
+- msquic server, `rebind-addr`: the address can change just after our ACK of the last byte
+  in flight. The server's next flight then goes to the old address and is lost, and a
+  receiver with nothing to acknowledge sends nothing that would show the new one. Both
+  sides wait until the idle timeout.
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
