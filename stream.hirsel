@@ -196,6 +196,12 @@ type Pool {
     pages: u64
 }
 
+/// A stream in a list, with its slot when it was last looked up. Retiring a stream moves another.
+type Listed: key {
+    id: u64,
+    at: u64
+}
+
 type Streams {
     observer: Observer,
     receiving_early: bool,
@@ -203,7 +209,7 @@ type Streams {
     side_server: bool,
     list: List[Stream],
     stream_index: Map[u64, u64],
-    active_send: List[u64],
+    active_send: List[Listed],
     control_pending: List[u64],
     waiting_writers: List[Waiter],
     grants: List[Grant],
@@ -432,6 +438,13 @@ fn find(st: Streams, id: u64) -> Option[u64] noalloc {
     option.copied(map.get(st.stream_index, id))
 }
 
+fn find_listed(st: Streams, s: Listed) -> Option[u64] noalloc {
+    if s.at < list.len(st.list) && st.list[s.at].id == s.id {
+        return Some(s.at)
+    }
+    find(st, s.id)
+}
+
 fn mark_active_send(mut st: Streams, i: u64) {
     let id = st.list[i].id
     let mut push = false
@@ -442,7 +455,7 @@ fn mark_active_send(mut st: Streams, i: u64) {
         }
     }
     if push {
-        list.push(mut st.active_send, id)
+        list.push(mut st.active_send, Listed(id: id, at: i))
     }
 }
 

@@ -60,11 +60,13 @@ fn next_stream(mut st: Streams, preferred: Option[u64]) -> Option[u64] {
     let mut k = 0u64
     while k < list.len(st.active_send) {
         st.stream_visits += 1
-        let id = st.active_send[k]
-        let Some(i) = find(st, id) else {
+        let entry = st.active_send[k]
+        let id = entry.id
+        let Some(i) = find_listed(st, entry) else {
             let _ = list.swap_remove(mut st.active_send, k)
             continue
         }
+        st.active_send[k].at = i
         let mut active = false
         if let Some(s) = st.list[i].send {
             if has_work(s) {
@@ -915,8 +917,8 @@ fn has_pending_streams(st: Streams) -> bool {
     if path_frames_pending(st) {
         return true
     }
-    for id in st.active_send {
-        if let Some(i) = find(st, id) {
+    for entry in st.active_send {
+        if let Some(i) = find_listed(st, entry) {
             if let Some(tx) = st.list[i].send {
                 if has_work(tx) {
                     return true
@@ -1310,8 +1312,8 @@ fn gate_wake(st: Streams, now: u64) -> Option[u64] {
     if now >= g.at || !st.ready {
         return None
     }
-    for id in st.active_send {
-        if let Some(i) = find(st, id) {
+    for entry in st.active_send {
+        if let Some(i) = find_listed(st, entry) {
             if let Some(tx) = st.list[i].send {
                 if has_work(tx) {
                     return Some(g.at)
