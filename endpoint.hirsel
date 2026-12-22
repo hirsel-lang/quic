@@ -178,7 +178,7 @@ pub opaque type Endpoint {
     tickets: Option[handshake.TicketServer],
     profiles: List[Listener],
     listen_idle_ms: u32,
-    connections: List[Option[Connection]],
+    connections: List[Option[Box[Connection]]],
     handle_slots: Map[ConnectionHandle, u64],
     free_slots: List[u64],
     ready_head: u64,
@@ -586,14 +586,14 @@ fn add_connection(mut e: Endpoint, take c: Connection) -> u64 {
     map.insert(mut e.cids, key, slot)
     first_cid(mut c.streams.cids, key)
     if slot == list.len(e.connections) {
-        list.push(mut e.connections, Some(take c))
+        list.push(mut e.connections, Some(box.new(take c)))
         list.push(mut e.ready_prev, NO_SLOT)
         list.push(mut e.ready_next, NO_SLOT)
         list.push(mut e.in_ready, false)
         list.push(mut e.timeout_heap.pos, NO_POS)
         list.push(mut e.wake_heap.pos, NO_POS)
     } else {
-        e.connections[slot] = Some(take c)
+        e.connections[slot] = Some(box.new(take c))
     }
     map.insert(mut e.handle_slots, handle, slot)
     let ConnectionHandle(raw) = handle
@@ -1151,7 +1151,7 @@ pub fn close(mut e: Endpoint, id: ConnectionHandle, code: u64, take reason: Byte
     let _ = retire_closed(mut e, i, 0)
 }
 
-fn release_connection(mut e: Endpoint, slot: u64, take c: Connection) {
+fn release_connection(mut e: Endpoint, slot: u64, take c: Box[Connection]) {
     let _ = map.remove(mut e.handle_slots, c.handle)
     ready_remove(mut e, slot)
     heap_remove(mut e.timeout_heap, slot)
@@ -1223,7 +1223,7 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
     expire_records(mut e, now)
 }
 
-fn expired(connection: Option[Connection], now: u64) -> bool {
+fn expired(connection: Option[Box[Connection]], now: u64) -> bool {
     if let Some(c) = connection {
         if let Some(deadline) = c.deadline {
             return now >= deadline
