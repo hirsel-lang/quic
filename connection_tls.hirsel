@@ -412,6 +412,7 @@ fn reject_early_streams(mut c: Connection, now: u64) {
 
 fn extend_early_send_credit(mut st: Streams, p: handshake.TransportParameters) {
     st.peer_max_data = p.initial_max_data
+    st.peer_window = p.initial_max_data
     st.local_bidi_limit = p.initial_max_streams_bidi
     st.local_uni_limit = p.initial_max_streams_uni
     st.credit_bidi_local = p.initial_max_stream_data_bidi_local

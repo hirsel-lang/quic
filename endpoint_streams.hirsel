@@ -165,24 +165,27 @@ fn headroom(limit: u64, used: u64) -> u64 noalloc {
     0
 }
 
+fn room_at(st: Streams, i: u64) -> (u64, u64) noalloc {
+    if let Some(s) = st.list[i].send {
+        return sender_room(st, s)
+    }
+    (0, 0)
+}
+
 /// Queue at most what fits under the stream's credit, the connection's and send_bytes
 /// (QUIC-5); the count says how much. A short write asks for Writable.
 fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, QuicError] {
     let i = writable_send(st, id)?
     // The copy's storage is n bytes rounded up to 8 (MEM-24), so at most the headroom
     // rounded down to 8 is taken.
-    let memory = headroom(st.send_bytes, st.held) / 8 * 8
-    let connection = headroom(st.peer_max_data, st.written_data)
+    let (credit, memory) = room_at(st, i)
     let mut n = 0u64
     let mut charge = 0u64
     let mut active = false
     let mut waiting = false
     let mut stream_blocked = false
     if let Some(mut s) = st.list[i].send {
-        n = order.min(
-            order.min(list.len(data), memory),
-            order.min(headroom(s.credit, s.written), connection),
-        )
+        n = order.min(list.len(data), order.min(credit, memory / 8 * 8))
         if n > 0 {
             if list.len(s.pieces) == list.capacity(s.pieces) && s.head > 0 {
                 compact_pieces(mut s)
@@ -256,14 +259,13 @@ fn write_shared_in(
     } else {
         0u64
     }
-    let connection = headroom(st.peer_max_data, st.written_data)
-    let fits = charge <= headroom(st.send_bytes, st.held)
+    let (room, memory) = room_at(st, i)
+    let fits = charge <= memory
     let mut n = 0u64
     let mut active = false
     let mut waiting = false
     let mut stream_blocked = false
     if let Some(mut s) = st.list[i].send {
-        let room = order.min(connection, headroom(s.credit, s.written))
         if fits && (!whole || len <= room) {
             n = order.min(len, room)
         }

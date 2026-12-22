@@ -1,0 +1,204 @@
+const MIXED_END: u64 = 2000000000
+
+/// By now every bulk stream has sent something, so none counts as a new stream.
+const MIXED_CALLS_FROM: u64 = 800000000
+
+const MIXED_CALLS_END: u64 = 1700000000
+
+/// The link's round trip: four hops of 10 ms.
+const MIXED_RTT: u64 = 40000000
+
+type MixedEnd: send {
+    clock: Clock,
+    socket: UdpSocket,
+    bulk: u64,
+    window: u64,
+    stream_window: u64,
+    send_bytes: u64
+}
+
+type MixedCall {
+    id: quic.StreamId,
+    due: u64,
+    at: u64,
+    written: Option[u64],
+    done: bool
+}
+
+fn mixed_transport(end: MixedEnd) -> quic.TransportConfig {
+    let mut t = stream_transport(end.window, end.stream_window, end.send_bytes)
+    t.max_streams_bidi = 256
+    t.flow.congestion_controller = Bbr2
+    take t
+}
+
+/// Reads everything and answers each stream that finishes.
+fn mixed_server(take given: MixedEnd) -> () waits {
+    let mut end = take given
+    let mut e = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), mixed_transport(end)),
+    ))
+    let mut events: List[quic.Event] = list.new()
+    let mut out: Bytes = list.with_capacity(64 * KIB)
+    while host.mono_ns(end.clock) < MIXED_END {
+        result.unwrap(quic.drive(mut e, end.clock, mut end.socket, mut events, MIXED_END))
+        for event in events {
+            if let Readable(c: c, s: stream, ..) = event {
+                loop {
+                    list.clear(mut out)
+                    let fin = match quic.read(mut e, c, stream, mut out) {
+                        Ok(f) => f,
+                        Error(_) => break,
+                    }
+                    if fin {
+                        let _ = result.unwrap(quic.write(mut e, c, stream, b"done", true))
+                    }
+                    if fin || list.len(out) == 0 {
+                        break
+                    }
+                }
+            }
+        }
+        list.clear(mut events)
+    }
+}
+
+/// Queues all the bulk data that fits at every wake, and only then makes a 100-byte call every
+/// 4 ms. Returns the longest a call waited to be queued, and how many were never answered.
+fn mixed_client(take given: MixedEnd) -> (u64, u64) waits {
+    let mut end = take given
+    let mut e = result.unwrap(quic.endpoint(provide.random(50), endpoint_config(), list.new()))
+    let c = result
+        .unwrap(quic.connect(
+        mut e,
+        0,
+        BBR_RELAY,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        mixed_transport(end),
+    ))
+    let mut events: List[quic.Event] = list.new()
+    let mut out: Bytes = list.with_capacity(KIB)
+    let piece = pattern(16 * KIB, 7)
+    let mut bulk: List[quic.StreamId] = list.new()
+    let mut calls: List[MixedCall] = list.new()
+    let mut due = MIXED_CALLS_FROM
+    let mut turn = 0u64
+    while host.mono_ns(end.clock) < MIXED_END {
+        let until = order.min(due, MIXED_END)
+        result.unwrap(quic.drive(mut e, end.clock, mut end.socket, mut events, until))
+        let now = host.mono_ns(end.clock)
+        for event in events {
+            match event {
+                Connected(..) => {
+                    for _ in 0u64 .. end.bulk {
+                        list.push(mut bulk, result.unwrap(quic.open(mut e, c, true)))
+                    }
+                },
+                Readable(s: s, ..) => {
+                    list.clear(mut out)
+                    let _ = result.unwrap(quic.read(mut e, c, s, mut out))
+                    for i in 0u64 .. list.len(calls) {
+                        if calls[i].id == s && list.len(out) > 0 {
+                            calls[i].done = true
+                        }
+                    }
+                },
+                _ => (),
+            }
+        }
+        list.clear(mut events)
+        turn += 1
+        for k in 0u64 .. list.len(bulk) {
+            let s = bulk[(turn + k) % list.len(bulk)]
+            while result.unwrap(quic.write(mut e, c, s, piece, false)) == list.len(piece) {}
+        }
+        while due <= now {
+            if due < MIXED_CALLS_END {
+                let id = result.unwrap(quic.open(mut e, c, true))
+                list.push(mut calls, MixedCall(id, due, at: 0, written: None, done: false))
+            }
+            due += 4 * MS
+        }
+        for i in 0u64 .. list.len(calls) {
+            if calls[i].written == None {
+                let rest = pattern(100 - calls[i].at, 3)
+                calls[i].at += result.unwrap(quic.write(mut e, c, calls[i].id, rest, true))
+                if calls[i].at == 100 {
+                    calls[i].written = Some(now)
+                }
+            }
+        }
+    }
+    let mut longest = 0u64
+    let mut unanswered = 0u64
+    for call in calls {
+        if !call.done {
+            unanswered += 1
+        }
+        longest = order.max(longest, option.unwrap_or(call.written, MIXED_END) - call.due)
+    }
+    (longest, unanswered)
+}
+
+fn calls_beside(tasks: Tasks, bulk: u64, window: u64, stream_window: u64, send_bytes: u64) waits {
+    let mut config = std.sim.udp.defaults()
+    config.delay_ns = BBR_HOP
+    let (vnet, take port) = provide.net(bytes 1048576)
+    let (take world, clock) = std.sim.world.new(31, 0, 0)
+    let sim = std.sim.udp.Server(
+        config,
+        plan: std.sim.world.plan(31),
+        world: take world,
+        clock,
+        tasks,
+        port: take port,
+        captures: list.new(),
+    )
+    let network = task.spawn(tasks, bytes 8388608, take sim, std.sim.udp.serve)
+    let (take relay_socket, _) = result.unwrap(host.udp_bind(vnet, BBR_RELAY, sim_socket()))
+    let (take client_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_CLIENT, sim_socket()))
+    let (take server_socket, _) = result.unwrap(host.udp_bind(vnet, SIM_SERVER, sim_socket()))
+    let relay = task.spawn(
+        tasks,
+        bytes 4194304,
+        BbrTestEnd(clock, socket: take relay_socket),
+        bbr_relay,
+    )
+    let client = task.spawn(
+        tasks,
+        bytes 12582912,
+        MixedEnd(clock, socket: take client_socket, bulk, window, stream_window, send_bytes),
+        mixed_client,
+    )
+    let server = task.spawn(
+        tasks,
+        bytes 12582912,
+        MixedEnd(clock, socket: take server_socket, bulk, window, stream_window, send_bytes),
+        mixed_server,
+    )
+    result.unwrap(task.join(take server))
+    let (longest, unanswered) = result.unwrap(task.join(take client))
+    let _ = result.unwrap(task.join(take relay))
+    result.unwrap(task.join(take network))
+    if unanswered > 0 || longest > MIXED_RTT {
+        fail(
+            "beside \(bulk) bulk streams \(unanswered) calls were lost and one waited \(longest) ns",
+        )
+    }
+}
+
+/// bug: Bulk data takes the peer's credit or our send memory as fast as it comes back, and a small
+/// message on another stream is never queued.
+/// oracle: Every call is answered. Room comes back within a round trip, so no call waits longer.
+@test
+fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
+    // Our send memory is the limit, then the connection's credit.
+    calls_beside(tasks, 1, 64 * KIB, 64 * KIB, 64 * KIB)
+    calls_beside(tasks, 64, 256 * KIB, 128 * KIB, 512 * KIB)
+    Ok(())
+}

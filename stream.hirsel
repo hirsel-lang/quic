@@ -203,6 +203,8 @@ type Streams {
     uni_limit_pending: bool,
     retired_credit: List[u64],
     peer_max_data: u64,
+    /// The connection credit the peer began with.
+    peer_window: u64,
     /// Committed final sizes plus reserved stream offsets. Reset releases only
     /// offsets beyond both the final size and the outstanding send batch.
     written_data: u64,
@@ -288,6 +290,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         uni_limit_pending: false,
         retired_credit: list.new(),
         peer_max_data: 0,
+        peer_window: 0,
         written_data: 0,
         writers_due: false,
         data_blocked_at: None,
@@ -365,6 +368,7 @@ fn start_streams(
     st.bidi_limit = t.max_streams_bidi
     st.uni_limit = t.max_streams_uni
     st.peer_max_data = p.initial_max_data
+    st.peer_window = p.initial_max_data
     st.send_bytes = t.send_bytes
     st.reset_stream_at = p.reset_stream_at
     st.local_bidi_limit = p.initial_max_streams_bidi

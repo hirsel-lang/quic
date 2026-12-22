@@ -567,6 +567,9 @@ fn record_flood(window: u64) -> List[Step] {
     let mut packets: List[quic.Output] = list.with_capacity(65)
     let mut events: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
+    let data = pattern(window, 1)
+    let mut queue: List[(quic.StreamId, u64)] = list.new()
+    let mut total = 0u64
     let mut queued = false
     let mut hostile = false
     let mut quiet = 0u64
@@ -617,16 +620,20 @@ fn record_flood(window: u64) -> List[Step] {
             quiet = 0
         }
         if !queued && list.len(events) > 0 {
-            let mut total = 0u64
-            let data = pattern(window, 1)
-            for _ in 0u64 .. 4 {
-                let id = result.unwrap(quic.open(mut client, c, true))
-                total += result.unwrap(quic.write(mut client, c, id, data, true))
+            if list.len(queue) == 0 {
+                for _ in 0u64 .. 4 {
+                    list.push(mut queue, (result.unwrap(quic.open(mut client, c, true)), 0))
+                }
             }
-            if total != window {
-                fail("the client did not queue exactly the connection credit")
+            // Two streams hold the window. The last of it is queued once the rest was acknowledged.
+            for k in 0u64 .. 2 {
+                let (id, at) = queue[k]
+                let more = list.slice(data, at, window)
+                let n = result.unwrap(quic.write(mut client, c, id, more, true))
+                queue[k] = (id, at + n)
+                total += n
             }
-            queued = true
+            queued = total == window
         } else if queued && quiet >= 100 {
             if hostile {
                 return take steps
@@ -807,7 +814,11 @@ fn send_bound() {
         Ok(r) => r,
         Error(_) => fail("bound scope refused"),
     }
-    if accepted != SEND_BYTES || shared_taken || later != 0 {
+    // One stream leaves a 64th for small messages on others.
+    if accepted > SEND_BYTES
+        || accepted < SEND_BYTES - SEND_BYTES / 64
+        || shared_taken
+        || later != 0 {
         fail("send_bytes did not bound queued and unacknowledged bytes")
     }
     // Deliver what was sent; the server's acknowledgement must bring Writable.
