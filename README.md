@@ -42,6 +42,8 @@ Close a path as soon as its local address is gone. Otherwise QUIC abandons a
 validated path past path 0 once this end has waited 15 seconds for an answer, or
 three probe timeouts if those are longer. Unacknowledged data moves to an open
 path. `quic.unacknowledged` tells a route that owes nothing from one that has stalled.
+`quic.send_room` says how much more a connection can queue, and `quic.stream_held` how
+much of that budget one stream is using.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
 Each validated path gets its own.
 

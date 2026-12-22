@@ -11,8 +11,8 @@ fn reset_send(mut s: Send, code: u64, reliable: u64) -> (u64, u64) {
     if s.written > keep {
         s.written = keep
     }
-    // QUIC-9: a piece is refunded when it is dropped; one that straddles keep stays
-    // charged whole until it is freed.
+    // QUIC-9: a piece is refunded when it is dropped; one that straddles a reliable size
+    // stays charged whole until it is freed.
     let mut freed = 0u64
     let mut n = list.len(s.pieces)
     while n > s.head && s.pieces[n - 1].offset >= keep {
@@ -20,6 +20,8 @@ fn reset_send(mut s: Send, code: u64, reliable: u64) -> (u64, u64) {
         n -= 1
     }
     list.truncate(mut s.pieces, n)
+    s.held -= freed
+    freed += free_pieces(mut s, s.floor)
     trim_runs_above(mut s.resend, reliable)
     s.fin = false
     s.fin_pending = false
@@ -586,16 +588,8 @@ fn free_pieces(mut s: Send, from: u64) -> u64 {
     } else if s.head >= 32 && 2 * s.head >= list.len(s.pieces) {
         compact_pieces(mut s)
     }
+    s.held -= freed
     freed
-}
-
-/// The charges of every piece a stream still holds.
-fn pieces_charge(s: Send) -> u64 {
-    let mut total = 0u64
-    for k in s.head .. list.len(s.pieces) {
-        total += s.pieces[k].charge
-    }
-    total
 }
 
 /// One acknowledged frame. Returns the send memory it freed.
@@ -1110,7 +1104,7 @@ fn retire_stream(mut st: Streams, id: u64) {
         release_all(mut st.pool, mut r)
     }
     if let Some(s) = st.list[i].send {
-        st.held -= pieces_charge(s)
+        st.held -= s.held
     }
     if !local_stream(st, id) {
         if uni(id) {

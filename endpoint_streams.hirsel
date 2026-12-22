@@ -194,6 +194,7 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
                 mut s.pieces,
                 Piece(offset: s.written, len: n, data: Owned(take owned), charge: charge),
             )
+            s.held += charge
             s.written += n
             active = true
         }
@@ -275,6 +276,7 @@ fn write_shared_in(
                 mut s.pieces,
                 Piece(offset: s.written, len: n, data: Held(take slice), charge: charge),
             )
+            s.held += charge
             s.written += n
             active = true
         }
@@ -464,6 +466,40 @@ pub fn unacknowledged(e: Endpoint, c: ConnectionHandle) -> bool {
         return false
     }
     conn.streams.held > 0
+}
+
+/// How much more connection `c` can queue: what is left of send_bytes or of the peer's
+/// connection credit, whichever is smaller. Bytes count against send_bytes until they are
+/// acknowledged or their stream is reset. A stream's own credit can still be smaller.
+/// Zero for an unknown connection.
+pub fn send_room(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
+    let Some(i) = slot_at(e, c) else {
+        return 0
+    }
+    let Some(conn) = e.connections[i] else {
+        return 0
+    }
+    order.min(
+        headroom(conn.streams.send_bytes, conn.streams.held),
+        headroom(conn.streams.peer_max_data, conn.streams.written_data),
+    )
+}
+
+/// What one stream's unsent and unacknowledged bytes take of send_bytes.
+/// Zero for an unknown stream.
+pub fn stream_held(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 noalloc {
+    let Some(i) = slot_at(e, c) else {
+        return 0
+    }
+    let StreamId(id) = s
+    if let Some(conn) = e.connections[i] {
+        if let Some(k) = find(conn.streams, id) {
+            if let Some(tx) = conn.streams.list[k].send {
+                return tx.held
+            }
+        }
+    }
+    0
 }
 
 /// The largest offset received on a stream, read or not (WT-5).

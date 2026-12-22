@@ -830,6 +830,92 @@ fn send_bound() {
     }
 }
 
+/// send_room is the tighter of send_bytes and the peer's connection credit. Bytes count
+/// until they are acknowledged, not until they are sent, and a reset returns them all at
+/// once, even when the peer has acknowledged part of a shared slice.
+@test
+fn send_room_follows_acknowledgement_and_reset() -> Result[(), ()] {
+    for shared_write in [false, true] {
+        for credit_bound in [false, true] {
+            let (credit, budget) = if credit_bound {
+                (64 * KIB, 256 * KIB)
+            } else {
+                (256 * KIB, 64 * KIB)
+            }
+            let mut server = stream_server(stream_transport(credit, credit, 64 * KIB))
+            let mut client = qs3_client()
+            let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, budget))
+            let bulk = result.unwrap(quic.open(mut client, c, true))
+            let small = result.unwrap(quic.open(mut client, c, true))
+            assert(quic.send_room(client, c) == 64 * KIB)
+            for (id, n) in [(bulk, 40 * KIB), (small, 8 * KIB)] {
+                let data = pattern(n, 3)
+                if shared_write {
+                    let whole = quic.payload_whole(shared.new(take data))
+                    assert(result.unwrap(quic.write_shared(mut client, c, id, take whole, false)))
+                } else {
+                    assert(result.unwrap(quic.write(mut client, c, id, data, false)) == n)
+                }
+            }
+            let held = quic.stream_held(client, c, bulk)
+            assert(held >= 40 * KIB)
+            let used = if credit_bound {
+                48 * KIB
+            } else {
+                held + quic.stream_held(client, c, small)
+            }
+            assert(quic.send_room(client, c) == 64 * KIB - used)
+            let mut wire: Bytes = list.with_capacity(64 * 1200)
+            let mut packets: List[quic.Output] = list.with_capacity(65)
+            let mut at_server: List[quic.Event] = list.new()
+            let mut at_client: List[quic.Event] = list.new()
+            if !credit_bound {
+                let sent = pump(
+                    mut client,
+                    mut server,
+                    CLIENT_ADDR,
+                    2,
+                    mut wire,
+                    mut packets,
+                    mut at_server,
+                )
+                assert(sent > 1)
+                assert(quic.stream_held(client, c, bulk) == held)
+                assert(quic.send_room(client, c) == 64 * KIB - used)
+                let _ = pump(
+                    mut server,
+                    mut client,
+                    SERVER_ADDR,
+                    2,
+                    mut wire,
+                    mut packets,
+                    mut at_client,
+                )
+                assert(quic.stream_held(client, c, bulk) > 0)
+            }
+            result.unwrap(quic.reset(mut client, c, bulk, 7, 0))
+            assert(quic.stream_held(client, c, bulk) == 0)
+            let kept = if credit_bound {
+                8 * KIB
+            } else {
+                quic.stream_held(client, c, small)
+            }
+            assert(quic.send_room(client, c) == 64 * KIB - kept)
+            for step in 1u64 .. 200 {
+                settle(mut client, mut server, 2 + step * MS, mut at_server, mut at_client)
+            }
+            assert(quic.stream_held(client, c, small) == 0)
+            let spent = if credit_bound {
+                8 * KIB
+            } else {
+                0
+            }
+            assert(quic.send_room(client, c) == 64 * KIB - spent)
+        }
+    }
+    Ok(())
+}
+
 fn stream_open_reports_blocked(bidi: bool, limit: u64) {
     let mut server_config = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
     server_config.max_streams_bidi = limit

@@ -78,6 +78,8 @@ type Recv {
 type Send {
     pieces: List[Piece],
     head: u64,
+    /// The sum of the charges of `pieces`.
+    held: u64,
     written: u64,
     /// First offset that has not been put into a packet.
     next: u64,
@@ -441,6 +443,7 @@ fn new_send(credit: u64, send_bytes: u64) -> Send {
     Send(
         pieces: list.with_capacity(piece_cap),
         head: 0,
+        held: 0,
         written: 0,
         next: 0,
         sent: 0,
