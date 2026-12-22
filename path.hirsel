@@ -295,7 +295,7 @@ type DownloadProbe {
 }
 
 fn download_hole(r: Recv) -> bool noalloc {
-    r.stop == None
+    !gave_up(r)
         && option.is_none(r.reset)
         && (contiguous(r) < r.highest || (r.highest == 0 && r.final_size == None))
 }

@@ -400,7 +400,9 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
             },
             None => {
                 fin = r.final_size == Some(r.read)
-                r.fin_read = fin
+                if fin && !gave_up(r) {
+                    r.reading = EndRead
+                }
                 raise_stream_credit(window, mut r)
                 limit_pending = r.limit_pending
             },
@@ -424,9 +426,9 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
 /// Appends the stream's contiguous received bytes to out, up to its spare capacity, and
 /// returns whether the stream's final byte has been read. The count read is the growth of
 /// out. A stream whose bytes have all been read stays known until a read returns true or
-/// the stream is stopped. After the peer closes, what arrived before stays readable until
-/// it is read or the draining period ends; an endpoint holds 1 MiB of it past its newest
-/// closed connection's.
+/// the stream is stopped, and until then it counts against the peer's stream limit. After
+/// the peer closes, what arrived before stays readable until it is read or the draining
+/// period ends; an endpoint holds 1 MiB of it past its newest closed connection's.
 pub fn read(
     mut e: Endpoint,
     c: ConnectionHandle,
@@ -617,10 +619,14 @@ fn stop_in(mut st: Streams, id: u64, code: u64) -> Result[(), QuicError] {
     let mut found = false
     if let Some(mut r) = st.list[i].recv {
         found = true
-        if let None = r.stop {
-            r.stop = Some(code)
-            pending = r.final_size != Some(r.read)
-            r.stop_pending = pending
+        if !gave_up(r) {
+            // RFC 9000 §3.5: STOP_SENDING is only for a stream that still has bytes to come.
+            pending = !all_received(r)
+            r.reading = if pending {
+                StopOwed(code)
+            } else {
+                GaveUp(code)
+            }
         }
     }
     if pending {
@@ -634,6 +640,8 @@ fn stop_in(mut st: Streams, id: u64, code: u64) -> Result[(), QuicError] {
     Error(StreamState)
 }
 
+/// Gives up reading. The peer is asked to send no more unless all of it is here already
+/// (RFC 9000 §3.5). Unread bytes are dropped once the last arrives, without a Readable.
 pub fn stop(mut e: Endpoint, c: ConnectionHandle, s: StreamId, code: u64) -> Result[(), QuicError] {
     let i = stream_slot(mut e, c)?
     let StreamId(id) = s

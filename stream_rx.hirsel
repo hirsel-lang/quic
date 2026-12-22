@@ -89,6 +89,7 @@ fn receive_stream(
     let gaps = st.max_gaps
     let mut grow = 0u64
     let mut readable = false
+    let mut stopped = false
     let mut early_data = st.receiving_early
     if let Some(mut r) = st.list[i].recv {
         if let Some(f) = r.final_size {
@@ -136,6 +137,7 @@ fn receive_stream(
                 readable = true
             }
         }
+        stopped = gave_up(r)
     } else {
         return Error(Wire(0x05, frame))
     }
@@ -143,8 +145,9 @@ fn receive_stream(
     if grow > 0 {
         raise_connection_credit(mut st)
     }
-    if fin {
-        list.push(mut st.retire_candidates, id)
+    if stopped {
+        retire_stream(mut st, id)
+        return Ok(None)
     }
     if readable {
         list.push(mut events, Readable(c: handle, s: StreamId(id), early_data: early_data))

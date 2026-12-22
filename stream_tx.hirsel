@@ -285,10 +285,8 @@ fn stream_needs_control(s: Stream) -> bool {
         if r.limit_pending {
             return true
         }
-        if let Some(_) = r.stop {
-            if r.stop_pending {
-                return true
-            }
+        if stop_owed(r) {
+            return true
         }
     }
     if let Some(tx) = s.send {
@@ -407,16 +405,15 @@ fn control_frames(
                 ) {
                 r.limit_pending = false
             }
-            if let Some(code) = r.stop {
-                if r.stop_pending
-                    && control(
-                        StopSending(stream: id, code: code),
-                        StopSent(id),
-                        cap,
-                        mut payload,
-                        mut frames,
-                    ) {
-                    r.stop_pending = false
+            if let StopOwed(code) = r.reading {
+                if control(
+                    StopSending(stream: id, code: code),
+                    StopSent(id),
+                    cap,
+                    mut payload,
+                    mut frames,
+                ) {
+                    r.reading = GaveUp(code)
                 }
             }
         }
@@ -944,10 +941,8 @@ fn has_pending_streams(st: Streams) -> bool {
                 if r.limit_pending {
                     return true
                 }
-                if let Some(_) = r.stop {
-                    if r.stop_pending {
-                        return true
-                    }
+                if stop_owed(r) {
+                    return true
                 }
             }
             if let Some(tx) = st.list[i].send {
@@ -1148,8 +1143,10 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
             if let Some(i) = find(st, id) {
                 let mut pending = false
                 if let Some(mut r) = st.list[i].recv {
-                    r.stop_pending = true
-                    pending = true
+                    if let GaveUp(code) = r.reading {
+                        r.reading = StopOwed(code)
+                        pending = true
+                    }
                 }
                 if pending {
                     mark_control_pending(mut st, i)
@@ -1185,11 +1182,14 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
 
 fn recv_done(recv: Option[Recv]) -> bool noalloc {
     if let Some(r) = recv {
+        if gave_up(r) {
+            return all_received(r)
+        }
         if let Some(x) = r.reset {
             return r.read >= x.reliable
         }
-        if let Some(f) = r.final_size {
-            return r.read == f && (r.fin_read || r.stop != None)
+        if let EndRead = r.reading {
+            return true
         }
         return false
     }
@@ -1228,8 +1228,15 @@ fn retire_stream(mut st: Streams, id: u64) {
         return
     }
     let held = st.list[i].credit_held
+    let mut unread = 0u64
     if let Some(mut r) = st.list[i].recv {
+        if let Some(end) = receive_end(r) {
+            unread = int.saturating_sub(end, r.read)
+        }
         release_all(mut st.pool, mut r)
+    }
+    if unread > 0 {
+        release_data(mut st, unread)
     }
     if let Some(s) = st.list[i].send {
         st.held -= s.held

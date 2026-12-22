@@ -493,6 +493,86 @@ fn check_end_is_read(bidi: bool, stops: bool) {
     }
 }
 
+type StopRoute: key = AllReceived | EndCrosses | GapFills | ReliableReset
+
+/// A stopped stream ends once every byte up to its end is here, read or not (RFC 9000 §3.5),
+/// and gives the peer back its stream and the connection credit its unread bytes took.
+fn check_stop_gives_back(route: StopRoute, bidi: bool) {
+    let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (
+        c,
+        s,
+    ) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let body = pattern(10000, 3)
+    let kind: u8 = if bidi {
+        0
+    } else {
+        2
+    }
+    let mut now = 2 * MS
+    // Three times the four streams the peer may have open, and twice its connection credit.
+    for round in 0u8 .. 12 {
+        let raw = kind + 4 * round
+        let id = quic.StreamId(int.widen(raw))
+        assert(result.unwrap(quic.open(mut client, c, bidi)) == id)
+        if route == GapFills {
+            let mut tail: Bytes = list.with_capacity(8)
+            list.append(mut tail, b"\x0f")
+            list.push(mut tail, raw)
+            list.append(mut tail, b"\x05\x03abc")
+            result.unwrap(quic.send_frames(mut client, c, tail))
+        } else {
+            let n = result.unwrap(quic.write(mut client, c, id, body, route == AllReceived))
+            if n != 10000 {
+                fail("a stopped stream kept connection credit")
+            }
+        }
+        for _ in 0u64 .. 3 {
+            settle(mut client, mut server, now, mut at_server, mut at_client)
+            now += 50 * MS
+        }
+        if route == ReliableReset {
+            result.unwrap(quic.reset(mut client, c, id, 7, 6000))
+            settle(mut client, mut server, now, mut at_server, mut at_client)
+        }
+        let ends_first = round % 2 == 0
+        if bidi && ends_first {
+            assert(result.unwrap(quic.write(mut server, s, id, b"", true)) == 0)
+            settle(mut client, mut server, now, mut at_server, mut at_client)
+            now += 50 * MS
+        }
+        if route == EndCrosses {
+            assert(result.unwrap(quic.write(mut client, c, id, b"", true)) == 0)
+        }
+        result.unwrap(quic.stop(mut server, s, id, 9))
+        if route == GapFills {
+            let mut head: Bytes = list.with_capacity(12)
+            list.append(mut head, b"\x0e")
+            list.push(mut head, raw)
+            list.append(mut head, b"\x00\x05abcde")
+            result.unwrap(quic.send_frames(mut client, c, head))
+        }
+        // What the client had under way arrives before it can hear of the stop.
+        let _ = pump(mut client, mut server, CLIENT_ADDR, now, mut wire, mut packets, mut at_server)
+        if bidi && !ends_first {
+            assert(result.unwrap(quic.write(mut server, s, id, b"", true)) == 0)
+        }
+        for _ in 0u64 .. 2 {
+            now += 50 * MS
+            settle(mut client, mut server, now, mut at_server, mut at_client)
+        }
+        let mut into: Bytes = list.with_capacity(16)
+        if let Error(UnknownStream) = quic.read(mut server, s, id, mut into) {} else {
+            fail("a stopped stream whose bytes all arrived did not retire")
+        }
+    }
+}
+
 /// QUIC-5 max_gaps: the 33rd out-of-order range is dropped unacknowledged, as if lost, and
 /// is taken when it arrives again after a gap has closed.
 fn check_gap_cap() {
@@ -596,6 +676,9 @@ fn check_stream_refusals() {
     for bidi in [true, false] {
         check_end_is_read(bidi, false)
         check_end_is_read(bidi, true)
+        for route in [AllReceived, EndCrosses, GapFills, ReliableReset] {
+            check_stop_gives_back(route, bidi)
+        }
     }
     check_gap_cap()
 }

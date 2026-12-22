@@ -67,6 +67,10 @@ type Repair {
     uncertain_end: u64
 }
 
+/// Whether the application still reads. EndRead: a read told it of the end (RFC 9000 §3.2
+/// Data Read). StopOwed: it gave up, and STOP_SENDING with this code waits for a packet.
+type Reading = Reads | EndRead | StopOwed(u64) | GaveUp(u64)
+
 type Recv {
     early_data: bool,
     base: u64,
@@ -77,11 +81,22 @@ type Recv {
     limit: u64,
     final_size: Option[u64],
     reset: Option[Box[StreamReset]],
-    stop: Option[u64],
-    stop_pending: bool,
-    limit_pending: bool,
-    /// The application has been told of the end, by a read (RFC 9000 §3.2 Data Read).
-    fin_read: bool
+    reading: Reading,
+    limit_pending: bool
+}
+
+fn gave_up(r: Recv) -> bool noalloc {
+    match r.reading {
+        StopOwed(_) | GaveUp(_) => true,
+        _ => false,
+    }
+}
+
+fn stop_owed(r: Recv) -> bool noalloc {
+    if let StopOwed(_) = r.reading {
+        return true
+    }
+    false
 }
 
 type Send {
@@ -446,10 +461,8 @@ fn new_recv(st: Streams) -> Recv {
         limit: st.stream_window,
         final_size: None,
         reset: None,
-        stop: None,
-        stop_pending: false,
+        reading: Reads,
         limit_pending: false,
-        fin_read: false,
     )
 }
 
@@ -634,6 +647,21 @@ fn contiguous(r: Recv) -> u64 noalloc {
         return r.runs[0].end
     }
     r.read
+}
+
+/// Where the bytes a reader can still get stop, once the peer has said.
+fn receive_end(r: Recv) -> Option[u64] noalloc {
+    if let Some(x) = r.reset {
+        return Some(x.reliable)
+    }
+    r.final_size
+}
+
+fn all_received(r: Recv) -> bool noalloc {
+    if let Some(end) = receive_end(r) {
+        return contiguous(r) >= end
+    }
+    false
 }
 
 fn missing_pages(r: Recv, start: u64, end: u64) -> u64 {
