@@ -735,8 +735,12 @@ fn store(mut pool: Pool, mut r: Recv, start: u64, data: Bytes) {
     }
 }
 
-/// Return pages wholly below the read point to the pool.
+/// Return pages without unread bytes to the pool. A page below a gap stays, since filling the
+/// gap needs it. Otherwise open streams that were read would take every page.
 fn release_pages(mut pool: Pool, mut r: Recv) {
+    if list.is_empty(r.runs) {
+        release_all(mut pool, mut r)
+    }
     let read = (r.read - r.base) / PAGE
     if read == 0 {
         return

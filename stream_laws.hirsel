@@ -1226,10 +1226,35 @@ fn a_read_window_returns(window: u64) {
     }
 }
 
+/// `count` streams each carry seven bytes, are read and stay open.
+fn read_streams_hold_no_pages(window: u64, count: u64) {
+    let mut offered = stream_transport(window, window, 64 * KIB)
+    offered.max_streams_bidi = count
+    let mut server = stream_server(take offered)
+    let mut client = qs3_client()
+    let limits = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
+    let (c, s) = handshake_pair(mut client, mut server, take limits)
+    let mut now = MS
+    for i in 0u64 .. count {
+        let data = pattern(7, i)
+        let id = result.unwrap(quic.open(mut client, c, true))
+        if result.unwrap(quic.write(mut client, c, id, data, false)) != 7 {
+            fail("stream \(i) had no credit though every byte was read")
+        }
+        deliver_until(mut client, mut server, s, id, 7, mut now)
+        let mut into: Bytes = list.with_capacity(16)
+        let _ = result.unwrap(quic.read(mut server, s, id, mut into))
+        if into != data {
+            fail("stream \(i) read other bytes than were written")
+        }
+    }
+}
+
 /// bug: A peer, or our own writer, can make a connection hold more than its credit or
 /// send_bytes. A blocked open can fail to notify the peer, including after abandoning a poll.
 /// Streams nobody reads can hold back the credit a stream being read has earned. The end of a
-/// burst can leave half a window owed for a round trip.
+/// burst can leave half a window owed for a round trip. Streams that were read can keep the pages
+/// that bytes within the credit need.
 /// oracle: QUIC-9 and QUIC-5 bounds with the configured windows and QUIC-1 commit rules.
 /// RFC 9000 §4.1 defines FLOW_CONTROL_ERROR and §19.14 defines STREAMS_BLOCKED. Under §4.2
 /// a receiver may not leave a sender blocked while it has credit to give.
@@ -1248,6 +1273,8 @@ fn flow_control_bounds_memory() -> Result[(), ()] {
     unread_streams_leave_credit(4096 * KIB, 2048 * KIB, 2, 500 * KIB)
     unread_streams_leave_credit(2 * KIB, KIB, 2, 450)
     a_read_window_returns(64 * KIB)
+    // QUIC-9 gives a window of one page 1 + 2 × (32 + 2) = 69 pages.
+    read_streams_hold_no_pages(KIB, 80)
     send_bound()
     Ok(())
 }
@@ -1552,8 +1579,7 @@ fn pool_is(e: quic.Endpoint, c: quic.ConnectionHandle, reserved: u64, touched: u
 /// the reservation is not whole and a later store can fail mid-transfer.
 /// oracle: QUIC-9 sizes the pool at w + 2 × (max_gaps + 2) pages of 1 KiB, here
 /// 256 + 68 = 324 pages; 10,241 in-order bytes from offset 0 span pages 0 through 10. After
-/// the read, pages 0 to 9 return, and the next 10,241 bytes span pages 10 to 20, which the
-/// kept page 10 and the ten returned pages cover.
+/// the read, all eleven return, and the next 10,241 bytes span pages 10 to 20.
 @test
 fn receive_pool_touches_pages_on_use() -> Result[(), ()] {
     let reserved = 324 * KIB
