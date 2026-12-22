@@ -12,7 +12,7 @@ cannot decrypt without a key log come back `unsupported` from the runner; Hirsel
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
 run_endpoint.sh declines (exit 127) are `unsupported` too.
 
-Five peer faults fail a cell when the simulator drops the wrong packets. All still count
+Six peer faults fail a cell when the simulator drops the wrong packets. All still count
 as failures, because the saved traces cannot tell them from a fault of ours: without keys, a
 lost CONNECTION_CLOSE looks like msquic's lost challenge, and no trace shows why a peer
 stopped sending.
@@ -31,6 +31,11 @@ stopped sending.
   even the ACK of our PING, and its PTO probes only Handshake, so the handshake idles
   out. RFC 9002 §7 exempts ACK-only packets from congestion control and RFC 9000 §13.2.1
   requires that ACK at once.
+- quinn client, `handshakeloss` and `handshakecorruption`: the same fault from the other side.
+  Each lost Finished shrinks its congestion window, while 1-RTT packets we cannot read before
+  that Finished stay in flight. The pending Finished then blocks every Handshake packet, even
+  the ACK of our PINGs, and its PTO probes only 1-RTT, which RFC 9002 §6.2.1 forbids before
+  the handshake is confirmed.
 - quinn server, `rebind-port` and `rebind-addr`: its first PATH_CHALLENGE to the new address
   leaves in a 1,452-byte datagram. If that is lost and the client's ACKs since the rebind add
   up to under 484 bytes, three times what arrived (RFC 9000 §8.1) does not allow a second.
