@@ -1189,7 +1189,7 @@ fn recv_done(recv: Option[Recv]) -> bool noalloc {
             return r.read >= x.reliable
         }
         if let Some(f) = r.final_size {
-            return r.read == f
+            return r.read == f && (r.fin_read || r.stop != None)
         }
         return false
     }

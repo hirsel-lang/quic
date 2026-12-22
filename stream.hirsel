@@ -79,7 +79,9 @@ type Recv {
     reset: Option[Box[StreamReset]],
     stop: Option[u64],
     stop_pending: bool,
-    limit_pending: bool
+    limit_pending: bool,
+    /// The application has been told of the end, by a read (RFC 9000 §3.2 Data Read).
+    fin_read: bool
 }
 
 type Send {
@@ -447,6 +449,7 @@ fn new_recv(st: Streams) -> Recv {
         stop: None,
         stop_pending: false,
         limit_pending: false,
+        fin_read: false,
     )
 }
 

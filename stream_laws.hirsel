@@ -440,6 +440,59 @@ fn check_reliable_delivery() {
     }
 }
 
+/// A FIN that arrives alone, after every byte before it was read and the other half has
+/// ended, is reported by the next read (RFC 9000 §3.2: Data Read follows the application
+/// being told of the end). A stop in place of that read gives the stream up as well.
+fn check_end_is_read(bidi: bool, stops: bool) {
+    let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (
+        c,
+        s,
+    ) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, bidi))
+    assert(result.unwrap(quic.write(mut client, c, id, b"all", false)) == 3)
+    settle(mut client, mut server, 2, mut at_server, mut at_client)
+    let mut into: Bytes = list.with_capacity(16)
+    assert(!result.unwrap(quic.read(mut server, s, id, mut into)))
+    if bidi {
+        assert(result.unwrap(quic.write(mut server, s, id, b"", true)) == 0)
+        settle(mut client, mut server, 3, mut at_server, mut at_client)
+    }
+    list.clear(mut at_server)
+    assert(result.unwrap(quic.write(mut client, c, id, b"", true)) == 0)
+    settle(mut client, mut server, 4, mut at_server, mut at_client)
+    // An acknowledgement that follows the FIN must not end the stream either.
+    let other = result.unwrap(quic.open(mut server, s, false))
+    assert(result.unwrap(quic.write(mut server, s, other, b"x", false)) == 1)
+    settle(mut client, mut server, 5, mut at_server, mut at_client)
+    settle(mut client, mut server, 100 * MS, mut at_server, mut at_client)
+    let mut told = false
+    for event in at_server {
+        if let Readable(s: of, ..) = event {
+            told = told || of == id
+        }
+    }
+    if !told {
+        fail("the end was not announced")
+    }
+    if stops {
+        result.unwrap(quic.stop(mut server, s, id, 0))
+    } else {
+        match quic.read(mut server, s, id, mut into) {
+            Ok(fin) => if !fin || into != b"all" {
+                fail("the end was not reported")
+            },
+            Error(_) => fail("the stream went before its end was read"),
+        }
+    }
+    if let Error(UnknownStream) = quic.read(mut server, s, id, mut into) {} else {
+        fail("a stream read to its end did not retire")
+    }
+}
+
 /// QUIC-5 max_gaps: the 33rd out-of-order range is dropped unacknowledged, as if lost, and
 /// is taken when it arrives again after a gap has closed.
 fn check_gap_cap() {
@@ -540,6 +593,10 @@ fn check_stream_refusals() {
         0x04,
     )
     check_reliable_delivery()
+    for bidi in [true, false] {
+        check_end_is_read(bidi, false)
+        check_end_is_read(bidi, true)
+    }
     check_gap_cap()
 }
 
