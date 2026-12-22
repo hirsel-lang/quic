@@ -23,11 +23,12 @@ as failures:
 - quiche client, `handshakeloss`: with its Finished unacknowledged, every other PTO probes
   only 1-RTT, which doubles the wait for the next Finished. RFC 9002 §6.2.1 forbids an
   Application Data PTO before the handshake is confirmed.
-- quinn server, `handshakecorruption`: each lost ServerHello shrinks its congestion window,
-  while Handshake packets the client has no keys for stay in flight. Once they fill the
-  window, a pending ServerHello blocks every Initial packet, even the ACK of our PING, and
-  its PTO probes only Handshake, so the handshake idles out. RFC 9002 §7 exempts ACK-only
-  packets from congestion control and RFC 9000 §13.2.1 requires that ACK at once.
+- quinn server, `handshakeloss` and `handshakecorruption`: each lost ServerHello shrinks
+  its congestion window, while Handshake packets the client has no keys for stay in
+  flight. Once they fill the window, a pending ServerHello blocks every Initial packet,
+  even the ACK of our PING, and its PTO probes only Handshake, so the handshake idles
+  out. RFC 9002 §7 exempts ACK-only packets from congestion control and RFC 9000 §13.2.1
+  requires that ACK at once.
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
