@@ -850,6 +850,11 @@ fn header_refusals() {
     }
 }
 
+/// Clients that share an address differ in the connection IDs they choose (RFC 9000 §7.2).
+fn wrap_client(seed: u64) -> quic.Endpoint {
+    result.unwrap(quic.endpoint(provide.random(seed), endpoint_config(), list.new()))
+}
+
 fn wrap_handshake(
     mut client: quic.Endpoint,
     mut server: quic.Endpoint,
@@ -900,7 +905,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     let mut server = qs3_server(None)
     // Keep a long-lived connection on ConnectionHandle(0) while advancing next_handle
     // to 0xfffffffe (two below 2^32).
-    let mut c0 = qs3_client()
+    let mut c0 = wrap_client(39)
     let _ = result
         .unwrap(quic.connect(
         mut c0,
@@ -921,7 +926,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     quic.set_next_handle(mut server, 0xfffffffe)
     // Accept three more Initials crossing 2^32: 0xfffffffe, 0xffffffff, then wrapping
     // past 2^32 while skipping still-live ConnectionHandle(0) to assign ConnectionHandle(1).
-    let mut c1 = qs3_client()
+    let mut c1 = wrap_client(40)
     let _ = result
         .unwrap(quic.connect(
         mut c1,
@@ -936,7 +941,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     let Some(h1) = h1_opt else {
         fail("connection at 0xfffffffe did not establish")
     }
-    let mut c2 = qs3_client()
+    let mut c2 = wrap_client(41)
     let _ = result
         .unwrap(quic.connect(
         mut c2,
@@ -951,7 +956,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     let Some(h2) = h2_opt else {
         fail("connection at 0xffffffff did not establish")
     }
-    let mut c3 = qs3_client()
+    let mut c3 = wrap_client(42)
     let _ = result
         .unwrap(quic.connect(
         mut c3,
@@ -982,7 +987,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     }
     // At live == limits.connections (4), a 5th Initial must still be refused with
     // CONNECTION_REFUSED (0x02).
-    let mut c4 = qs3_client()
+    let mut c4 = wrap_client(43)
     let _ = result
         .unwrap(quic.connect(
         mut c4,
@@ -1007,7 +1012,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     if quic.live_connections(server) != 3 {
         fail("idle connection did not release its slot")
     }
-    let mut c5 = qs3_client()
+    let mut c5 = wrap_client(44)
     let _ = result
         .unwrap(quic.connect(
         mut c5,
@@ -1023,7 +1028,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         fail("server did not admit a new Initial after releasing a slot past 2^32 handles")
     }
     // Client-side connect() also wraps past 2^32 without returning Limit.
-    let mut wrap_client = qs3_client()
+    let mut wrap_client = wrap_client(45)
     quic.set_next_handle(mut wrap_client, 0xffffffff)
     let a = result
         .unwrap(quic.connect(

@@ -1030,6 +1030,113 @@ fn client_resends_initial_when_handshake_arrives_without_keys() -> Result[(), ()
     Ok(())
 }
 
+/// bug: a client drops the Handshake packets that reach it before the whole ServerHello, so
+/// the handshake waits for the server's PTO. A post-quantum ServerHello spans two Initial
+/// packets with a Handshake packet between them, so that happened on lossless paths too.
+/// oracle: RFC 9000 §5.2.1: a client may keep packets it has no keys for yet. All the
+/// server sent has arrived, so nothing further is needed to finish the handshake.
+@test
+fn client_opens_handshake_packets_that_overtook_the_server_hello() -> Result[(), ()] {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), long_idle()),
+    ))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let _ = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        long_idle(),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    deliver_each(mut server, mut at_server, CLIENT_ADDR, drain_datagrams(mut client, 0), 10 * MS)
+    let mut hellos: List[Bytes] = list.new()
+    let mut rest: List[Bytes] = list.new()
+    for d in drain_datagrams(mut server, 10 * MS) {
+        let (_, cut) = kind_bytes(d, Initial)
+        if cut > 0 {
+            list.push(mut hellos, clone(list.slice(d, 0, cut)))
+        }
+        if cut < list.len(d) {
+            list.push(mut rest, clone(list.slice(d, cut, list.len(d))))
+        }
+    }
+    if list.is_empty(hellos) || list.is_empty(rest) {
+        fail("the server's first flight lacked its ServerHello or its Handshake packets")
+    }
+    deliver_each(mut client, mut at_client, SERVER_ADDR, rest, 20 * MS)
+    deliver_each(mut client, mut at_client, SERVER_ADDR, hellos, 20 * MS)
+    if !connected(at_client) {
+        fail("the client has the server's whole flight but did not finish the handshake")
+    }
+    Ok(())
+}
+
+/// bug: a server forgets the connection ID its client first chose once the handshake
+/// completes, so a late copy of the client's Initial is answered as a new attempt.
+/// oracle: RFC 9000 §7.2: that connection ID keeps naming this connection, whose Initial
+/// keys are gone (RFC 9001 §4.9.1), so the copy is discarded without a reply.
+@test
+fn late_copy_of_the_first_initial_is_not_a_new_attempt() -> Result[(), ()] {
+    let mut server = result
+        .unwrap(quic.endpoint(
+        provide.random(17),
+        endpoint_config(),
+        serving(p256_identity(false), long_idle()),
+    ))
+    let mut client = result.unwrap(quic.endpoint(provide.random(39), endpoint_config(), list.new()))
+    let _ = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        long_idle(),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let first = drain_datagrams(mut client, 0)
+    deliver_each(mut server, mut at_server, CLIENT_ADDR, first, 0)
+    for step in 0u64 .. 8 {
+        let now = step * MS
+        deliver_each(mut client, mut at_client, SERVER_ADDR, drain_datagrams(mut server, now), now)
+        deliver_each(mut server, mut at_server, CLIENT_ADDR, drain_datagrams(mut client, now), now)
+    }
+    if !connected(at_client) || !connected(at_server) {
+        fail("the handshake did not complete over a lossless path")
+    }
+    list.clear(mut at_server)
+    let _ = drain_datagrams(mut server, 8 * MS)
+    deliver_each(mut server, mut at_server, CLIENT_ADDR, first, 8 * MS)
+    if !list.is_empty(at_server) || !list.is_empty(drain_datagrams(mut server, 8 * MS)) {
+        fail("the server answered a late copy of an established connection's Initial")
+    }
+    Ok(())
+}
+
+fn deliver_each(
+    mut e: quic.Endpoint,
+    mut events: List[quic.Event],
+    from: Addr,
+    sent: List[Bytes],
+    now: u64,
+) {
+    for d in sent {
+        let mut wire: Bytes = clone(d)
+        let len = list.len(wire)
+        quic.receive_datagram(mut e, mut events, now, from, 0, mut wire, 0, len)
+    }
+}
+
 /// bug: a client whose Finished was lost answers the server's PTO resend of its handshake
 /// flight with ACKs only and keeps its Finished for its own PTO; when those probes are
 /// lost too the server's handshake deadline passes (QNS handshakeloss against msquic: the

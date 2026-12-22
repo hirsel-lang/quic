@@ -158,8 +158,7 @@ pub type DropReason: key =
 
 const MAX_NUMBER: u64 = (1u64 << 62) - 1
 
-/// A 1-RTT packet a server holds until its handshake completes, with what its datagram
-/// told about it.
+/// A packet that arrived before its keys, with what its datagram told about it.
 type HeldPacket {
     from: Addr,
     ecn: u8,
@@ -167,7 +166,7 @@ type HeldPacket {
     wire: Bytes
 }
 
-/// The 1-RTT packets one connection holds before its handshake completes, as in quiche.
+/// The early packets one connection holds before its handshake completes, as in quiche.
 const HELD_PACKETS: u64 = 10
 
 type OpenKeys {
