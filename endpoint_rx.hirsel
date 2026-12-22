@@ -255,12 +255,16 @@ fn receive_existing(
             if reason == KeysUnavailable
                 && h.kind == OneRtt
                 && hold_early(mut c, from, ecn, datagram_len, h, wire) {
-                // A request may have outlived a lost Finished. Solicit a
-                // Handshake ACK once, without resending the full flight or
-                // treating buffered bytes as authenticated (RFC 9000 §8.1).
+                // An ACK can retire the last Handshake probe while Finished is
+                // still missing. A later buffered request can restart recovery
+                // without acknowledging or delivering the unverified packet.
+                let first = list.len(c.held) == 1 && c.encrypted.largest == None
+                let stalled = c.encrypted.largest != None
+                    && recovery.timer(c.recovery) == None
+                    && now
+                        >= deadline_after(c.encrypted.largest_at, recovery.smoothed_rtt(c.recovery))
                 let credit_limit = order.min(amplification_room(c), 3 * h.packet.len)
-                if list.len(c.held) == 1
-                    && c.encrypted.largest == None
+                if (first || stalled)
                     && payload_room(Handshake, c.peer_id, c.local_id, b"", credit_limit) > 0 {
                     c.encrypted.ping_owed = true
                     wake_slot = true

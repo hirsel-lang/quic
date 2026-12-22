@@ -875,6 +875,12 @@ fn missing_finished(
         let retry = drain_datagrams(mut client, at + 2150 * MS)
         assert(list.len(retry) == 1 && holds(retry[0], Handshake))
         at += 2160 * MS
+        let mut plan = std.sim.world.plan(51138)
+        let mut damaged = clone(retry[0])
+        let pos = list.len(damaged) - 1 - std.sim.world.pick(mut plan, 16)
+        damaged[pos] = damaged[pos] ^ 1u8
+        hand(mut server, at, CLIENT_ADDR, damaged, mut at_server)
+        assert(quic.drop_count(server, PacketProtection) == 1)
         hand(mut client, at, SERVER_ADDR, delayed[0], mut at_client)
         pipe(mut client, mut server, CLIENT_ADDR, at + 10 * MS, mut at_server)
         assert(!connected(at_server))
@@ -885,21 +891,53 @@ fn missing_finished(
         hand(mut client, at + 20 * MS, SERVER_ADDR, report[0], mut at_client)
         pipe(mut client, mut server, CLIENT_ADDR, at + 30 * MS, mut at_server)
         assert(list.is_empty(drain_datagrams(mut server, at + 30 * MS)))
+        let next = result.unwrap(quic.open(mut client, ch, true))
+        let _ = result.unwrap(quic.write(mut client, ch, next, b"GET /g\r\n", true))
+        let later = drain_datagrams(mut client, at + 1500 * MS)
+        assert(list.len(later) == 1 && short_start(later[0]) == 0)
+        hand(mut server, at + 1510 * MS, CLIENT_ADDR, later[0], mut at_server)
+        assert(list.is_empty(at_server))
+        let prompt = drain_datagrams(mut server, at + 1510 * MS)
+        if list.len(prompt) != 1
+            || !holds(prompt[0], Handshake)
+            || list.len(prompt[0]) > 3 * list.len(later[0]) {
+            fail("later 1-RTT data left the server idle waiting for Finished")
+        }
+        hand(mut server, at + 1511 * MS, CLIENT_ADDR, later[0], mut at_server)
+        assert(list.is_empty(drain_datagrams(mut server, at + 1511 * MS)))
+        hand(mut client, at + 1520 * MS, SERVER_ADDR, prompt[0], mut at_client)
+        let ack = drain_datagrams(mut client, at + 1520 * MS)
+        assert(list.len(ack) == 1 && holds(ack[0], Handshake))
+        hand(mut server, at + 1530 * MS, CLIENT_ADDR, ack[0], mut at_server)
+        assert(list.is_empty(at_server))
     }
     quic.timeout(mut client, mut at_client, at + 2150 * MS)
     pipe(mut client, mut server, CLIENT_ADDR, at + 2160 * MS, mut at_server)
     if !connected(at_server) {
         fail("missing retransmitted Finished before PTO")
     }
+    let mut delivered = 0u64
     for event in at_server {
         if let Readable(c: c, s: s, ..) = event {
             let mut request: Bytes = list.with_capacity(64)
             assert(result.unwrap(quic.read(mut server, c, s, mut request)))
-            assert(request == b"GET /f\r\n")
-            return Ok(())
+            if s == stream {
+                assert(request == b"GET /f\r\n")
+            } else {
+                assert(request == b"GET /g\r\n")
+            }
+            delivered += 1
         }
     }
-    fail("buffered request was not delivered after Finished")
+    assert(
+        delivered
+            == if lose_finished_retry {
+                2
+            } else {
+                1
+            },
+    )
+    Ok(())
 }
 
 /// QNS 50825073851, Quinn server. An Initial containing only an ACK
