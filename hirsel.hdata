@@ -119,7 +119,11 @@ pkg_v1.Workspace(members: ["interop", "qns", "qns/verdict"], root_package: Some(
             ("qns_sim_laws.hirsel", "laws"),
         ],
         root_limit: Some(67108864),
-        grants: [Tasks, Random, Clock, Net(UdpBind(cidr: "127.0.0.1/32", first_port: 0, last_port: 0))],
+        grants: [
+            Tasks, Random, Clock,
+            Net(UdpBind(cidr: "127.0.0.1/32", first_port: 1024, last_port: 65535)),
+            Net(UdpSend(cidr: "127.0.0.1/32", first_port: 1024, last_port: 65535)),
+        ],
         runs: [],
     )),
 )))

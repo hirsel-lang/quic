@@ -393,3 +393,242 @@ fn retired_cids_exhaust_member_space() -> Result[(), ()] {
     }
     Ok(())
 }
+
+type NativeMember: cross {
+    socket: UdpSocket,
+    config: quic.EndpointConfig,
+    clock: Clock,
+    until: u64,
+    first: Addr,
+    rebound: Addr
+}
+
+fn native_member(take plan: NativeMember) waits {
+    let NativeMember(
+        socket: take bound,
+        config: take config,
+        clock,
+        until,
+        first,
+        rebound,
+    ) = take plan
+    let mut socket = take bound
+    let index: u64 = int.widen(config.member)
+    let mut e = result
+        .unwrap(quic.endpoint(
+        provide.random(17 + index),
+        take config,
+        serving(p256_identity(false), steer_transport()),
+    ))
+    let mut stream: Option[(quic.ConnectionHandle, quic.StreamId)] = None
+    let mut request: Bytes = list.with_capacity(3)
+    let mut replied = 0u64
+    let mut closed = false
+    let mut events: List[quic.Event] = list.new()
+    let mut data: Bytes = list.with_capacity(16 * 1536)
+    let mut packets: List[UdpPacket] = list.with_capacity(16)
+    while host.mono_ns(clock) < until {
+        list.clear(mut data)
+        list.clear(mut packets)
+        if result.unwrap(host.udp_try_recv(mut socket, mut data, mut packets)) == 0 {
+            continue
+        }
+        let now = host.mono_ns(clock)
+        list.clear(mut events)
+        quic.receive_packets(mut e, now, packets, mut data, mut events)
+        assert(quic.drop_count(e, UnknownConnection) == 0)
+        for event in events {
+            match event {
+                Opened(c: c, s: s, ..) => {
+                    assert(stream == None)
+                    stream = Some((c, s))
+                },
+                Closed(c, Application(code: code)) => {
+                    assert(!closed && replied == 3 && code == 40 + index)
+                    assert(c == option.unwrap(stream).0)
+                    closed = true
+                },
+                Closed(..) => fail("unexpected close before drain"),
+                _ => (),
+            }
+        }
+        if closed {
+            assert(quic.live_connections(e) == 0 && list.len(drain(mut e, now)) == 0)
+            if quic.drop_count(e, Draining) == 1 {
+                return
+            }
+            continue
+        }
+        if let Some((c, s)) = stream {
+            let _ = result.unwrap(quic.read(mut e, c, s, mut request))
+            if list.len(request) > replied {
+                let (peer, validated, _, _, _) = option.unwrap(quic.path_state(e, c))
+                let expected = if replied < 2 {
+                    first
+                } else {
+                    rebound
+                }
+                if validated && peer == expected {
+                    assert(request[replied] == int.narrow(index * 3 + replied))
+                    let part = list.slice(request, replied, replied + 1)
+                    assert(result.unwrap(quic.write(mut e, c, s, part, false)) == 1)
+                    replied += 1
+                }
+            }
+        }
+        let _ = sim_flush(mut e, mut socket, now)
+    }
+    fail("member \(index) never received the duplicate close while draining")
+}
+
+/// For two members the low bit of FNV-1a starts at one and each odd multiply preserves it.
+fn initial_member(id: Bytes) -> u64 {
+    if cid_member(id) < 2 {
+        return cid_member(id)
+    }
+    let mut bit = 1u64
+    for octet in id {
+        bit = bit ^ (int.widen(octet) & 1)
+    }
+    bit
+}
+
+fn native_dial(clock: Clock, server: Addr, owner: u64) -> (quic.Endpoint, quic.ConnectionHandle) {
+    for seed in 40u64 .. 72 {
+        let mut e = seeded_client(seed)
+        let c = result
+            .unwrap(quic.connect(
+            mut e,
+            host.mono_ns(clock),
+            server,
+            "server",
+            cert_pin(old_digest()),
+            None,
+            steer_transport(),
+        ))
+        if initial_member(quic.peer_cid(e, c)) == owner {
+            return (take e, c)
+        }
+    }
+    fail("no Initial for member \(owner)")
+}
+
+fn native_exchange(
+    clock: Clock,
+    until: u64,
+    server: Addr,
+    owner: u64,
+    mut first: UdpSocket,
+    mut rebound: UdpSocket,
+) waits {
+    let (take ep, c) = native_dial(clock, server, owner)
+    let mut e = take ep
+    let mut events: List[quic.Event] = list.new()
+    let _ = sim_flush(mut e, mut first, host.mono_ns(clock))
+    let mut retry: Bytes = list.with_capacity(1536)
+    let mut packets: List[UdpPacket] = list.with_capacity(1)
+    loop {
+        list.clear(mut retry)
+        list.clear(mut packets)
+        assert(
+            result.unwrap(host.udp_recv(mut first, mut retry, mut packets, At(clock, until))) == 1,
+        )
+        // The reused port may still hold a short-header packet from the previous path.
+        if owner == 0 || retry[0] & 0x80 != 0 {
+            break
+        }
+    }
+    let retry_id = scid_of(retry)
+    assert(retry[0] & 0xf0 == 0xf0 && cid_member(retry_id) == owner)
+    quic.receive_packets(mut e, host.mono_ns(clock), packets, mut retry, mut events)
+    assert(quic.peer_cid(e, c) == retry_id)
+    while !connected(events) {
+        assert(host.mono_ns(clock) < until && !closes(events))
+        result.unwrap(quic.drive(mut e, clock, mut first, mut events, until))
+    }
+    let original = quic.peer_cid(e, c)
+    assert(cid_member(original) == owner)
+    let s = result.unwrap(quic.open(mut e, c, true))
+    let mut echo: Bytes = list.with_capacity(3)
+    for i in 0u64 .. 3 {
+        if i == 1 {
+            while !quic.rotate_peer_cid(mut e, c) {
+                assert(host.mono_ns(clock) < until && !closes(events))
+                result.unwrap(quic.drive(mut e, clock, mut first, mut events, until))
+            }
+            let rotated = quic.peer_cid(e, c)
+            assert(rotated != original && cid_member(rotated) == owner)
+        }
+        let mut part: Bytes = list.with_capacity(1)
+        list.push(mut part, int.narrow(owner * 3 + i))
+        assert(result.unwrap(quic.write(mut e, c, s, part, false)) == 1)
+        while list.len(echo) <= i {
+            assert(host.mono_ns(clock) < until && !closes(events))
+            if i < 2 {
+                result.unwrap(quic.drive(mut e, clock, mut first, mut events, until))
+            } else {
+                result.unwrap(quic.drive(mut e, clock, mut rebound, mut events, until))
+            }
+            let _ = result.unwrap(quic.read(mut e, c, s, mut echo))
+        }
+        assert(echo[i] == part[0])
+    }
+    quic.close(mut e, c, 40 + owner, b"")
+    let close = drain(mut e, host.mono_ns(clock))
+    assert(list.len(close) == 1 && close[0][0] & 0x80 == 0)
+    let destination = list.slice(close[0], 1, 1 + list.len(original))
+    assert(destination != original && cid_member(destination) == owner)
+    let mut tx: List[UdpTx] = list.with_capacity(2)
+    for _ in 0u64 .. 2 {
+        list.push(mut tx, UdpTx(to: server, at: 0, len: list.len(close[0]), ecn: 0, dscp: 0))
+    }
+    assert(result.unwrap(host.udp_send(mut rebound, close[0], tx, At(clock, until))) == 2)
+}
+
+/// NET-16 and RFC 9000 §§5.1, 9 and 10.2.2. Both connections use the same pair of
+/// source ports, so steering on the address tuple alone cannot pass.
+@test
+fn steer_units_keep_owner_through_drain(
+    n: Net,
+    clock: Clock,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let mut sockets: List[UdpSocket] = list.with_capacity(2)
+    let server = result
+        .unwrap(host.udp_bind_group(n, std.net.localhost(0), sim_socket(), 2, Quic, mut sockets))
+    let (take a, first) = result.unwrap(host.udp_bind(n, std.net.localhost(0), sim_socket()))
+    let (take b, rebound) = result.unwrap(host.udp_bind(n, std.net.localhost(0), sim_socket()))
+    let mut initial = take a
+    let mut spare = take b
+    assert(first != rebound)
+    let keys = endpoint_config()
+    let until = host.mono_ns(clock) + STEER_END
+    let mut units: List[Task[()]] = list.with_capacity(2)
+    for take socket in take sockets {
+        let mut config = endpoint_config()
+        config.member = int.narrow(list.len(units))
+        config.members = 2
+        config.retry = quic.retry_defaults(Always)
+        config.reset_key = secret.share(keys.reset_key)
+        config.token_key = secret.share(keys.token_key)
+        let plan = NativeMember(
+            socket: take socket,
+            config: take config,
+            clock,
+            until,
+            first,
+            rebound,
+        )
+        list.push(
+            mut units,
+            result.unwrap(task.spawn_unit(tasks, bytes 4194304, take plan, native_member)),
+        )
+    }
+    for i in 0u64 .. 2 {
+        native_exchange(clock, until, server, i, mut initial, mut spare)
+    }
+    for take unit in take units {
+        result.unwrap(task.join(take unit))
+    }
+    Ok(())
+}

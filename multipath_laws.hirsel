@@ -12,7 +12,7 @@ const STRANGER: Addr = Addr(ip: std.net.LOCALHOST_V4, port: 24121)
 
 const MP_ROUND: u64 = 30 * KIB
 
-type Net {
+type PathNetwork {
     cut_main: bool,
     cut_alt: bool,
     /// Every lose_alt-th datagram on the alternate link is lost; zero loses none.
@@ -34,8 +34,8 @@ type Net {
     alt_large: u64
 }
 
-fn open_net() -> Net {
-    Net(
+fn open_net() -> PathNetwork {
+    PathNetwork(
         cut_main: false,
         cut_alt: false,
         lose_alt: 0,
@@ -93,7 +93,7 @@ fn flow(
     mut sender: quic.Endpoint,
     mut receiver: quic.Endpoint,
     from_client: bool,
-    mut net: Net,
+    mut net: PathNetwork,
     now: u64,
     mut wire: Bytes,
     mut packets: List[quic.Output],
@@ -161,7 +161,7 @@ fn flow(
 fn step(
     mut client: quic.Endpoint,
     mut server: quic.Endpoint,
-    mut net: Net,
+    mut net: PathNetwork,
     now: u64,
     mut at_client: List[quic.Event],
     mut at_server: List[quic.Event],
@@ -201,7 +201,7 @@ fn step(
 fn run_for(
     mut client: quic.Endpoint,
     mut server: quic.Endpoint,
-    mut net: Net,
+    mut net: PathNetwork,
     from: u64,
     steps: u64,
     every: u64,
@@ -221,7 +221,7 @@ fn run_for(
 fn carry_on(
     mut client: quic.Endpoint,
     mut server: quic.Endpoint,
-    mut net: Net,
+    mut net: PathNetwork,
     c: quic.ConnectionHandle,
     s: quic.ConnectionHandle,
     id: quic.StreamId,
@@ -298,7 +298,7 @@ fn close_refused(r: Result[(), quic.QuicError], expected: quic.PathRefusal) -> b
 fn raw_pair(
     random: Random,
     max_paths: u32,
-    mut net: Net,
+    mut net: PathNetwork,
     mut at_client: List[quic.Event],
     mut at_server: List[quic.Event],
 ) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle, quic.ConnectionHandle, u64) {
@@ -312,7 +312,7 @@ fn raw_pair_sized(
     max_paths: u32,
     max_mtu: u16,
     reprobe_ns: u64,
-    mut net: Net,
+    mut net: PathNetwork,
     mut at_client: List[quic.Event],
     mut at_server: List[quic.Event],
 ) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle, quic.ConnectionHandle, u64) {
@@ -345,7 +345,7 @@ fn raw_pair_sized(
 fn open_alt(
     mut client: quic.Endpoint,
     mut server: quic.Endpoint,
-    mut net: Net,
+    mut net: PathNetwork,
     c: quic.ConnectionHandle,
     s: quic.ConnectionHandle,
     now: u64,

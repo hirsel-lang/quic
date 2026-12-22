@@ -160,6 +160,7 @@ jobs:
         hirsel.ai/quic@1/laws/stateless_reset_closes_and_never_loops
         hirsel.ai/quic@1/laws/stateless_reset_redraws_rejected_length
         hirsel.ai/quic@1/laws/steer_reaches_owner
+        hirsel.ai/quic@1/laws/steer_units_keep_owner_through_drain
         hirsel.ai/quic@1/laws/strict_routes_refuse_classical_handshakes
         hirsel.ai/quic@1/laws/ticket_protector_requires_tls_ticket_authority
         hirsel.ai/quic@1/laws/ticket_refusals_fall_back_to_an_authenticated_handshake
