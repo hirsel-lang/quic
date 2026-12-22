@@ -33,10 +33,11 @@ fn valid_share(group: Group, sender: schedule.Side, peer: Bytes) -> bool noalloc
     list.len(peer) == share_size(group, sender) && (group != P256 || peer[0] == 4)
 }
 
-fn classical_group(group: secret.Group) -> Group noalloc {
+fn classical_group(group: secret.Group) -> Result[Group, Error] noalloc {
     match group {
-        X25519 => X25519,
-        P256 => P256
+        X25519 => Ok(X25519),
+        P256 => Ok(P256),
+        _ => Error(UnsupportedGroup),
     }
 }
 

@@ -157,7 +157,7 @@ fn start(
     let mut parameters: Bytes = list.new()
     write_parameters(mut parameters, config.parameters, Client)?
     let group: Group = match policy.profile {
-        Compatibility => classical_group(config.group),
+        Compatibility => classical_group(config.group)?,
         BridgeMlKem1024 => MlKem1024,
         _ => X25519MlKem768,
     }
