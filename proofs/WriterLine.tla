@@ -17,7 +17,7 @@ Max(x, y) == IF x > y THEN x ELSE y
 Less(x, y) == IF x > y THEN x - y ELSE 0
 \* The local backlog target has a floor of four driver batches, scaled down
 \* with the other byte counts here. No copied write may exceed the hard limit.
-Limit == Min(Memory, Max(BatchFloor, Window - Window \div 4))
+Limit == Min(Memory, Max(BatchFloor, Window))
 S == Writers
 Wants == (a :> Bulk) @@ (b :> Bulk) @@ (c :> 1)
 Total(f) == f[a] + f[b] + (IF c \in S THEN f[c] ELSE 0)

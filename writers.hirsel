@@ -61,11 +61,11 @@ fn grant_at(st: Streams, id: u64) -> Option[u64] noalloc {
     None
 }
 
-/// A stalled reader can already hold part of the window at the peer. Keep a quarter
-/// out of the local queue too, so bulk does not build up another full window to drain.
+/// Keep one peer window ready across all writers, including bytes still awaiting ACKs.
+/// More would add to the backlog without fitting into the next window of credit.
 /// For small initial windows keep room for four driver batches, within the configured limit.
 fn queue_limit(st: Streams) -> u64 noalloc {
-    let target = order.max(4 * DRIVE_BATCH * DRIVE_SLOT, st.peer_window - st.peer_window / 4)
+    let target = order.max(4 * DRIVE_BATCH * DRIVE_SLOT, st.peer_window)
     order.min(st.send_bytes, target)
 }
 

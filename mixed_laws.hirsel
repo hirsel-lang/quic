@@ -417,7 +417,7 @@ fn a_bulk_refill_leaves_the_next_packet_for_a_call() -> Result[(), ()] {
 
 /// bug: A bulk sender fills the whole local budget while waiting for MAX_DATA. Capping each
 /// stream separately would still let many streams do so, or strand an indivisible shared slice.
-/// oracle: With 512 KiB initial credit all bulk streams together get at most 384 KiB. A call
+/// oracle: With 512 KiB initial credit bulk shares 504 KiB and reserves 8 KiB for new streams. A call
 /// can still start. Once the queue drains a shared backing larger than that fits on its own.
 @test
 fn bulk_queue_leaves_room_for_calls() -> Result[(), ()] {
@@ -431,7 +431,7 @@ fn bulk_queue_leaves_room_for_calls() -> Result[(), ()] {
     let piece = pattern(512 * KIB, 1)
     let a = result.unwrap(quic.write(mut client, c, first, list.slice(piece, 0, 256 * KIB), false))
     let b = result.unwrap(quic.write(mut client, c, second, piece, false))
-    assert(a == 256 * KIB && b > 0 && a + b <= 384 * KIB)
+    assert(a == 256 * KIB && a + b == 504 * KIB)
     assert(result.unwrap(quic.write(mut client, c, call, pattern(100, 2), true)) == 100)
     assert(quic.send_room(client, c) == 1024 * KIB - a - b - 104)
     let slice = quic.payload_whole(shared.new(take piece))
