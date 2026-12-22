@@ -14,10 +14,12 @@ run_endpoint.sh declines (exit 127) are `unsupported` too.
 
 Three peer faults fail a cell when the simulator drops the wrong packets. All still count
 as failures:
-- msquic server, `rebind-addr`: if its PATH_CHALLENGE to the new address is lost, no later
-  packet that reaches the client carries another. After about 0.5 s it drops the connection
-  without a CONNECTION_CLOSE and answers with a stateless reset. RFC 9000 §8.2.4 recommends
-  waiting three times the larger of the current PTO and the new path's initial PTO, about 3 s.
+- msquic server, `rebind-addr`: if its PATH_CHALLENGE to the new address is lost, it never
+  sends that address another. It leaves `PathId` unset in its sent-packet records, so loss
+  recovery takes the lost challenge for one of the first path and resends to the old address.
+  After about 0.5 s it drops the connection without a CONNECTION_CLOSE and answers with a
+  stateless reset. RFC 9000 §8.2.4 recommends waiting three times the larger of the current
+  PTO and the new path's initial PTO, about 3 s.
 - quiche client, `handshakeloss`: with its Finished unacknowledged, every other PTO probes
   only 1-RTT, which doubles the wait for the next Finished. RFC 9002 §6.2.1 forbids an
   Application Data PTO before the handshake is confirmed.
@@ -48,6 +50,9 @@ CASES = ['handshake', 'transfer', 'retry', 'keyupdate', 'chacha20',
          'transferloss', 'handshakecorruption', 'transfercorruption']
 PEERS = ['quinn', 'quiche', 'msquic']
 ROLES = ['server', 'client']
+# The simulator gives up when the server container is not listening within 10 s, which a busy
+# Docker host can exceed. A second -t overrides that; clients wait 30 s for the simulator.
+SERVER_WAIT = ('"WAITFORSERVER=server:443 "', '"WAITFORSERVER=\'-t 25s server:443\' "')
 
 def run(args):
     runner = args.runner.resolve()
@@ -58,6 +63,12 @@ def run(args):
     table = json.loads(implementations.read_text())
     table['hirsel'] = {'image': IMAGE, 'url': 'https://github.com/hirsel-lang/quic', 'role': 'both'}
     implementations.write_text(json.dumps(table, indent=2))
+    interop = runner / 'interop.py'
+    source = interop.read_text()
+    if SERVER_WAIT[1] not in source:
+        if source.count(SERVER_WAIT[0]) != 1:
+            raise SystemExit(f'{interop} does not set WAITFORSERVER as expected')
+        interop.write_text(source.replace(*SERVER_WAIT))
     subprocess.run(['docker', 'build', '-q', '-t', IMAGE, str(args.scratch / 'context')], check=True)
     results = args.scratch / 'results'
     results.mkdir(exist_ok=True)
