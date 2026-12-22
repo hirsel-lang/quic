@@ -377,7 +377,8 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         credit_bidi_local: 0,
         credit_bidi_remote: 0,
         credit_uni: 0,
-        turn: 0,
+        // Zero belongs to streams that have yet to send their first frame.
+        turn: 1,
         tie_order: tie_order,
         inflight: list.new(),
         settled: 0,
@@ -480,24 +481,24 @@ fn find_sendable(st: Streams, s: Sendable) -> Option[u64] noalloc {
 }
 
 fn sends_before(a: Sendable, b: Sendable) -> bool noalloc {
-    if ranks_before(a.priority, a.turn, b.priority, b.turn) {
-        return true
+    // Turns are rarely equal, so this one comparison settles nearly every pair.
+    if a.turn != b.turn {
+        return ranks_before(a.priority, a.turn, b.priority, b.turn)
     }
-    if ranks_before(b.priority, b.turn, a.priority, a.turn) {
-        return false
-    }
-    a.id < b.id
+    ranks_before(a.priority, a.id, b.priority, b.id)
 }
 
-fn move_forward(mut st: Streams, start: u64) noalloc {
+fn move_forward(mut st: Streams, start: u64, root: u64) noalloc {
     let mut k = start
-    while k > 0 && sends_before(st.active_send[k], st.active_send[(k - 1) / 2]) {
+    while k > root && sends_before(st.active_send[k], st.active_send[(k - 1) / 2]) {
         st.stream_visits += 1
         list.swap(mut st.active_send, k, (k - 1) / 2)
         k = (k - 1) / 2
     }
 }
 
+/// A stream that has just sent goes behind most others, so it is taken to the end and then forward,
+/// which compares once a level instead of twice.
 fn move_back(mut st: Streams, start: u64) noalloc {
     let n = list.len(st.active_send)
     let mut k = start
@@ -507,11 +508,14 @@ fn move_back(mut st: Streams, start: u64) noalloc {
         if child + 1 < n && sends_before(st.active_send[child + 1], st.active_send[child]) {
             child += 1
         }
-        if !sends_before(st.active_send[child], st.active_send[k]) {
+        if k == start && !sends_before(st.active_send[child], st.active_send[k]) {
             return
         }
         list.swap(mut st.active_send, k, child)
         k = child
+    }
+    if k != start {
+        move_forward(mut st, k, start)
     }
 }
 
@@ -538,12 +542,12 @@ fn mark_active_send(mut st: Streams, i: u64) {
         }
         list.truncate(mut st.active_send, kept)
         for k in 0u64 .. kept {
-            move_forward(mut st, k)
+            move_forward(mut st, k, 0)
         }
     }
     list.push(mut st.active_send, added)
     let last = list.len(st.active_send) - 1
-    move_forward(mut st, last)
+    move_forward(mut st, last, 0)
 }
 
 /// Sort stream `i` again after its priority changed.
@@ -562,7 +566,7 @@ fn sort_active_send(mut st: Streams, i: u64) noalloc {
         if st.active_send[k].id == id {
             st.active_send[k].priority = priority
             st.active_send[k].turn = turn
-            move_forward(mut st, k)
+            move_forward(mut st, k, 0)
             move_back(mut st, k)
             return
         }
@@ -628,8 +632,18 @@ fn start_repair(mut s: Send) {
     }
 }
 
-/// Create a stream record. Locally opened bidi streams take the peer's bidi_remote credit,
+/// Initial stream credit. Locally opened bidi streams take the peer's bidi_remote credit,
 /// peer-opened ones its bidi_local credit, and unidirectional ones its uni credit.
+fn first_credit(st: Streams, id: u64) -> u64 noalloc {
+    if uni(id) {
+        st.credit_uni
+    } else if local_stream(st, id) {
+        st.credit_bidi_remote
+    } else {
+        st.credit_bidi_local
+    }
+}
+
 fn add_stream(mut st: Streams, id: u64) {
     let is_local = local_stream(st, id)
     let recv: Option[Recv] = if uni(id) && is_local {
@@ -639,12 +653,8 @@ fn add_stream(mut st: Streams, id: u64) {
     }
     let send: Option[Send] = if uni(id) && !is_local {
         None
-    } else if uni(id) {
-        Some(new_send(st.credit_uni))
-    } else if is_local {
-        Some(new_send(st.credit_bidi_remote))
     } else {
-        Some(new_send(st.credit_bidi_local))
+        Some(new_send(first_credit(st, id)))
     }
     let idx = list.len(st.list)
     list.push(

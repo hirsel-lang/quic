@@ -370,3 +370,47 @@ fn waiting_writers_fill_packets(tasks: Tasks) -> Result[(), ()] waits {
     }
     Ok(())
 }
+
+/// bug: A bulk writer takes the first two packets because its first turn has the same number
+/// as a new stream's. Or it wakes for every packet even when most of its queue is still full.
+/// oracle: With room for two packets the equal-priority call arrives in full, and the ACK of
+/// those packets alone does not wake the bulk writer. A full refill does.
+@test
+fn a_bulk_refill_leaves_the_next_packet_for_a_call() -> Result[(), ()] {
+    let mut server = stream_server(stream_transport(256 * KIB, 256 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, stream_transport(0, 0, 64 * KIB))
+    let bulk = result.unwrap(quic.open(mut client, c, true))
+    let call = result.unwrap(quic.open(mut client, c, true))
+    let piece = pattern(64 * KIB, 7)
+    assert(result.unwrap(quic.write(mut client, c, bulk, list.slice(piece, 0, KIB), false)) == KIB)
+    let took = result.unwrap(quic.write(mut client, c, bulk, piece, false))
+    assert(took > 32 * KIB && took < 64 * KIB)
+    let request = pattern(100, 9)
+    assert(result.unwrap(quic.write(mut client, c, call, request, true)) == 100)
+    let mut wire: Bytes = list.with_capacity(2400)
+    let mut packets: List[quic.Output] = list.with_capacity(3)
+    let mut received: List[quic.Event] = list.new()
+    let mut events: List[quic.Event] = list.new()
+    let sent = pump(mut client, mut server, CLIENT_ADDR, 2, mut wire, mut packets, mut received)
+    assert(sent == 2)
+    let mut got: Bytes = list.with_capacity(KIB)
+    assert(result.unwrap(quic.read(mut server, s, call, mut got)))
+    assert(got == request)
+    let acks = pump(mut server, mut client, SERVER_ADDR, 3, mut wire, mut packets, mut events)
+    assert(acks > 0)
+    for event in events {
+        if let Writable(_, id) = event {
+            assert(id != bulk)
+        }
+    }
+    settle(mut client, mut server, 100 * MS, mut received, mut events)
+    for event in events {
+        if let Writable(_, id) = event {
+            if id == bulk {
+                return Ok(())
+            }
+        }
+    }
+    fail("no bulk refill after acknowledgements")
+}

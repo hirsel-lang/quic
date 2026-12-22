@@ -200,7 +200,7 @@ fn turn_for(
         order.min(order.max(w.want, turn), order.max(share / turn, 1) * turn),
         order.min(own, memory / 8 * 8),
     )
-    if n == 0 || n < order.min(least, order.min(w.want, own)) {
+    if n == 0 || n < order.min(least, own) {
         return None
     }
     Some(Grant(id: w.id, count: n, memory: round8(n)))
@@ -240,6 +240,10 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
     st.line_waits = false
     let most = headroom(st.send_bytes, sender_reserve(st.send_bytes))
     let share = memory / n
+    // Size the wake threshold for a round of at most one initial window or three quarters
+    // of send memory. Cap it at an eighth per writer before rounding to whole packets.
+    let refill = order.min(st.peer_window, st.send_bytes - st.send_bytes / 4)
+    let part = order.min(st.send_bytes / 8, refill / n)
     // RFC 1122 §4.2.3.4: less than a packet, or half of a smaller allowance, waits for more while
     // an acknowledgement is still to come.
     let small = if st.held > 0 {
@@ -259,12 +263,32 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
                 if s.want_writable {
                     let own = headroom(s.credit, s.written)
                     let whole = packet_turn(st, w.id, s.written)
-                    turn = turn_for(w, own, whole, share, order.min(whole, small), memory)
+                    // A call smaller than a packet need only wait for its own bytes.
+                    let (portion, least) = if w.want < whole {
+                        (whole, w.want)
+                    } else {
+                        let batch = order.max(part / whole, 1) * whole
+                        (batch, batch)
+                    }
+                    // The last bytes of a stream's credit wait like a small allowance, but only for
+                    // its own data: other streams may never leave the connection idle.
+                    let scrap = order.min(whole, first_credit(st, w.id) / 2)
+                    let short = s.held > 0 && own < order.min(w.want, scrap)
+                    if !short {
+                        turn = turn_for(
+                            w,
+                            own,
+                            portion,
+                            order.max(share, portion),
+                            order.min(least, small),
+                            memory,
+                        )
+                    }
                     stays = turn == None
                     // Acknowledgements always free memory, so the line waits for a slice that can
                     // fit. A stream's credit may never come, so one short of it is passed.
                     let fits_later = w.charge > memory && w.charge <= most
-                    st.line_waits = stays && own > 0 && (w.charge == 0 || fits_later)
+                    st.line_waits = stays && !short && own > 0 && (w.charge == 0 || fits_later)
                 }
                 if !stays {
                     s.want_writable = false
