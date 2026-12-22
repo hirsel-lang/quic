@@ -34,7 +34,7 @@ Init == /\ held = 0 /\ unsent = 0 /\ line = <<>> /\ ahead = None /\ grant = None
 \* beginning of the pass, even as the available memory m falls.
 TurnFor(want, n, m, h, share) ==
   LET refill == Min(Window, Limit - Limit \div 4)
-      part == Min(Limit \div 8, refill \div n)
+      part == Min(BatchFloor \div 4, Min(Limit \div 8, refill \div n))
       portion == IF want < Turn THEN Turn ELSE Max(part \div Turn, 1) * Turn
       threshold == IF want < Turn THEN want ELSE portion
       g == Min(Min(Max(want, portion), Max(share \div portion, 1) * portion), m)

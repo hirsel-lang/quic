@@ -467,3 +467,47 @@ fn tiny_window_fits_in_bulk_queue() -> Result[(), ()] {
     assert(quic.send_room(client, c) == 512 * KIB - n)
     Ok(())
 }
+
+/// bug: The first bulk refill waits for a fixed fraction of a large send queue, even when
+/// several batches of packets have already been acknowledged.
+/// oracle: The refill threshold is 80 KiB. With 8 KiB writes and at most eight packets per poll
+/// the first wake comes within one partial write and one poll of that threshold.
+@test
+fn bulk_refills_after_one_driver_batch() -> Result[(), ()] {
+    let mut server = stream_server(stream_transport(1024 * KIB, 2048 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, 2048 * KIB))
+    let bulk = result.unwrap(quic.open(mut client, c, true))
+    let piece = pattern(8 * KIB, 7)
+    for _ in 0u64 .. 126 {
+        assert(result.unwrap(quic.write(mut client, c, bulk, piece, false)) == 8 * KIB)
+    }
+    assert(result.unwrap(quic.write(mut client, c, bulk, piece, false)) == 0)
+    let before = quic.send_room(client, c)
+    let mut wire: Bytes = list.with_capacity(8 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(9)
+    let mut received: List[quic.Event] = list.new()
+    let mut events: List[quic.Event] = list.new()
+    for i in 1u64 .. 32 {
+        let _ = pump(
+            mut client,
+            mut server,
+            CLIENT_ADDR,
+            i * MS,
+            mut wire,
+            mut packets,
+            mut received,
+        )
+        let _ = pump(mut server, mut client, SERVER_ADDR, i * MS, mut wire, mut packets, mut events)
+        for event in events {
+            if let Writable(_, id) = event {
+                if id == bulk {
+                    let free = quic.send_room(client, c) - before
+                    assert(free >= 78 * KIB && free <= 100 * KIB)
+                    return Ok(())
+                }
+            }
+        }
+    }
+    fail("no bulk refill within a driver batch")
+}

@@ -255,9 +255,10 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
     let most = headroom(limit, sender_reserve(limit))
     let share = memory / n
     // Size the wake threshold for a round of at most one initial window or three quarters
-    // of send memory. Cap it at an eighth per writer before rounding to whole packets.
+    // of send memory. On a large window wake after at most one driver batch of room
+    // returns, so a writer can refill between sends instead of waiting for a large copy.
     let refill = order.min(st.peer_window, limit - limit / 4)
-    let part = order.min(limit / 8, refill / n)
+    let part = order.min(DRIVE_BATCH * DRIVE_SLOT, order.min(limit / 8, refill / n))
     // RFC 1122 §4.2.3.4: less than a packet, or half of a smaller allowance, waits for more while
     // an acknowledgement is still to come.
     let small = if st.held > 0 {
