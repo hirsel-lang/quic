@@ -658,12 +658,15 @@ fn key_updates_span_paths_under_reordering(random: Random) -> Result[(), ()] {
     result.unwrap(quic.select_route(mut client, c, 1))
     net.reverse = true
     let id = result.unwrap(quic.open(mut client, c, true))
+    // A round is about 260 packets in bursts of at most 64, so its sender updates once, and
+    // rounds are more than three PTOs apart: RFC 9001 §6.5 lets a receiver discard packets
+    // when a second update comes sooner.
     for round in 0u64 .. 4 {
         let client_sends = round % 2 == 0
         let (client_at, server_at) = if client_sends {
-            (8u64, NEVER)
+            (150u64, NEVER)
         } else {
-            (NEVER, 8u64)
+            (NEVER, 150u64)
         }
         quic.set_aead_limits(mut client, c, client_at, NEVER, false)
         quic.set_aead_limits(mut server, s, server_at, NEVER, false)
@@ -677,11 +680,12 @@ fn key_updates_span_paths_under_reordering(random: Random) -> Result[(), ()] {
             s,
             id,
             client_sends,
-            pattern(4 * MP_ROUND, 10 + round),
+            pattern(10 * MP_ROUND, 10 + round),
             t,
             mut at_client,
             mut at_server,
         )
+            + 500 * MS
         let (ci2, ca2) = quic.key_updates(client, c)
         let (si2, sa2) = quic.key_updates(server, s)
         let answered = if client_sends {

@@ -4,8 +4,10 @@
 // 2^23 packets), with 2^52 failed opens for AES-GCM and 2^36 for ChaCha20-Poly1305.
 const NEVER: u64 = 0xffffffffffffffff
 
-/// 30 KiB is 26 or more 1-RTT packets at a 1200-byte MTU, well past an update every 8.
-const ROUND: u64 = 30 * KIB
+/// 256 KiB is more than three of the pacer's largest bursts, 64 packets of 1200 bytes. The
+/// first may only answer the other side's last update, the second is acknowledged in the
+/// current phase and the third carries this side's update.
+const ROUND: u64 = 256 * KIB
 
 fn closes(events: List[quic.Event]) -> bool {
     for event in events {

@@ -17,6 +17,8 @@ const PERSISTENT_THRESHOLD: u64 = 3
 
 const BURST_PACKETS: u64 = 10
 
+const BURST_PACKETS_MAX: u64 = 64
+
 // RFC 9406 §4.3.
 const MIN_RTT_THRESH: u64 = 4000000
 
@@ -1174,8 +1176,16 @@ pub fn window_allows(r: Recovery, pending: u64, size: u64) -> bool noalloc {
     r.in_flight + pending + size <= r.window
 }
 
+/// The bucket holds what the pacing rate sends in one timer granularity, because no timer
+/// releases smaller bursts than that. A slow path keeps RFC 9002 §7.7's 10 packets.
+fn burst_cap(r: Recovery) -> u64 noalloc {
+    let (numerator, denominator) = pacing_rate(r)
+    let released = mul_div(numerator, GRANULARITY, denominator)
+    order.max(BURST_PACKETS * r.mss, order.min(released, BURST_PACKETS_MAX * r.mss))
+}
+
 fn tokens_at(r: Recovery, now: u64) -> u64 noalloc {
-    let cap = BURST_PACKETS * r.mss
+    let cap = burst_cap(r)
     let Some(at) = r.refilled else {
         return r.tokens
     }

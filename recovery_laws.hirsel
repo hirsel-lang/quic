@@ -164,6 +164,22 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
     eq("cwnd 5", recovery.window(r), 3000)
     eq("pto count reset", recovery.pto_count(r), 0)
     eq("in flight 5", recovery.bytes_in_flight(r), 0)
+    // §7.7: a burst of ten packets always leaves at once, and on a path whose pacing rate
+    // releases more than that in a 1 ms timer tick, so does a tick's worth. After one sample
+    // the window is 13200 and slow start paces two windows per RTT: 264 bytes a tick at
+    // 100 ms, so the eleventh packet waits, and 264000 at 0.1 ms, so it does not.
+    for (rtt, waits) in [(100 * MS, true), (MS / 10, false)] {
+        let mut path = recovery.new(Reno, 1200, true)
+        send(mut path, 0, 0, 1200)
+        let _ = ack(mut path, rtt, 0, 0, 0)
+        let later = rtt + 1000 * MS
+        if option.is_some(recovery.pacing_delay(path, later, 9 * 1200, 1200)) {
+            fail("a ten-packet burst was paced")
+        }
+        if option.is_some(recovery.pacing_delay(path, later, 10 * 1200, 1200)) != waits {
+            fail("the pacer's burst does not follow the pacing rate")
+        }
+    }
     // The same three traces end to end: a client writes a stream through sim.udp to a
     // server on quic.drive, and drops the datagrams named below on its way out.
     q9_end_to_end(tasks)
