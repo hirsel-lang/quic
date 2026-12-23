@@ -2483,3 +2483,152 @@ fn a_reset_is_told_before_its_stream_goes() -> Result[(), ()] {
     }
     Ok(())
 }
+
+const SLOT_HOP: u64 = 100
+
+fn slot_return_ms() -> u64 {
+    let mut offered = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
+    offered.max_streams_bidi = 1
+    let mut server = stream_server(take offered)
+    let mut client = qs3_client()
+    let (
+        c,
+        s,
+    ) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut up: List[(u64, Bytes)] = list.new()
+    let mut down: List[(u64, Bytes)] = list.new()
+    let first = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, first, b"request", true)) == 7)
+    let mut replied = false
+    let mut read = false
+    for ms in 1u64 .. 20 * SLOT_HOP {
+        let now = ms * MS
+        for (at, d) in up {
+            if at == ms {
+                hand(mut server, now, CLIENT_ADDR, d, mut at_server)
+            }
+        }
+        for (at, d) in down {
+            if at == ms {
+                hand(mut client, now, SERVER_ADDR, d, mut at_client)
+            }
+        }
+        let mut body: Bytes = list.with_capacity(32)
+        if !replied && quic.received(server, s, first) == 7 {
+            assert(result.unwrap(quic.read(mut server, s, first, mut body)))
+            assert(result.unwrap(quic.write(mut server, s, first, b"reply", true)) == 5)
+            replied = true
+        } else if !read && replied && quic.received(client, c, first) == 5 {
+            assert(result.unwrap(quic.read(mut client, c, first, mut body)))
+            read = true
+        }
+        if let Ok(_) = quic.open(mut client, c, true) {
+            assert(read)
+            return ms
+        }
+        for d in capture(mut client, now) {
+            list.push(mut up, (ms + SLOT_HOP, clone(d)))
+        }
+        for d in capture(mut server, now) {
+            list.push(mut down, (ms + SLOT_HOP, clone(d)))
+        }
+    }
+    fail("the slot never came back")
+}
+
+/// A call whose request and reply are both finished frees its slot with the reply, one round
+/// trip after it opened, not after the reply's acknowledgement has crossed the link as well.
+@test
+fn a_finished_call_returns_its_slot_with_the_reply() -> Result[(), ()] {
+    let took = slot_return_ms()
+    if took > 3 * SLOT_HOP {
+        fail("the slot took \(took) ms on a round trip of \(2 * SLOT_HOP) ms")
+    }
+    Ok(())
+}
+
+fn delayed_fin(hold: bool, budget: u64) {
+    let mut offered = stream_transport(64 * KIB, 16 * KIB, budget)
+    offered.max_streams_bidi = 1
+    let mut server = stream_server(take offered)
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, KIB, 64 * KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let first = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, first, b"a", true)) == 1)
+    settle(mut client, mut server, MS, mut at_server, mut at_client)
+    let mut body: Bytes = list.with_capacity(8)
+    if hold {
+        result.unwrap(quic.hold_bidi_credit(mut server, s, first))
+        assert(result.unwrap(quic.read(mut server, s, first, mut body)))
+    }
+    assert(result.unwrap(quic.write(mut server, s, first, b"", true)) == 0)
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let _ = quic.poll(mut server, mut wire, mut packets, 2 * MS)
+    assert(list.len(wire) > 0)
+    quic.committed(mut server, 2 * MS, 0)
+    assert(quic.send_room(server, s) == budget)
+    let delayed = capture(mut server, 3 * MS)
+    assert(!list.is_empty(delayed))
+    for d in capture(mut server, 4 * MS) {
+        hand(mut client, 4 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    no_more_handler_credit(mut client, c)
+    assert(quic.send_room(server, s) == budget)
+    if hold {
+        result.unwrap(quic.release_bidi_credit(mut server, s, first))
+    } else {
+        assert(result.unwrap(quic.read(mut server, s, first, mut body)))
+    }
+    assert(body == b"a")
+    for d in capture(mut server, 5 * MS) {
+        hand(mut client, 5 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    if budget < KIB {
+        no_more_handler_credit(mut client, c)
+        assert(quic.send_room(server, s) == budget)
+    } else {
+        assert(quic.send_room(server, s) == budget - KIB)
+        assert(quic.stream_held(server, s, first) == KIB)
+        if let Error(StreamState) = quic.hold_bidi_credit(mut server, s, first) {} else {
+            fail("a hold cannot retract advertised credit")
+        }
+        let next = result.unwrap(quic.open(mut client, c, true))
+        assert(result.unwrap(quic.write(mut client, c, next, b"b", true)) == 1)
+        for d in capture(mut client, 5 * MS + 1) {
+            hand(mut server, 5 * MS + 1, CLIENT_ADDR, d, mut at_server)
+        }
+        assert(result.unwrap(quic.read(mut server, s, next, mut body)))
+        assert(body == b"ab")
+        assert(result.unwrap(quic.write(mut server, s, next, b"", true)) == 0)
+        for d in capture(mut server, 5 * MS + 2) {
+            hand(mut client, 5 * MS + 2, SERVER_ADDR, d, mut at_client)
+        }
+        assert(!result.unwrap(quic.read(mut client, c, next, mut body)))
+        no_more_handler_credit(mut client, c)
+    }
+    for d in delayed {
+        hand(mut client, 8 * MS, SERVER_ADDR, d, mut at_client)
+    }
+    settle(mut client, mut server, 9 * MS, mut at_server, mut at_client)
+    settle(mut client, mut server, 100 * MS, mut at_server, mut at_client)
+    assert(result.unwrap(quic.read(mut client, c, first, mut body)))
+    if budget >= KIB {
+        assert(result.unwrap(quic.read(mut client, c, quic.StreamId(4), mut body)))
+    }
+    assert(quic.send_room(server, s) == budget)
+    let _ = result.unwrap(quic.open(mut client, c, true))
+    no_more_handler_credit(mut client, c)
+}
+
+@test
+fn empty_replies_wait_for_ack_room() -> Result[(), ()] {
+    delayed_fin(true, KIB)
+    delayed_fin(false, KIB)
+    delayed_fin(false, KIB - 1)
+    Ok(())
+}

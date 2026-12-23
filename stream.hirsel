@@ -131,10 +131,13 @@ type Send {
     turn: u64
 }
 
+type Reply: key = NoReply | WaitingFin | StagedFin | SentFin | ReturnedCredit
+
 type Stream {
     id: u64,
     in_control_pending: bool,
     credit_held: bool,
+    reply: Reply,
     recv: Option[Recv],
     send: Option[Send]
 }
@@ -255,8 +258,8 @@ type Streams {
     uni_limit: u64,
     bidi_opened: u64,
     uni_opened: u64,
-    bidi_closed: u64,
-    uni_closed: u64,
+    reply_room: u64,
+    fin_waiters: List[u64],
     bidi_limit_pending: bool,
     uni_limit_pending: bool,
     retired_credit: List[u64],
@@ -353,8 +356,8 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         uni_limit: 0,
         bidi_opened: 0,
         uni_opened: 0,
-        bidi_closed: 0,
-        uni_closed: 0,
+        reply_room: 0,
+        fin_waiters: list.new(),
         bidi_limit_pending: false,
         uni_limit_pending: false,
         retired_credit: list.new(),
@@ -437,6 +440,7 @@ fn start_streams(
     st.stream_window = t.initial_max_stream_data
     st.max_data = t.initial_max_data
     st.bidi_limit = t.max_streams_bidi
+    st.reply_room = t.max_streams_bidi
     st.uni_limit = t.max_streams_uni
     st.peer_max_data = p.initial_max_data
     st.peer_window = p.initial_max_data
@@ -663,6 +667,7 @@ fn add_stream(mut st: Streams, id: u64) {
             id: id,
             in_control_pending: false,
             credit_held: false,
+            reply: NoReply,
             recv: take recv,
             send: take send,
         ),

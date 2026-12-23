@@ -845,7 +845,7 @@ fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
     }
     if let Some(_) = c.application.send {
         if can_send && !c.application.hold_data && room >= 64 && c.streams.ready {
-            if list.len(c.streams.datagrams) > 0 {
+            if c.streams.bidi_limit_pending || list.len(c.streams.datagrams) > 0 {
                 return true
             }
             if (dropped_initial || c.early_send) && has_pending_streams(c.streams) {

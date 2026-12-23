@@ -84,7 +84,7 @@ pub fn hold_bidi_credit(
         let Some(k) = find(conn.streams, id) else {
             return Error(UnknownStream)
         }
-        if conn.streams.list[k].credit_held {
+        if conn.streams.list[k].credit_held || conn.streams.list[k].reply == ReturnedCredit {
             return Error(StreamState)
         }
         conn.streams.list[k].credit_held = true
@@ -94,8 +94,8 @@ pub fn hold_bidi_credit(
 }
 
 /// Release a handler's hold. The peer recovers one slot once both the hold and the
-/// transport stream have ended, in either order. The connection owns any remaining
-/// holds when it closes.
+/// request have ended and the reply FIN has been sent or reset settled. The connection owns
+/// any remaining holds when it closes.
 pub fn release_bidi_credit(
     mut e: Endpoint,
     c: ConnectionHandle,

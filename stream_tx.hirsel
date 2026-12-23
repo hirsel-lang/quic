@@ -159,6 +159,22 @@ fn write_stream_frame(
     let credit = send_credit(st)
     let mut wrote = false
     let mut claimed = 0u64
+    if st.reply_room == 0 && st.list[i].reply == NoReply && !uni(id) && !local_stream(st, id) {
+        let mut defer = false
+        let mut more = false
+        if let Some(mut s) = st.list[i].send {
+            defer = s.fin_pending
+            s.fin_pending = false
+            more = has_work(s)
+        }
+        if defer {
+            st.list[i].reply = WaitingFin
+            list.push(mut st.fin_waiters, id)
+            if !more {
+                return true
+            }
+        }
+    }
     if let Some(mut s) = st.list[i].send {
         let before = s.next
         let open = claimable(credit, id, s)
@@ -168,8 +184,12 @@ fn write_stream_frame(
     if wrote {
         st.turn += 1
         st.claimed += claimed
-        if let Data(len: n, ..) = frames[list.len(frames) - 1] {
+        if let Data(len: n, fin: fin, ..) = frames[list.len(frames) - 1] {
             st.payload_copied += n
+            if fin && st.list[i].reply == NoReply && !uni(id) && !local_stream(st, id) {
+                st.reply_room -= 1
+                st.list[i].reply = StagedFin
+            }
         }
     }
     wrote
@@ -873,8 +893,8 @@ fn settle_streams(
     if list.is_empty(st.inflight) {
         credit_returned(mut st)
     }
-    wake_writers(mut st, handle, mut events)
     retire(mut st)
+    wake_writers(mut st, handle, mut events)
 }
 
 fn has_pending_streams(st: Streams) -> bool {
@@ -996,8 +1016,12 @@ fn stage_stream_offsets(mut st: Streams, frames: List[SentFrame], start: u64, le
 }
 
 fn commit_stream_offset(mut st: Streams, f: SentFrame) {
-    if let Data(stream: id, offset: offset, len: len, ..) = f {
+    if let Data(stream: id, offset: offset, len: len, fin: fin) = f {
         if let Some(i) = find(st, id) {
+            if fin && st.list[i].reply == StagedFin {
+                st.list[i].reply = SentFin
+                return_reply_credit(mut st, i)
+            }
             if let Some(mut s) = st.list[i].send {
                 s.sent = order.max(s.sent, offset + len)
                 s.staged_end = 0
@@ -1196,14 +1220,85 @@ fn grant_peer_credit(mut st: Streams, unidirectional: bool) {
     }
 }
 
-/// Forget a stream if both of its sides are finished, returning its pages and raising
-/// the peer's MAX_STREAMS for each peer-opened one (RFC 9000 §4.6).
+/// A returned slot can cost a second stream row and index entry before the first
+/// retires. Reserve that space even for an empty FIN, without spending a writer's grant.
+const REPLY_CHARGE: u64 = 1024
+
+fn return_reply_credit(mut st: Streams, i: u64) {
+    if st.list[i].credit_held
+        || st.bidi_limit == 1u64 << 60
+        || headroom(headroom(st.send_bytes, st.held), st.granted_memory) < REPLY_CHARGE {
+        return
+    }
+    if let Some(r) = st.list[i].recv {
+        if let EndRead = r.reading {} else {
+            return
+        }
+        if r.final_size != Some(r.read) || option.is_some(r.reset) {
+            return
+        }
+    } else {
+        return
+    }
+    if let Some(mut s) = st.list[i].send {
+        if !s.fin {
+            return
+        }
+        s.held += REPLY_CHARGE
+    }
+    if let Some(mut finished) = st.list[i].recv {
+        finished.pages = list.new()
+        finished.runs = list.new()
+    }
+    st.held += REPLY_CHARGE
+    st.list[i].reply = ReturnedCredit
+    grant_peer_credit(mut st, false)
+}
+
+fn release_reply(mut st: Streams, i: u64) {
+    match st.list[i].reply {
+        NoReply => return,
+        WaitingFin => {
+            for j in 0u64 .. list.len(st.fin_waiters) {
+                if st.fin_waiters[j] == st.list[i].id {
+                    let _ = list.remove(mut st.fin_waiters, j)
+                    return
+                }
+            }
+            return
+        },
+        _ => {},
+    }
+    while !list.is_empty(st.fin_waiters) {
+        let id = list.remove(mut st.fin_waiters, 0)
+        if let Some(k) = find(st, id) {
+            st.list[k].reply = NoReply
+            if let Some(mut s) = st.list[k].send {
+                if !s.fin {
+                    continue
+                }
+                s.fin_pending = true
+            }
+            st.list[k].reply = StagedFin
+            mark_active_send(mut st, k)
+            return
+        }
+    }
+    st.reply_room += 1
+}
+
 fn retire_stream(mut st: Streams, id: u64) {
     let Some(i) = find(st, id) else {
         return
     }
     st.stream_visits += 1
-    if !recv_done(st.list[i].recv) || !send_done(st.list[i].send) {
+    if !send_done(st.list[i].send) {
+        if st.list[i].reply == SentFin {
+            return_reply_credit(mut st, i)
+        }
+        return
+    }
+    if !recv_done(st.list[i].recv) {
         return
     }
     let held = st.list[i].credit_held
@@ -1223,10 +1318,13 @@ fn retire_stream(mut st: Streams, id: u64) {
     if !local_stream(st, id) {
         if uni(id) {
             grant_peer_credit(mut st, true)
-        } else if held {
-            list.push(mut st.retired_credit, id)
         } else {
-            grant_peer_credit(mut st, false)
+            if held {
+                list.push(mut st.retired_credit, id)
+            } else if st.list[i].reply != ReturnedCredit {
+                grant_peer_credit(mut st, false)
+            }
+            release_reply(mut st, i)
         }
     }
     let last = list.len(st.list) - 1
