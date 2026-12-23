@@ -7,15 +7,23 @@ RUNNER_COMMIT) on this host against one peer, with Hirsel in each requested role
 run writes `<peer>-<role>.json`; the run fails when a JSON is missing, has no succeeded
 case, or has a failed one. It needs Docker and tshark >= 4.5 (the workflow installs them).
 
+Two kinds of failed cell are reported under their own name and do not fail the run, but only
+when that cell's captures prove them (`capture.py`). Both are counted and shown as warnings, and
+the JSON keeps the runner's own result in `runner_result`.
+- `peer_fault`: a handshake that quinn's server left unanswered, the third fault below.
+- `not_tested`: a `rebind-port` whose first rebind came before the handshake was confirmed,
+  where RFC 9000 §9 relies on a stable address. The simulator rebinds 1 s after it starts,
+  however late the client is. The cell runs again, at most twice, and the first run whose
+  rebind came later is its result.
+
 The oracle is the runner's own checks on its pcaps and downloaded files. Cases a peer
 cannot decrypt without a key log come back `unsupported` from the runner; Hirsel never
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
 run_endpoint.sh declines (exit 127) are `unsupported` too.
 
-Six peer faults fail a cell when the simulator drops the wrong packets. All still count
-as failures, because the saved traces cannot tell them from a fault of ours: without keys, a
-lost CONNECTION_CLOSE looks like msquic's lost challenge, and no trace shows why a peer
-stopped sending.
+Six peer faults fail a cell when the simulator drops the wrong packets. Apart from quinn's
+unanswered handshake they still count as failures, because nothing here proves them from the
+saved traces: without keys, a lost CONNECTION_CLOSE looks like msquic's lost challenge.
 - msquic server, `rebind-port` and `rebind-addr`: if its PATH_CHALLENGE to the new address is
   lost, it never sends that address another. It leaves `PathId` unset in its sent-packet records, so loss
   recovery takes the lost challenge for one of the first path and resends to the old address.
@@ -65,7 +73,7 @@ Three more failures of the rebind cases are neither side's fault:
 - msquic client, "Expected exactly 1 handshake. Got: 2": the first rebind lost our
   ServerHello, so the client's Initial came again from the new address. We match an
   Initial by address and connection ID, and it opened a second connection, which finished
-  the download. RFC 9000 §9 relies on a stable address during the handshake.
+  the download. For `rebind-port` this is the `not_tested` case above.
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
@@ -75,9 +83,12 @@ Usage: run.py run --scratch DIR --peer quinn|quiche|msquic [--roles server,clien
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+
+import capture
 
 RUNNER_COMMIT = '5e698b2'
 IMAGE = 'hirsel-qns:local'
@@ -112,18 +123,59 @@ def run(args):
     results.mkdir(exist_ok=True)
     for role in args.roles.split(','):
         server, client = ('hirsel', args.peer) if role == 'server' else (args.peer, 'hirsel')
-        stem = results / f'{args.peer}-{role}'
-        # The runner's own exit status only says some case did not succeed; the JSON
-        # judged below is the verdict.
-        with open(f'{stem}.out', 'w') as out:
-            subprocess.run([sys.executable, 'run.py', '-d', '-s', server, '-c', client, '-t', args.cases,
-                            '-l', str(results / f'logs-{args.peer}-{role}'), '-j', f'{stem}.json'],
-                           cwd=runner, stdout=out, stderr=subprocess.STDOUT)
+        name = f'{args.peer}-{role}'
+        if run_cases(runner, results, name, server, client, args.cases):
+            judge(runner, results, name, server, client)
     return summarize(results, [f'{args.peer}-{role}' for role in args.roles.split(',')])
 
 
+def run_cases(runner, results, name, server, client, cases):
+    # The runner's own exit status only says some case did not succeed; the JSON
+    # judged below is the verdict.
+    with open(results / f'{name}.out', 'w') as out:
+        subprocess.run([sys.executable, 'run.py', '-d', '-s', server, '-c', client, '-t', cases,
+                        '-l', str(results / f'logs-{name}'), '-j', str(results / f'{name}.json')],
+                       cwd=runner, stdout=out, stderr=subprocess.STDOUT)
+    return (results / f'{name}.json').exists()
+
+
+def judge(runner, results, name, server, client):
+    path = results / f'{name}.json'
+    table = json.loads(path.read_text())
+    cell = lambda run, case: results / f'logs-{run}' / f'{server}_{client}' / case
+    notes = []
+    for item in table['results'][0]:
+        case = item['name']
+        if item['result'] != 'failed':
+            continue
+        if server == 'quinn' and case in ('handshakeloss', 'handshakecorruption') \
+                and capture.server_stopped_answering_initials(cell(name, case)):
+            item.update(result='peer_fault', runner_result='failed')
+            notes.append(f'{case}: known quinn fault, its server stopped answering Initial packets')
+        elif case == 'rebind-port' and capture.rebind_before_confirmation(cell(name, case)):
+            result, runs = 'not_tested', 1
+            while result == 'not_tested' and runs < 3:
+                again = f'{name}-again{runs}'
+                runs += 1
+                if not run_cases(runner, results, again, server, client, case):
+                    result = 'failed'
+                    break
+                result = json.loads((results / f'{again}.json').read_text())['results'][0][0]['result']
+                if result != 'succeeded' and (result != 'failed' or
+                                              capture.rebind_before_confirmation(cell(again, case))):
+                    result = 'not_tested'
+            item.update(result=result, runner_result='failed', runs=runs)
+            notes.append(f'{case}: {result} after {runs} runs, the first with its rebind inside the handshake')
+    path.write_text(json.dumps(table))
+    for note in notes:
+        print(f'::warning title={name}::{note}', flush=True)
+    if notes and 'GITHUB_STEP_SUMMARY' in os.environ:
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.writelines(f'- {name} {note}\n' for note in notes)
+
+
 def summarize(results, expected=None):
-    stems = expected or sorted(p.stem for p in results.glob('*.json'))
+    stems = expected or sorted(p.stem for p in results.glob('*.json') if '-again' not in p.stem)
     return subprocess.run([Path(__file__).with_name('verdict-tool').resolve(), *stems],
                           cwd=results.parent).returncode
 

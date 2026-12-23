@@ -19,6 +19,8 @@ fn verdict(input: String) -> Option[(bool, String)] {
         let mut succeeded = 0u64
         let mut failed = 0u64
         let mut unsupported = 0u64
+        let mut peer_fault = 0u64
+        let mut not_tested = 0u64
         let mut cells = string.new()
         for row in rows {
             let Arr(cases) = row else {
@@ -27,12 +29,16 @@ fn verdict(input: String) -> Option[(bool, String)] {
             for item in cases {
                 let name = std.json.as_text(field(item, "name")?)?
                 let result = std.json.as_text(field(item, "result")?)?
-                if result == "failed" {
-                    failed += 1
-                } else if result == "succeeded" {
+                if result == "succeeded" {
                     succeeded += 1
                 } else if result == "unsupported" {
                     unsupported += 1
+                } else if result == "peer_fault" {
+                    peer_fault += 1
+                } else if result == "not_tested" {
+                    not_tested += 1
+                } else {
+                    failed += 1
                 }
                 string.push(mut cells, " \(name)=\(result)")
             }
@@ -41,7 +47,7 @@ fn verdict(input: String) -> Option[(bool, String)] {
         Some((
             failed == 0
                 && succeeded
-                    > 0, "succeeded=\(succeeded) failed=\(failed) unsupported=\(unsupported)\(cells)",
+                    > 0, "succeeded=\(succeeded) failed=\(failed) peer_fault=\(peer_fault) not_tested=\(not_tested) unsupported=\(unsupported)\(cells)",
         ))
     }
 }
