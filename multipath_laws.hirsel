@@ -1302,3 +1302,38 @@ fn a_route_that_loses_full_packets_is_left_for_good(random: Random) -> Result[()
     }
     Ok(())
 }
+
+@test
+fn route_probe_grace_starts_on_send(random: Random) -> Result[(), ()] {
+    for route in [0u32, 1u32] {
+        let mut net = open_net()
+        let mut at_client: List[quic.Event] = list.new()
+        let mut at_server: List[quic.Event] = list.new()
+        let (
+            client0,
+            server0,
+            c,
+            s,
+            t0,
+        ) = raw_pair(random, 4, mut net, mut at_client, mut at_server)
+        let mut client = client0
+        let mut server = server0
+        let t = open_alt(mut client, mut server, mut net, c, s, t0, mut at_client, mut at_server)
+        result.unwrap(quic.select_route(mut client, c, route))
+        let id = result.unwrap(quic.open(mut client, c, true))
+        net.cut_main = route == 0
+        net.cut_alt = route == 1
+        assert(result.unwrap(quic.write(mut client, c, id, b"request", true)) == 7)
+        step(mut client, mut server, mut net, t, mut at_client, mut at_server)
+        quic.timeout(mut client, mut at_client, t + 3000 * MS)
+        let sent = t + 4000 * MS
+        step(mut client, mut server, mut net, sent, mut at_client, mut at_server)
+        quic.timeout(mut client, mut at_client, sent + MS)
+        if !routes_on(client, c, route) {
+            fail("the alternate answered before the route had time to answer")
+        }
+        step(mut client, mut server, mut net, sent + 1000 * MS, mut at_client, mut at_server)
+        assert(routes_on(client, c, 1 - route))
+    }
+    Ok(())
+}

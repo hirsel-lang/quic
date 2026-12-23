@@ -14,6 +14,7 @@ type Silence: key {
     until: u64,
     grace: u64,
     asked: Option[u64],
+    probe_sent: Option[u64],
     last: bool
 }
 
@@ -26,14 +27,19 @@ fn silence_from(now: u64, three_pto: u64, size: u64) -> Silence {
         until: deadline_after(now, order.max(PATH_SILENCE_NS, three_pto)),
         grace: three_pto,
         asked: None,
+        probe_sent: None,
         last: false,
     )
 }
 
 /// `size` more bytes left on a path that owes an answer already.
-fn silence_grows(mut silence: Option[Silence], size: u64) noalloc {
+fn silence_grows(mut silence: Option[Silence], size: u64, now: u64) noalloc {
     if let Some(mut s) = silence {
         s.size = order.max(s.size, order.min(size, BASE_MTU))
+        // Congestion can delay the route's probe past the other path's answer.
+        if size >= BASE_MTU && s.asked != None && s.probe_sent == None {
+            s.probe_sent = Some(now)
+        }
     }
 }
 
@@ -399,25 +405,27 @@ fn answered(c: Connection, id: u32, asked: u64) -> Option[u32] noalloc {
     None
 }
 
+fn probe_verdict(c: Connection, id: u32, s: Silence) -> Option[(u64, u32)] noalloc {
+    if !s.last && c.route != id {
+        return None
+    }
+    let sent = s.probe_sent?
+    let other = answered(c, id, s.asked?)?
+    Some((deadline_after(sent, s.grace), other))
+}
+
 /// When the silence of path `id` next needs work.
 fn silence_deadline(c: Connection, id: u32, silence: Option[Silence]) -> Option[u64] noalloc {
     let s = silence?
-    let Some(at) = s.asked else {
-        return Some(
-            if c.route == id {
-                s.doubt
-            } else {
-                s.until
-            },
-        )
+    if s.asked == None && c.route == id {
+        return Some(s.doubt)
     }
-    if (s.last || c.route == id) && answered(c, id, at) != None {
-        let ready = deadline_after(at, s.grace)
+    if let Some((at, _)) = probe_verdict(c, id, s) {
         return Some(
             if s.last {
-                ready
+                at
             } else {
-                order.min(ready, s.until)
+                order.min(at, s.until)
             },
         )
     }
@@ -429,15 +437,12 @@ fn silence_deadline(c: Connection, id: u32, silence: Option[Silence]) -> Option[
 }
 
 fn judge(c: Connection, id: u32, s: Silence, now: u64) -> Verdict noalloc {
-    if let Some(at) = s.asked {
-        if now >= deadline_after(at, s.grace) {
-            if let Some(other) = answered(c, id, at) {
-                if s.last {
-                    return Fail
-                }
-                if c.route == id {
-                    return Lend(other)
-                }
+    if let Some((at, other)) = probe_verdict(c, id, s) {
+        if now >= at {
+            return if s.last {
+                Fail
+            } else {
+                Lend(other)
             }
         }
     }
@@ -446,6 +451,7 @@ fn judge(c: Connection, id: u32, s: Silence, now: u64) -> Verdict noalloc {
     }
     let mut next = s
     next.asked = Some(now)
+    next.probe_sent = None
     next.last = now >= s.until
     Ask(next)
 }
@@ -1363,7 +1369,7 @@ fn commit_path_packet(
             let wait = int.saturating_mul(3, recovery.pto(c.paths[i].recovery))
             c.paths[i].silence = Some(silence_from(now, wait, p.size))
         } else {
-            silence_grows(mut c.paths[i].silence, p.size)
+            silence_grows(mut c.paths[i].silence, p.size, now)
         }
         recovery.on_sent(
             mut c.paths[i].recovery,

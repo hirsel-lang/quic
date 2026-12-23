@@ -978,7 +978,7 @@ fn commit_packet(
                 if c.path0_silence == None {
                     c.path0_silence = Some(silence_from(now, three_pto(c), p.size))
                 } else {
-                    silence_grows(mut c.path0_silence, p.size)
+                    silence_grows(mut c.path0_silence, p.size, now)
                 }
             }
         },
