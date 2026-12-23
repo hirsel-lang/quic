@@ -10,20 +10,21 @@ case, or has a failed one. It needs Docker and tshark >= 4.5 (the workflow insta
 Two kinds of failed cell are reported under their own name and do not fail the run, but only
 when that cell's captures prove them (`capture.py`). Both are counted and shown as warnings, and
 the JSON keeps the runner's own result in `runner_result`.
-- `peer_fault`: a handshake that quinn's server left unanswered, the third fault below.
-- `not_tested`: a `rebind-port` whose first rebind came before the handshake was confirmed,
-  where RFC 9000 §9 relies on a stable address. The simulator rebinds 1 s after it starts,
-  however late the client is. The cell runs again, at most twice, and the first run whose
-  rebind came later is its result.
+- `peer_fault`: a handshake that quinn's server left unanswered, or a `rebind-port` in which its
+  only path check was lost. Both are described below.
+- `not_tested`: a `rebind-port` or `rebind-addr` whose first rebind came before the handshake
+  was confirmed, where RFC 9000 §9 relies on a stable address. The simulator rebinds 1 s after
+  it starts, however late the client is. The cell runs again, at most twice, and the first run
+  whose rebind came later is its result.
 
 The oracle is the runner's own checks on its pcaps and downloaded files. Cases a peer
 cannot decrypt without a key log come back `unsupported` from the runner; Hirsel never
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
 run_endpoint.sh declines (exit 127) are `unsupported` too.
 
-Six peer faults fail a cell when the simulator drops the wrong packets. Apart from quinn's
-unanswered handshake they still count as failures, because nothing here proves them from the
-saved traces: without keys, a lost CONNECTION_CLOSE looks like msquic's lost challenge.
+Seven peer faults fail a cell when the simulator drops the wrong packets. Apart from quinn's two
+above they still count as failures, because nothing here proves them from the saved
+traces: without keys, a lost CONNECTION_CLOSE looks like msquic's lost challenge.
 - msquic server, `rebind-port` and `rebind-addr`: if its PATH_CHALLENGE to the new address is
   lost, it never sends that address another. It leaves `PathId` unset in its sent-packet records, so loss
   recovery takes the lost challenge for one of the first path and resends to the old address.
@@ -48,6 +49,9 @@ saved traces: without keys, a lost CONNECTION_CLOSE looks like msquic's lost cha
   that Finished stay in flight. The pending Finished then blocks every Handshake packet, even
   the ACK of our PINGs, and its PTO probes only 1-RTT, which RFC 9002 §6.2.1 forbids before
   the handshake is confirmed.
+- quinn client, `handshakeloss` and `handshakecorruption`: its PTO backoff survives the end of
+  the handshake, where RFC 9002 §6.2.2 requires a reset. After a slow handshake, a request
+  lost with the Finished waits for the old backoff, 25 s in one trace, and idles out.
 - quinn server, `rebind-port` and `rebind-addr`: its first PATH_CHALLENGE to the new address
   leaves in a 1,452-byte datagram. If that is lost and the client's ACKs since the rebind add
   up to under 484 bytes, three times what arrived (RFC 9000 §8.1) does not allow a second.
@@ -73,7 +77,7 @@ Three more failures of the rebind cases are neither side's fault:
 - msquic client, "Expected exactly 1 handshake. Got: 2": the first rebind lost our
   ServerHello, so the client's Initial came again from the new address. We match an
   Initial by address and connection ID, and it opened a second connection, which finished
-  the download. For `rebind-port` this is the `not_tested` case above.
+  the download. This is the `not_tested` case above.
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
@@ -139,6 +143,17 @@ def run_cases(runner, results, name, server, client, cases):
     return (results / f'{name}.json').exists()
 
 
+def classify(server, case, cell):
+    if server == 'quinn' and case in ('handshakeloss', 'handshakecorruption') \
+            and capture.server_stopped_answering_initials(cell):
+        return 'peer_fault'
+    if server == 'quinn' and case == 'rebind-port' and capture.server_lost_its_only_path_check(cell):
+        return 'peer_fault'
+    if case in ('rebind-port', 'rebind-addr') and capture.rebind_before_confirmation(cell):
+        return 'not_tested'
+    return 'failed'
+
+
 def judge(runner, results, name, server, client):
     path = results / f'{name}.json'
     table = json.loads(path.read_text())
@@ -148,24 +163,22 @@ def judge(runner, results, name, server, client):
         case = item['name']
         if item['result'] != 'failed':
             continue
-        if server == 'quinn' and case in ('handshakeloss', 'handshakecorruption') \
-                and capture.server_stopped_answering_initials(cell(name, case)):
-            item.update(result='peer_fault', runner_result='failed')
-            notes.append(f'{case}: known quinn fault, its server stopped answering Initial packets')
-        elif case == 'rebind-port' and capture.rebind_before_confirmation(cell(name, case)):
-            result, runs = 'not_tested', 1
-            while result == 'not_tested' and runs < 3:
-                again = f'{name}-again{runs}'
-                runs += 1
-                if not run_cases(runner, results, again, server, client, case):
-                    result = 'failed'
-                    break
-                result = json.loads((results / f'{again}.json').read_text())['results'][0][0]['result']
-                if result != 'succeeded' and (result != 'failed' or
-                                              capture.rebind_before_confirmation(cell(again, case))):
-                    result = 'not_tested'
-            item.update(result=result, runner_result='failed', runs=runs)
-            notes.append(f'{case}: {result} after {runs} runs, the first with its rebind inside the handshake')
+        result, runs = classify(server, case, cell(name, case)), 1
+        while result == 'not_tested' and runs < 3:
+            again = f'{name}-again-{case}-{runs}'
+            runs += 1
+            if not run_cases(runner, results, again, server, client, case):
+                result = 'failed'
+                break
+            result = json.loads((results / f'{again}.json').read_text())['results'][0][0]['result']
+            if result == 'failed':
+                result = classify(server, case, cell(again, case))
+            elif result != 'succeeded':
+                result = 'not_tested'
+        if result == 'failed' and runs == 1:
+            continue
+        item.update(result=result, runner_result='failed', runs=runs)
+        notes.append(f'{case}: {result} after {runs} run(s)')
     path.write_text(json.dumps(table))
     for note in notes:
         print(f'::warning title={name}::{note}', flush=True)
