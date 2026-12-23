@@ -17,7 +17,6 @@ type Mix: key {
     /// Send memory one message keeps, as a shared slice. 0 copies it.
     kept: u64,
     bulk: u64,
-    /// The size of one bulk write.
     piece: u64,
     window: u64,
     stream_window: u64,

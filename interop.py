@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """QUIC interop: law Q4 `handshake_against_quinn_and_quiche`, its handshake and stream
-transfer halves (datagrams are QS7), and the live part of Q16 `pin_mismatch_refuses`
+transfer halves, and the live part of Q16 `pin_mismatch_refuses`
 (docs/spec/quic.md, Laws).
 
 Uses the Hirsel interop endpoint, builds interop_quinn.rs against
@@ -282,11 +282,11 @@ CASES = [
      'suite': 'TLS13_AES_256_GCM_SHA384', 'group': 'X25519'},
     {'name': 'quinn server / hirsel client, ChaCha20-Poly1305, P-256 (HelloRetryRequest)', 'quinn': 'server',
      'suite': 'TLS13_CHACHA20_POLY1305_SHA256', 'group': 'secp256r1'},
-    # Q7 against quinn: every first Initial gets a Retry; quinn checks the tag and the
+    # Every first Initial gets a Retry; quinn checks the tag and the
     # original_destination and retry_source transport parameters (RFC 9000 §7.3).
     {'name': 'quinn client / hirsel server with Retry, AES-128-GCM, X25519', 'quinn': 'client',
      'suite': 'TLS13_AES_128_GCM_SHA256', 'group': 'X25519', 'retry': True},
-    # Q16 client pins against quinn's client certificate.
+    # Client pins against quinn's client certificate.
     {'name': 'quinn client with a pinned certificate / hirsel server with client_pins', 'quinn': 'client',
      'suite': 'TLS13_AES_128_GCM_SHA256', 'group': 'X25519', 'client_cert': True, 'client_pins': 'client'},
     {'name': 'quinn client off the pins / hirsel server refuses bad_certificate', 'quinn': 'client',
@@ -295,7 +295,7 @@ CASES = [
     {'name': 'quinn client without a certificate / hirsel server refuses certificate_required', 'quinn': 'client',
      'suite': 'TLS13_AES_128_GCM_SHA256', 'group': 'X25519', 'client_pins': 'client',
      'refused': ('certificate', 0x0174)},
-    # Q4's transfer half: 10 MiB each way on one stream.
+    # A transfer: 10 MiB each way on one stream.
     {'name': 'quinn client / hirsel server, 10 MiB each way on one stream', 'quinn': 'client',
      'suite': 'TLS13_AES_128_GCM_SHA256', 'group': 'X25519', 'transfer': TRANSFER},
     {'name': 'quinn server / hirsel client, 10 MiB each way on one stream', 'quinn': 'server',

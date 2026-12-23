@@ -1,4 +1,4 @@
-// QS7 law Q14: a udp_bind_group of 4 members steered by Steer.Quic, one endpoint per
+// A udp_bind_group of 4 members steered by Steer.Quic, one endpoint per
 // member on quic.drive, and clients behind NATs that rebind, each rotating to a fresh
 // server CID halfway through its echo.
 const STEER_MEMBERS: u16 = 4

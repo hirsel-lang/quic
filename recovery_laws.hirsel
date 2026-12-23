@@ -1,4 +1,4 @@
-// Q9 and Q10 over the pure recovery module. Every expected value is worked by hand in
+// Every expected value is worked by hand in
 // the comments from RFC 9002 Appendices A and B, RFC 9438 §4 and RFC 9406 §4; none is
 // read back from the code. Times are nanoseconds, windows bytes, MSS 1200.
 const MS: u64 = 1000000
@@ -167,8 +167,6 @@ fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
     eq("in flight 5", recovery.bytes_in_flight(r), 0)
     late_timer_keeps_the_pacing_rate()
     probe_waits_are_bounded()
-    // The same three traces end to end: a client writes a stream through sim.udp to a
-    // server on quic.drive, and drops the datagrams named below on its way out.
     q9_end_to_end(tasks)
     Ok(())
 }
@@ -985,8 +983,8 @@ fn connected(events: List[quic.Event]) -> bool {
 }
 
 /// bug: a lost HANDSHAKE_DONE is never sent again, so the client never confirms the
-/// handshake or discards its Handshake keys and probes its Finished forever (QS3's known
-/// limit); or the server's Handshake keys outlive confirmation.
+/// handshake or discards its Handshake keys and probes its Finished forever; or the
+/// server's Handshake keys outlive confirmation.
 /// oracle: RFC 9001 §4.1.2 and §4.9.2 (the server is confirmed at completion and sends
 /// HANDSHAKE_DONE; the client confirms on receiving it and discards Handshake keys) and
 /// RFC 9000 §13.3 (HANDSHAKE_DONE is sent again until acknowledged).
@@ -1094,7 +1092,7 @@ fn handshake_done_is_retransmitted() -> Result[(), ()] {
     Ok(())
 }
 
-// Q9 end to end. Three NewReno clients (one per case) and one server on a 10 ms one-way
+// Three NewReno clients (one per case) and one server on a 10 ms one-way
 // sim.udp path with no impairment. Every ACK leaves the instant its packet arrives
 // (ACK Delay 0), so every RTT sample is exactly 20 ms: srtt = 20 ms from the first
 // sample on (A.7), and rttvar starts at 10 ms and falls by a quarter per sample, below
@@ -1423,7 +1421,7 @@ fn q9_end_to_end(tasks: Tasks) waits {
 }
 
 /// bug: recovery.on_ack linearly scans every ACK range for every in-flight packet
-/// (O(|sent| * |ranges|)), scaling quadratically on selective ACKs (S19-F3).
+/// (O(|sent| * |ranges|)), scaling quadratically on selective ACKs.
 /// oracle: RFC 9002 Appendix A.7 and RFC 9000 §19.3: 2,048 in-flight packets with 64 disjoint
 /// descending ACK ranges (odd 16-packet blocks acked, even 16-packet blocks lost via packet
 /// threshold) yield 1,024 acked, 1,024 lost, 0 bytes in flight, in O(|sent| + |ranges|) checks.

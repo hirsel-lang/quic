@@ -1,4 +1,3 @@
-/// Poll everything an endpoint has at `now`, commit it, and return the datagrams.
 fn drain(mut e: quic.Endpoint, now: u64) -> List[Bytes] {
     let mut out: Bytes = list.with_capacity(16 * 1500)
     let mut outputs: List[quic.Output] = list.with_capacity(16)

@@ -1240,7 +1240,7 @@ fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] noalloc {
     best
 }
 
-/// A.8 SetLossDetectionTimer. Anti-amplification is QS6's.
+/// A.8 SetLossDetectionTimer.
 fn set_timer(mut r: Recovery, now: u64) noalloc {
     if let Some((t, _)) = loss_time_space(r) {
         r.timer = Some(t)

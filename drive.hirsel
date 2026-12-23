@@ -1,5 +1,3 @@
-// QUIC-10's driver: the thin IO loop over one NET-16 socket or group member. Its batch
-// buffers live in the endpoint and are sized on first use.
 /// Datagrams one drive call sends or receives at most: one udp_send and one udp_recv
 /// batch, which bounds the staging buffers below (QUIC-10).
 const DRIVE_BATCH: u64 = 64

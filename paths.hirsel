@@ -414,7 +414,6 @@ fn probe_verdict(c: Connection, id: u32, s: Silence) -> Option[(u64, u32)] noall
     Some((deadline_after(sent, s.grace), other))
 }
 
-/// When the silence of path `id` next needs work.
 fn silence_deadline(c: Connection, id: u32, silence: Option[Silence]) -> Option[u64] noalloc {
     let s = silence?
     if s.asked == None && c.route == id {
@@ -488,7 +487,6 @@ fn path_zero_deadline(c: Connection) -> Option[u64] noalloc {
     silence_deadline(c, 0, Some(s))
 }
 
-/// Owe a full-size PING on every validated path.
 fn ask_paths(mut c: Connection) {
     if !c.path0_closed {
         c.application.ping_owed = true

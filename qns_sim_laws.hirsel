@@ -302,7 +302,7 @@ const QNS_CONNECTIONS: u64 = 50
 /// inflating the first RTT sample, PTOs that repeat one lost packet, a client that sits on
 /// its Finished or its Initial until its own PTO), failing QNS handshakeloss.
 /// oracle: the runner's pass criterion: every one of the 50 files is fetched within its
-/// 300 s timeout over 30% loss in bursts of at most 3; red on 9b0fbcd.
+/// 300 s timeout over 30% loss in bursts of at most 3.
 @test
 fn every_connection_fetches_its_file_over_handshakeloss() -> Result[(), ()] {
     qns_sweep(false)
@@ -310,8 +310,7 @@ fn every_connection_fetches_its_file_over_handshakeloss() -> Result[(), ()] {
 
 /// bug: as above, with corrupted datagrams that are discarded or, in a Version Negotiation
 /// list, abandon the attempt (RFC 9000 §6.2), failing QNS handshakecorruption.
-/// oracle: the runner's pass criterion over 30% corruption of one byte among the first 51;
-/// red on 9b0fbcd.
+/// oracle: the runner's pass criterion over 30% corruption of one byte among the first 51.
 @test
 fn every_connection_fetches_its_file_over_handshakecorruption() -> Result[(), ()] {
     qns_sweep(true)
@@ -492,7 +491,6 @@ fn server_serves_a_request_that_overtook_the_clients_finished() -> Result[(), ()
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64
-    // Lossless until the client is Connected.
     while !connected(at_client) {
         if now > 100 * MS {
             fail("the client did not connect over a lossless path")
@@ -621,7 +619,7 @@ fn acked_gap_report(lose_retry: bool) -> Result[(), ()] {
     Ok(())
 }
 
-/// QNS 50821849462, Quinn client: the first request is lost but the client's ACK
+/// Against a quinn client: the first request is lost but the client's ACK
 /// of HANDSHAKE_DONE arrives. RFC 9000 §13.2.1 forbids answering an ACK with
 /// another ACK alone. A bounded ack-eliciting response reports the missing
 /// packet, letting the client recover the request before its backed-off PTO.
@@ -733,7 +731,7 @@ fn recover_first_request(lose_retransmission: bool) -> Result[(), ()] {
     fail("the gap report did not recover the lost request before the PTO")
 }
 
-/// QNS 50825073851, Quinn client. The first server flight and the client's
+/// Against a quinn client. The first server flight and the client's
 /// Finished are lost. Only a short-header request arrives. RFC 9000 §8.1
 /// leaves one full datagram of credit plus three times that request's size.
 /// Recover via a small Handshake probe and the ACK gap (RFC 9002 §6.1.2)
@@ -744,14 +742,14 @@ fn handshake_ack_reports_lost_finished() -> Result[(), ()] {
     missing_finished(true, false, false)
 }
 
-/// QNS 50851906294. A second lost Finished leaves a new Handshake
+/// A second lost Finished leaves a new Handshake
 /// packet number gap after the opening packet threshold (RFC 9002 §6.1.1).
 @test
 fn handshake_reports_a_second_lost_finished() -> Result[(), ()] {
     missing_finished(false, true, false)
 }
 
-/// QNS 50869753957, quiche client. Every Finished is lost until the first
+/// Against a quiche client. Every Finished is lost until the first
 /// Handshake packet to arrive is an ACK numbered past the packet threshold.
 @test
 fn handshake_reports_a_gap_before_its_first_packet() -> Result[(), ()] {
@@ -942,7 +940,7 @@ fn missing_finished(
     Ok(())
 }
 
-/// QNS 50825073851, Quinn server. An Initial containing only an ACK
+/// Against a quinn server. An Initial containing only an ACK
 /// overtakes a lost ServerHello. Report this gap even though ClientHello
 /// was acknowledged, so the server can retransmit Initial CRYPTO on its
 /// loss timer (RFC 9002 §6.1.2) while its PTO would probe Handshake.
@@ -981,7 +979,7 @@ fn missing_server_hello(late_gap: bool) -> Result[(), ()] {
         fail("missing padded Initial feedback for lost ServerHello")
     }
     hand(mut server, 50 * MS, CLIENT_ADDR, feedback[0], mut at_server)
-    // QNS 50836169448: the in-order ACK of our PING reveals no new
+    // The in-order ACK of our PING reveals no new
     // loss. Repeating the PING advances the peer's packet threshold
     // for the same gap and spends another full Initial datagram.
     let responses = drain_datagrams(mut server, 50 * MS)

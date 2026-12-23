@@ -504,7 +504,6 @@ fn quic_push_boundary_varint(mut src: std.prop.Source, rem: u64, mut out: Bytes)
 fn quic_wire_gen() -> std.prop.Gen[Bytes] {
     let mut arms: List[std.prop.Gen[Bytes]] = list.new()
     list.push(mut arms, std.prop.bytes_of(0, 256))
-    // Biased QUIC frame payloads: valid frame type + boundary varints / lengths one past buffer.
     list.push(
         mut arms,
         std.prop.make(
@@ -538,7 +537,6 @@ fn quic_wire_gen() -> std.prop.Gen[Bytes] {
             },
         ),
     )
-    // Biased QUIC packet headers (long, short, Retry, Version Negotiation).
     list.push(
         mut arms,
         std.prop.make(
@@ -635,7 +633,6 @@ fn quic_check_frame_reencode(
 
 fn quic_total_law(pkt: Bytes) -> Result[(), String] {
     let len = list.len(pkt)
-    // 1. Varint decode + canonical re-encode.
     let mut vat = 0u64
     if let Ok(v) = codec.read_varint(pkt, mut vat, len) {
         let mut vre: Bytes = list.with_capacity(8)
@@ -646,7 +643,6 @@ fn quic_total_law(pkt: Bytes) -> Result[(), String] {
             return Error(string.from("minimal varint did not re-encode to consumed prefix"))
         }
     }
-    // 2. Packet header decode + open header + re-encode.
     for short_len in [0u8, 4u8, 8u8, 20u8] {
         let mut at = 0u64
         let _ = codec.read_first_header(pkt, mut at, len, short_len, true)
@@ -721,7 +717,6 @@ fn quic_total_law(pkt: Bytes) -> Result[(), String] {
             }
         }
     }
-    // 3. Frame stream decode + re-encode across all numbered packet kinds.
     for kk in 0u64 .. 4 {
         let kind = total_kind(kk)
         let mut opened = codec.frames(pkt, span(0, len), kind, 1200)
@@ -1006,7 +1001,6 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         Some(Transport(code: 0x02, ..)) => (),
         _ => fail("server did not answer limit exhaustion with CONNECTION_REFUSED (0x02)"),
     }
-    // Once h0 idles out (live drops to 3), another post-wrap Initial is admitted cleanly.
     let mut at_server: List[quic.Event] = list.new()
     quic.timeout(mut server, mut at_server, 5040000000)
     if quic.live_connections(server) != 3 {
@@ -1027,7 +1021,6 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     if h5_opt == None || quic.live_connections(server) != 4 {
         fail("server did not admit a new Initial after releasing a slot past 2^32 handles")
     }
-    // Client-side connect() also wraps past 2^32 without returning Limit.
     let mut wrap_client = wrap_client(45)
     quic.set_next_handle(mut wrap_client, 0xffffffff)
     let a = result

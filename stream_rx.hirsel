@@ -1,4 +1,3 @@
-// Peer stream frames (RFC 9000 §§3–4, 19.4–19.14; reliable-stream-reset-11 §§4–5).
 /// RFC 9000 §19.8's type byte for a received STREAM frame, for the close's frame field.
 fn stream_frame_type(offset: u64, fin: bool, explicit_len: bool) -> u64 {
     let mut t = 0x08u64

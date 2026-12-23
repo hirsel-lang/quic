@@ -144,7 +144,6 @@ fn pattern(n: u64) -> Bytes {
     take b
 }
 
-/// One side of a transfer: the stream, what has arrived, and what is left to send.
 type Transfer {
     size: u64,
     data: Bytes,
@@ -423,7 +422,6 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
     let mut ended = false
     while !ended {
         if transfer && step_transfer(mut e, mut tr, client, mut buf, out) {
-            // The client has its echo: close, send the close, and end.
             quic.close(mut e, option.unwrap(tr.conn), 0, b"")
             ended = true
             break
@@ -479,7 +477,6 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         }
         list.clear(mut events)
     }
-    // Send what the end left queued (a CONNECTION_CLOSE) before exiting.
     let _ = flush(mut e, mut socket, clock)
     Ok(())
 }

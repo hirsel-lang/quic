@@ -159,7 +159,6 @@ fn refused_invalid_token(
     }
 }
 
-/// Run both ends until both report Connected.
 fn handshake_completes(mut server: quic.Endpoint, mut client: quic.Endpoint, start: u64) {
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()

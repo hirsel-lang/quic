@@ -328,7 +328,6 @@ fn remove_range(mut l: List[Range], at: u64, end: u64) {
     for i in 0u64 .. n {
         let r = l[i]
         if r.at < at && r.end > end {
-            // [at, end) sits strictly inside one disjoint range: split it in place.
             list.push(mut l, Range(at: end, end: r.end))
             let mut k = n
             while k > i + 1 {
@@ -374,7 +373,6 @@ fn owe(mut s: Space, at: u64, end: u64) {
     }
 }
 
-/// What settling a space's flights found about HANDSHAKE_DONE.
 type DoneSettled {
     lost: bool,
     acked: bool

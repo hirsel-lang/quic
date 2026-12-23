@@ -23,10 +23,8 @@ const STREAM_WINDOW: u64 = 1048576
 
 const SEND_BYTES: u64 = 1048576
 
-/// A write's largest piece.
 const CHUNK: u64 = 65536
 
-/// One HTTP/0.9 exchange: the server's request and reply, or the client's name and reply.
 type Exchange {
     c: quic.ConnectionHandle,
     s: Option[quic.StreamId],
@@ -184,7 +182,6 @@ fn read_all(
     Ok(false)
 }
 
-/// Queue what fits of each reply or request still being written.
 fn write_pending(mut e: quic.Endpoint, mut exchanges: List[Exchange]) {
     for i in 0u64 .. list.len(exchanges) {
         if !exchanges[i].writing {
@@ -430,7 +427,6 @@ fn push_packet(
     string.push(mut out, "]}")
 }
 
-/// Append the connection's undrained events to the trace.
 fn drain_qlog(mut t: Trace, mut e: quic.Endpoint, c: quic.ConnectionHandle) waits {
     let Ok(batch) = quic.take_qlog(mut e, c) else {
         return
@@ -500,7 +496,6 @@ fn drain_qlog(mut t: Trace, mut e: quic.Endpoint, c: quic.ConnectionHandle) wait
     emit(mut t, text)
 }
 
-/// Bind UDP: the server on 443, the client on any port.
 /// The interop log's account of why a connection ended before its downloads finished.
 fn closed_reason(reason: quic.CloseReason) -> String {
     match reason {
@@ -673,7 +668,6 @@ fn serve(
     Ok(())
 }
 
-/// One connection fetching `names`; Ok once every reply is in /downloads.
 fn fetch(
     mut e: quic.Endpoint,
     mut socket: UdpSocket,
@@ -786,7 +780,6 @@ fn fetch(
         }
     }
     quic.close(mut e, c, 0, b"")
-    // Send the CONNECTION_CLOSE before the next connection or the exit.
     let _ = quic.drive(mut e, clock, mut socket, mut events, host.mono_ns(clock))
     drain_qlog(mut trace, mut e, c)
     Ok(())

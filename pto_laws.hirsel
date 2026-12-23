@@ -1,5 +1,3 @@
-/// Drain every datagram an endpoint stages at `now` and commit them all, returning the
-/// raw datagrams.
 fn drain_datagrams(mut e: quic.Endpoint, now: u64) -> List[Bytes] {
     let mut sent: List[Bytes] = list.new()
     for _ in 0u64 .. 32 {
@@ -94,7 +92,6 @@ fn server_pto_probes_initial_and_handshake_together() -> Result[(), ()] {
             )
         }
     }
-    // Drop the server's entire initial flight (Initial + Handshake).
     let flight0 = drain_datagrams(mut server, 10 * MS)
     let mut init0 = false
     let mut hshk0 = false
@@ -166,7 +163,6 @@ fn application_pto_retransmits_stream_and_confirms_on_1rtt_ack() -> Result[(), (
     ))
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
-    // Exchange handshake, dropping server's first 1-RTT packet (HANDSHAKE_DONE).
     let mut now = 0u64
     for _ in 0u64 .. 4 {
         let c_out = drain_datagrams(mut client, now)
@@ -180,7 +176,6 @@ fn application_pto_retransmits_stream_and_confirms_on_1rtt_ack() -> Result[(), (
         now += 10 * MS
         for d in s_out {
             if d[0] & 0x80 == 0 {
-                // Drop server's 1-RTT HANDSHAKE_DONE.
                 continue
             }
             let mut wire: Bytes = clone(d)
@@ -226,7 +221,6 @@ fn application_pto_retransmits_stream_and_confirms_on_1rtt_ack() -> Result[(), (
         )
     }
     now += 10 * MS
-    // Now open a second stream, write a request, and drop its 1-RTT datagram.
     let s2 = result.unwrap(quic.open(mut client, ch, true))
     let _ = result.unwrap(quic.write(mut client, ch, s2, b"GET /pto", true))
     let dropped_req = drain_datagrams(mut client, now)
@@ -347,7 +341,6 @@ fn unconfirmed_client_handshake_pto_resends_lost_1rtt_data() -> Result[(), ()] {
     if !connected(at_client) || !connected(at_server) {
         fail("handshake did not reach Connected")
     }
-    // The client's request is lost as well.
     let s = result.unwrap(quic.open(mut client, ch, true))
     let _ = result.unwrap(quic.write(mut client, ch, s, b"GET /hs", true))
     if list.len(drain_datagrams(mut client, now)) == 0 {
@@ -427,7 +420,6 @@ fn server_resends_initial_crypto_on_duplicate_client_initial() -> Result[(), ()]
         server_rx += len
         quic.receive_datagram(mut server, mut at_server, 10 * MS, CLIENT_ADDR, 0, mut wire, 0, len)
     }
-    // Corrupt server's Initial pn=0 (ServerHello) in transit; deliver both packets to client.
     let flight0 = drain_datagrams(mut server, 10 * MS)
     let mut saw_initial = false
     for d in flight0 {

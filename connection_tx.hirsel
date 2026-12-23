@@ -19,7 +19,6 @@ type StagedPacket {
 /// The ack_delay_exponent this endpoint advertises (RFC 9000 §18.2 default).
 const ACK_DELAY_EXPONENT: u64 = 3
 
-/// What filling one packet's frames decided, for its StagedPacket.
 type Filled {
     crypto_at: u64,
     crypto_end: u64,

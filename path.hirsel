@@ -81,7 +81,6 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
     ))
 }
 
-/// The current address is validated: stream data flows again.
 fn settle_path(mut c: Connection) {
     c.probe = None
     list.clear(mut c.application.challenge_out)

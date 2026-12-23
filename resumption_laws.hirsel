@@ -174,7 +174,6 @@ fn reconnect_with_ticket(
             assert(code == 0)
         }
     }
-    // The server's answer, polled until it has nothing more to send.
     let mut answer: List[FlightPackets] = list.new()
     let mut datagrams = 0u64
     let mut answer_bytes = 0u64

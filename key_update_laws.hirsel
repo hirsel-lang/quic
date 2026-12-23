@@ -1,4 +1,4 @@
-// QS6 law Q13: key update in both directions and the AEAD limits (RFC 9001 §6 and §6.6).
+// Key update in both directions and the AEAD limits (RFC 9001 §6 and §6.6).
 // The limits are scaled down through quic.set_aead_limits; the real ones are 2^22 seals
 // to an update and 2^23 to AEAD_LIMIT_REACHED for AES-GCM (§6.6: confidentiality limit
 // 2^23 packets), with 2^52 failed opens for AES-GCM and 2^36 for ChaCha20-Poly1305.
@@ -141,7 +141,6 @@ fn updates_both_ways() {
     }
 }
 
-/// Poll `sender` once, commit everything, and hand back each datagram's bytes undelivered.
 fn capture(mut sender: quic.Endpoint, now: u64) -> List[Bytes] {
     let mut wire: Bytes = list.with_capacity(64 * 1200)
     let mut packets: List[quic.Output] = list.with_capacity(65)

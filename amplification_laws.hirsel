@@ -214,8 +214,6 @@ fn udp_padded_initial_ping(dcid: Bytes, scid: Bytes, number: u64) -> Bytes {
     take wire
 }
 
-/// Drain every datagram an endpoint stages at `now` and commit them all, returning their
-/// byte lengths.
 fn drain_sizes(mut e: quic.Endpoint, now: u64) -> List[u64] {
     let mut sizes: List[u64] = list.new()
     for _ in 0u64 .. 32 {

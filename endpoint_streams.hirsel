@@ -243,7 +243,6 @@ pub fn write(
     out
 }
 
-/// Share the same credit and retention rules for whole and prefix writes.
 fn write_shared_in(
     mut st: Streams,
     id: u64,
@@ -373,7 +372,6 @@ pub fn write_shared_prefix(
     queue_shared(mut e, c, s, take data, fin, false)
 }
 
-/// Append the received bytes from the read position up to `end`.
 fn copy_received(pool: Pool, r: Recv, end: u64, mut out: Bytes) {
     let mut at = r.read
     while at < end {

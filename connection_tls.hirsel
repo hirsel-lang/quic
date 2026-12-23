@@ -187,7 +187,6 @@ fn accept_tls(
     Ok(())
 }
 
-// The profile's transport and receive pool apply from the selecting ClientHello on.
 fn apply_profile(
     mut c: Connection,
     now: u64,

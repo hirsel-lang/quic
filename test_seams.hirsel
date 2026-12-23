@@ -18,7 +18,7 @@ pub fn send_frames(mut e: Endpoint, c: ConnectionHandle, frames: Bytes) -> Resul
     Error(UnknownConnection)
 }
 
-/// Q7 seam: the connections an endpoint holds, so a law can see a Retry kept no state.
+/// The connections an endpoint holds, so a law can see a Retry kept no state.
 pub fn live_connections(e: Endpoint) -> u64 {
     e.live
 }
@@ -56,13 +56,13 @@ pub fn received_path_response(e: Endpoint) -> Option[Bytes] {
     None
 }
 
-/// P1-5 seam: set the handle counter near the 2^32 wrap boundary so a law can exercise
+/// Set the handle counter near the 2^32 wrap boundary so a law can exercise
 /// handle reuse and wraparound without 2^32 real Initials.
 pub fn set_next_handle(mut e: Endpoint, next: u64) {
     e.next_handle = next
 }
 
-/// Q7 seam: the token a client's Initials carry (a Retry's, once one is accepted).
+/// The token a client's Initials carry (a Retry's, once one is accepted).
 pub fn initial_token(e: Endpoint, c: ConnectionHandle) -> Bytes {
     let Some(i) = slot_at(e, c) else {
         return b""
@@ -73,7 +73,7 @@ pub fn initial_token(e: Endpoint, c: ConnectionHandle) -> Bytes {
     b""
 }
 
-/// Q7 seam: replace the token a client's next Initials carry, to present a token that
+/// Replace the token a client's next Initials carry, to present a token that
 /// was minted for another connection or relabeled to the other type.
 pub fn set_initial_token(mut e: Endpoint, c: ConnectionHandle, take token: Bytes) {
     let Some(i) = slot_at(e, c) else {
@@ -85,7 +85,7 @@ pub fn set_initial_token(mut e: Endpoint, c: ConnectionHandle, take token: Bytes
     enqueue_ready(mut e, i)
 }
 
-/// Q13 seam: scale the §6.6 confidentiality limits down (update at `update_at` seals
+/// Scale the §6.6 confidentiality limits down (update at `update_at` seals
 /// under one key, close at `limit`). `blocked` leaves updates at the cipher's own
 /// threshold, so none happens before `limit`.
 pub fn set_aead_limits(
@@ -119,7 +119,7 @@ pub fn set_aead_limits(
     enqueue_ready(mut e, i)
 }
 
-/// Q13 seam: the key updates a connection initiated and the ones it made in answer.
+/// The key updates a connection initiated and the ones it made in answer.
 pub fn key_updates(e: Endpoint, c: ConnectionHandle) -> (u64, u64) {
     let Some(i) = slot_at(e, c) else {
         return (0, 0)
@@ -133,7 +133,7 @@ pub fn key_updates(e: Endpoint, c: ConnectionHandle) -> (u64, u64) {
     (0, 0)
 }
 
-/// Q12 seam: where a server sends, whether that address is validated, the 1-RTT packets
+/// Where a server sends, whether that address is validated, the 1-RTT packets
 /// it has sent with stream-layer frames, and its congestion window and smoothed RTT.
 pub fn path_state(e: Endpoint, c: ConnectionHandle) -> Option[(Addr, bool, u64, u64, u64)] {
     let Some(i) = slot_at(e, c) else {
@@ -151,7 +151,7 @@ pub fn path_state(e: Endpoint, c: ConnectionHandle) -> Option[(Addr, bool, u64, 
     None
 }
 
-/// Q15 seam: the DATAGRAM frames a connection has committed to the socket, those still
+/// The DATAGRAM frames a connection has committed to the socket, those still
 /// queued or staged, and its bytes in flight and congestion window.
 pub fn datagram_counts(e: Endpoint, c: ConnectionHandle) -> (u64, u64, u64, u64) {
     let Some(i) = slot_at(e, c) else {
@@ -197,7 +197,7 @@ pub fn rotate_peer_cid(mut e: Endpoint, c: ConnectionHandle) -> bool {
     moved
 }
 
-/// QUIC-7 seam: hand `packets` (ranges of `buf`) to the endpoint as drive hands one
+/// Hand `packets` (ranges of `buf`) to the endpoint as drive hands one
 /// udp_recv batch, without a socket.
 pub fn receive_packets(
     mut e: Endpoint,
@@ -232,7 +232,7 @@ pub fn crypto_message(mut c: CryptoReader) -> Result[Option[Bytes], u64] {
     tls_message(mut c.stream)
 }
 
-/// QUIC-10 seam: whether the last opened 1-RTT packet carried a STREAM, an ACK and a
+/// Whether the last opened 1-RTT packet carried a STREAM, an ACK and a
 /// MAX_DATA frame.
 pub fn received_frames(e: Endpoint) -> (bool, bool, bool) {
     let mut stream = false

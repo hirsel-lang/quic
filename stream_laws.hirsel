@@ -1,4 +1,4 @@
-// QS4 stream laws: Q11 and the Q3 stream rows. Peers that break the rules speak through
+// Peers that break the rules speak through
 // quic.send_frames, which puts raw frames in their next 1-RTT packet.
 const KIB: u64 = 1024
 
@@ -637,7 +637,7 @@ fn check_gap_cap() {
     }
 }
 
-/// The Q3 stream rows QS3 deferred: credit, limits, reset sizes and the gap cap.
+/// Refusals: credit, limits, reset sizes and the gap cap.
 fn check_stream_refusals() {
     // Stream credit is 1024: one byte at offset 1024 is FLOW_CONTROL_ERROR (RFC 9000 §4.1).
     hostile_close(
@@ -688,7 +688,7 @@ type Step = In(u64, Bytes) | Out(u64) | Tick(u64)
 /// Run 1 of the receive half: an honest client sends at full connection credit over four
 /// streams whose stream windows sum to twice it, the server reads nothing, then the client
 /// sends one byte past credit. The clock moves 1 ms a round, so congestion control and
-/// pacing (QS5) let the flood through. Returns the server's inputs in order, for replay.
+/// pacing let the flood through. Returns the server's inputs in order, for replay.
 fn record_flood(window: u64) -> List[Step] {
     let mut server = stream_server(stream_transport(window, window / 2, 16 * KIB))
     let mut client = qs3_client()
@@ -787,7 +787,6 @@ fn record_flood(window: u64) -> List[Step] {
     fail("the flood never went quiet")
 }
 
-/// Gives a server one recorded input.
 fn serve_step(
     mut server: quic.Endpoint,
     step: Step,
@@ -2118,7 +2117,7 @@ fn release_gate_holds_stream_packets() -> Result[(), ()] {
 }
 
 /// bug: fill_streams, control_frames, next_stream, wake_writers and retire linearly scan all open
-/// streams on every packet and ACK, scaling O(F * S) when idle streams are open (S19-F3).
+/// streams on every packet and ACK, scaling O(F * S) when idle streams are open.
 /// oracle: 1,024 open idle streams plus 1 active stream carrying 4,000 bytes + FIN must deliver
 /// exact bytes and touch only O(active) streams per poll/ACK (<= 128 stream visits, not > 10,000).
 @test

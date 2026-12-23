@@ -1,4 +1,4 @@
-// QS7 law Q15: DATAGRAM frames under loss (RFC 9221 §5.2). Both ends run quic.drive over
+// DATAGRAM frames under loss (RFC 9221 §5.2). Both ends run quic.drive over
 // sim.udp, which drops each datagram with probability 5 %.
 const DATAGRAMS: u64 = 10000
 
@@ -334,7 +334,7 @@ fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
     Ok(())
 }
 
-// Q17: the path MTU search. Both ends allow 1,600-byte packets; each socket's slot
+// The path MTU search. Both ends allow 1,600-byte packets; each socket's slot
 // (1,752 bytes, a multiple of 8 as NET-16 requires, less sim.udp's 256) truncates
 // anything over 1,496, which drive drops.
 const MTU_PATH: u64 = 1496
@@ -445,7 +445,6 @@ fn mtu_client(take plan: DatagramEnd) -> MtuSender waits {
     take trace
 }
 
-/// The server counts the datagrams of exactly MTU_PAYLOAD bytes it is handed.
 fn mtu_server(take plan: DatagramEnd) -> u64 waits {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
@@ -586,7 +585,6 @@ fn refused_client(take plan: DatagramEnd) -> u64 waits {
     sent
 }
 
-/// The lengths of the datagrams it is handed.
 fn refused_server(take plan: DatagramEnd) -> List[u64] waits {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
@@ -747,7 +745,6 @@ type MtuObservation {
     server_connection: Option[quic.ConnectionHandle]
 }
 
-/// Advance the simulated link and record client room changes and server delivery.
 fn raise_run(
     mut client: quic.Endpoint,
     mut server: quic.Endpoint,
@@ -895,7 +892,6 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
     let mut now = 0u64
-    // Stage 1: path carries 1,350 bytes under a 1,600 ceiling; search converges to 1,350.
     let low = raise_run(
         mut client,
         mut server,
@@ -941,7 +937,6 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
     if got_low.delivered != 1 {
         fail("1,350-byte datagram did not arrive whole before path MTU rose")
     }
-    // Stage 2: path MTU rises to 1,496. Before 600 s elapses, no re-probe has fired.
     let _ = raise_run(
         mut client,
         mut server,
@@ -959,7 +954,6 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
         RAISE_PAYLOAD_HIGH,
         "path MTU rose before PMTU_RAISE_TIMER fired",
     )
-    // After PMTU_RAISE_TIMER fires, B74 search re-probes above 1,350 and reaches 1,496.
     let high = raise_run(
         mut client,
         mut server,
@@ -1006,8 +1000,6 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
     if got_high.delivered != 1 {
         fail("1,496-byte datagram did not arrive whole after PMTU_RAISE_TIMER fired")
     }
-    // Stage 3: path MTU rises to the 1,600 ceiling; second raise timer reaches 1,600 and
-    // stops arming PMTU_RAISE_TIMER once at the ceiling.
     let ceiling = raise_run(
         mut client,
         mut server,
@@ -1303,7 +1295,6 @@ fn path_mtu_probe_only_loss_keeps_room() -> Result[(), ()] {
     Ok(())
 }
 
-/// Sentinel bytes on each side of a padded slice's payload.
 const SLICE_PAD: u64 = 3
 
 /// A backing of SLICE_PAD 0xee sentinels, `len` bytes of `fill`, then SLICE_PAD sentinels,
@@ -1551,17 +1542,14 @@ fn datagram_bytes_exact_through_commit_abandon_drop_and_retry() -> Result[(), ()
     for k in 0u64 .. 4 {
         queue_numbered(mut client, c, k, dg_tag(7, 1 + k % 2))
     }
-    // The dropped tag under another owner.
     queue_numbered(mut client, c, 4, dg_tag(8, 1))
     let mut wire: Bytes = list.with_capacity(64 * 1200)
     let mut packets: List[quic.Output] = list.with_capacity(65)
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
-    // Abandon: nothing of the first batch leaves.
     if poll_commit(mut client, 2, 0, mut wire, mut packets) == 0 {
         fail("the first poll staged nothing")
     }
-    // Partial commit: two packets leave and arrive.
     if poll_commit(mut client, 2, 2, mut wire, mut packets) < 3 {
         fail("the retried batch is shorter than three packets")
     }

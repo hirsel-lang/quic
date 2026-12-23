@@ -1,5 +1,5 @@
 //! A qlog-style record of what a connection sent and received: packet numbers, packet
-//! types, destination connection IDs, frame summaries and path changes (D-NW-QUIC-QLOG).
+//! types, destination connection IDs, frame summaries and path changes.
 //! It never holds keys, secrets or stateless reset tokens (TLS-8): a NEW_CONNECTION_ID
 //! summary keeps the sequence numbers and the ID and drops the token, and frame
 //! payloads appear only as offsets and lengths. Off by default; `set_qlog` turns it on for
@@ -76,7 +76,6 @@ type Qlog {
     events: List[QlogEvent]
 }
 
-/// A sealed packet waiting for its datagram to commit.
 type SealedLog {
     number: u64,
     dcid: Bytes,
@@ -145,7 +144,6 @@ fn qlog_push(mut c: Connection, take event: QlogEvent) {
     }
 }
 
-/// Summarise the frames of the authenticated plaintext `input[at..end]`.
 fn describe_frames(input: Bytes, at: u64, end: u64, kind: codec.PacketKind) -> List[QlogFrame] {
     let mut frames: List[QlogFrame] = list.new()
     let Ok(reader) = codec.frames(input, codec.Span(at: at, len: end - at), kind, 1u64 << 62) else {

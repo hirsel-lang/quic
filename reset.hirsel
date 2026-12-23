@@ -33,7 +33,6 @@ fn note_reset_peer(mut e: Endpoint, peer: Addr, slot: u64) {
     map.insert(mut e.reset_peers, peer, take slots)
 }
 
-/// Drop the slots at `peer` whose connection is gone.
 fn forget_reset_peer(mut e: Endpoint, peer: Addr) {
     let Some(take slots) = map.remove(mut e.reset_peers, peer) else {
         return

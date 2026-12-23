@@ -1,8 +1,8 @@
-// QS6 law Q12: path validation and NAT rebinding (RFC 9000 §8.2, §9.3 and §9.4).
+// Path validation and NAT rebinding (RFC 9000 §8.2, §9.3 and §9.4).
 // Under sim.udp the client's NAT moves its outside port, and later the client moves to a
 // socket bound on another IP. By hand, the server's datagrams to a new address are held
 // back so no PATH_RESPONSE can exist while the law checks what the server sends there.
-/// bug: QNS 50838536585, MsQuic server. A lost challenge and a hole in a
+/// bug: a lost challenge and a hole in a
 /// download leave the client sending only small ACKs on its rebound port.
 /// oracle: RFC 9000 §8.1 and §8.2.1. The peer must have enough credit for
 /// a full-size challenge, without delivering out-of-order bytes to the app.
@@ -181,7 +181,6 @@ const MOVED_SIM: Addr = Addr(ip: V4(10, 0, 0, 3), port: 4433)
 /// Rounds the server's datagrams to the new address are held before the client sees one.
 const HELD_ROUNDS: u64 = 8
 
-/// Every datagram one end sends at `now`, with the address it goes to.
 fn capture_to(mut sender: quic.Endpoint, now: u64) -> List[(Addr, Bytes)] {
     let mut wire: Bytes = list.with_capacity(64 * 1200)
     let mut packets: List[quic.Output] = list.with_capacity(65)
@@ -407,7 +406,6 @@ fn sim_flush(mut e: quic.Endpoint, mut socket: UdpSocket, now: u64) -> u64 waits
     wake
 }
 
-/// Wait for datagrams until `wake` and hand them to `e`.
 fn sim_receive(
     mut e: quic.Endpoint,
     mut socket: UdpSocket,
@@ -824,7 +822,6 @@ fn peer_addr_tracks_active_migrated_and_closed_connections() -> Result[(), ()] {
         hand(mut server, 2 * MS, MOVED_CLIENT, wire, mut at_server)
     }
     assert(quic.peer_addr(server, s) == Some(MOVED_CLIENT))
-    // Closing a connection clears its peer address immediately.
     quic.close(mut server, s, 0, b"")
     assert(quic.peer_addr(server, s) == None)
     quic.close(mut client, c, 0, b"")
@@ -1039,7 +1036,6 @@ fn bulk_run(
     }
 }
 
-/// The send time and the server bytes sent before the first datagram of `len` bytes.
 fn first_send_of(r: BulkRun, len: u64) -> Option[(u64, u64)] {
     let mut before = 0u64
     for (at, n) in r.sends {

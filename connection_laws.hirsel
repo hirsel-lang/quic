@@ -137,7 +137,6 @@ fn client_pin_case(take required: List[handshake.Pin], with_identity: bool, expe
     ))
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
-    // What the server sends in the round it decides, and the client's events after it.
     let mut close_leads: Bytes = list.new()
     let mut heard_then = 0u64
     for now in 1u64 .. 8 {
@@ -762,9 +761,6 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
         fail("all 8 connections must establish")
     }
     let prio = quic.Priority(urgency: 3, then_high: 0, order: 0, then: 0)
-    // 1. Fairness under a 2-packet batch cap: saturate ch[0] with 8 large datagrams (each
-    // fills a 1-RTT packet) and queue 1 datagram on each of ch[1..8]. After ch[0] fills batch
-    // 1, ch[1..8] must be served before ch[0] finishes all 8 datagrams, and all 15 must arrive.
     for _ in 0u64 .. 8 {
         result
             .unwrap(quic.send_datagram(
@@ -816,8 +812,6 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
     if from_zero_before_others >= 8 {
         fail("saturated slot 0 starved higher slots")
     }
-    // 2. Partial commit: queue 1 datagram on ch[0..4], commit only 1 of 4 staged packets;
-    // the 3 abandoned links must stay runnable and deliver all 4 datagrams.
     for i in 0u64 .. 4 {
         result
             .unwrap(quic.send_datagram(
@@ -851,8 +845,6 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
     if partial_rx != 4 {
         fail("abandoned connections after partial commit did not deliver all datagrams")
     }
-    // 3. O(active) slot visits: with 8 live links and only ch[7] active, one timeout + poll
-    // on server must not scan all 8 slots.
     result
         .unwrap(quic.send_datagram(
         mut client,
@@ -872,8 +864,6 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
     if v1 - v0 > 2 {
         fail("timeout + poll scanned idle slots instead of only active links")
     }
-    // 4. Indexed idle deadlines, free-list slot reuse, and direct handle lookup:
-    // keep ch[4..8] alive at now + 3s, then expire ch[0..4] past their 5s idle deadline.
     let keepalive_at = now + 3000000000
     for i in 4u64 .. 8 {
         result
@@ -914,7 +904,6 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
             fail("expired handle still resolved after release")
         }
     }
-    // Admit 4 replacement connections (reusing freed slots) and verify direct handle lookup.
     let mut new_client = result
         .unwrap(quic.endpoint(provide.random(51), sched_endpoint_config(8), list.new()))
     let mut new_ch: List[quic.ConnectionHandle] = list.with_capacity(4)
@@ -948,7 +937,6 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
     if list.len(new_sh) != 4 || quic.live_connections(server) != 8 {
         fail("replacement connections did not reuse freed slots cleanly")
     }
-    // Send from server to a reused-slot handle and verify PTO fires if its packet is dropped.
     result
         .unwrap(quic.send_datagram(
         mut server,
@@ -1182,7 +1170,6 @@ fn connection_selects_live_sni_identity_and_reports_name() -> Result[(), ()] {
     Ok(())
 }
 
-/// The datagrams one poll of `e` sends at `now`, all committed.
 fn poll_datagrams(mut e: quic.Endpoint, now: u64) -> List[(Addr, Bytes)] {
     let mut wire: Bytes = list.with_capacity(8 * 1200)
     let mut tx: List[quic.Output] = list.with_capacity(8)
@@ -1819,7 +1806,6 @@ fn keep_idle_closed(seen: Option[(u64, quic.CloseReason)]) -> Option[u64] {
 @test
 fn keep_alive_holds_idle_connections_until_the_peer_is_lost() -> Result[(), ()] {
     let second = 1000 * MS
-    // Default off: an idle X.509 connection is silent and closes at its 600 ms timeout.
     let (client0, server0, _, t0) = keep_pair(None, 600)
     let mut client = client0
     let mut server = server0
@@ -1839,7 +1825,6 @@ fn keep_alive_holds_idle_connections_until_the_peer_is_lost() -> Result[(), ()] 
         fail("the server outlived its idle timeout")
     }
 
-    // The upstream 5 s heartbeat under a 30 s idle timeout: one PING every 5 s for a minute.
     let (client1, server1, handle, t1) = keep_pair(Some(5 * second), 30000)
     client = client1
     server = server1
@@ -1864,7 +1849,6 @@ fn keep_alive_holds_idle_connections_until_the_peer_is_lost() -> Result[(), ()] 
         fail("the keep-alive timer woke without sending")
     }
 
-    // Traffic every 2 s: the DATAGRAMs carry the liveness, so no PING is added.
     let mut traffic = keep_run()
     let mut now = t2
     for _ in 0u64 .. 10 {
@@ -1882,7 +1866,6 @@ fn keep_alive_holds_idle_connections_until_the_peer_is_lost() -> Result[(), ()] 
         fail("keep-alive sent a PING beside flowing traffic")
     }
 
-    // A 600 ms idle timeout shortens the 5 s heartbeat to 200 ms.
     let (client2, server2, _, t3) = keep_pair(Some(5 * second), 600)
     client = client2
     server = server2

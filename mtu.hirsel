@@ -115,7 +115,6 @@ fn mtu_ceiling(c: Connection, mtu: u64) -> u64 noalloc {
     }
 }
 
-/// The datagram size packets are built to: the validated path MTU.
 fn packet_limit(c: Connection, mtu: u64) -> u64 noalloc {
     order.min(c.mtu.size, mtu_ceiling(c, mtu))
 }

@@ -22,7 +22,6 @@ fn credit_share(window: u64) -> u64 {
     }
 }
 
-/// A stream's next limit, if an update is due.
 fn stream_limit(window: u64, limit: u64, read: u64) -> Option[u64] {
     let next = read + window
     if next > limit && next >= limit + credit_share(window) {

@@ -227,7 +227,6 @@ type Space {
     sealed: Option[List[SealedLog]]
 }
 
-/// What an ack-eliciting packet carried that a loss or probe sends again.
 type Flight {
     number: u64,
     crypto_at: u64,
@@ -321,14 +320,11 @@ pub opaque type Connection {
     nat_frames: List[multipath.ExtensionFrame],
     extensions: Option[multipath.NegotiatedExtensions],
     paths: List[ExtraPath],
-    /// The path that carries stream data.
     route: u32,
-    /// The path of the packet being applied.
     rx_path: u32,
     /// Connection IDs of paths past path 0 in the endpoint's route table.
     path_cids: List[CidKey],
     path0_closed: bool,
-    /// What path 0 left unanswered.
     path0_silence: Option[Silence],
     path0_proven_at: u64,
     /// The route that fell silent, while another path carries its data.
@@ -701,7 +697,6 @@ fn compact(mut c: Connection) {
     c.tx_payload = b""
 }
 
-/// Apply recovery's verdict to the frames those packets carried.
 fn settle(
     mut c: Connection,
     now: u64,
