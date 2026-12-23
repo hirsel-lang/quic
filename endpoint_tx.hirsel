@@ -96,13 +96,14 @@ fn cubic_limited(
     limit: u64,
     room: u64,
     held: bool,
+    cid_len: u64,
 ) -> bool noalloc {
     if !recovery.window_allows(r, pending, limit) {
         return false
     }
     // A window with less than one packet left stops the sender.
     let need = recovery.window(r) - recovery.bytes_in_flight(r) - pending - limit + 1
-    held || room < need || !paced_demand(st, now, need)
+    held || room < need || !paced_demand(st, now, need, limit, cid_len)
 }
 
 /// Stage packets for `c` into the current batch. Returns true when staging stopped
@@ -299,6 +300,7 @@ fn staged_connection(
                             limit,
                             room,
                             c.application.hold_data,
+                            list.len(c.peer_id),
                         )
                 )
         }

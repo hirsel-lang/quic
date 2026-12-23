@@ -1249,6 +1249,7 @@ fn stage_paths(
                         limit,
                         room,
                         c.paths[i].space.hold_data,
+                        list.len(dest),
                     )
                 recovery.set_app_limited(mut c.paths[i].recovery, limited)
             }

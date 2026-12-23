@@ -120,9 +120,8 @@ fn owes_data_blocked(st: Streams) -> bool noalloc {
     false
 }
 
-/// RFC 9002 §7.8. A pacer wait alone says nothing about demand. Count
-/// payload that could leave now, spending connection credit only once.
-fn paced_demand(st: Streams, now: u64, need: u64) -> bool noalloc {
+/// RFC 9002 §7.8. Count runnable bytes, spending connection credit only once.
+fn paced_demand(st: Streams, now: u64, need: u64, limit: u64, cid_len: u64) -> bool noalloc {
     let mut left = need
     for d in st.datagrams {
         left = headroom(left, framed_len(d.data))
@@ -130,7 +129,19 @@ fn paced_demand(st: Streams, now: u64, need: u64) -> bool noalloc {
             return true
         }
     }
-    if !st.ready || left > gate_room(st, now) || left > st.held {
+    if !st.ready || left > gate_room(st, now) {
+        return false
+    }
+    // A STREAM packet needs at least type, ID and length after the header.
+    // Even the last partial packet must have one runnable byte to count.
+    let overhead = short_header_size(cid_len) + PACKET_TAG_BYTES + 3
+    if limit <= overhead {
+        return false
+    }
+    let full = (left - 1) / limit
+    let tail = left - full * limit
+    left = full * (limit - overhead) + order.max(1u64, headroom(tail, overhead))
+    if left > st.held {
         return false
     }
     let mut credit = send_credit(st)

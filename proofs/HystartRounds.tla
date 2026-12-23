@@ -26,19 +26,31 @@ Ack(n, limited, earned) ==
        /\ counted' = IF n > boundary /\ earned THEN counted \cup {n} ELSE counted
        /\ UNCHANGED sent
 
-\* Whole-packet units. New bytes spend shared credit. Retransmissions
-\* spend only the gate. The order of the two streams cannot create credit.
+\* Payload needed to cover a positive wire gap, with the shortest framing.
 Min(a,b) == IF a < b THEN a ELSE b
-CanFill(gap, free, a, b, retry, gate) ==
+Payload(gap, mtu, overhead) ==
+    LET full == (gap - 1) \div mtu
+        tail == gap - full * mtu
+    IN full * (mtu - overhead) + tail - Min(tail - 1, overhead)
+
+CanFill(gap, free, a, b, retry, gate, mtu, overhead) ==
     LET first == Min(a, free)
         second == Min(b, free - first)
-    IN gate >= gap /\ retry + first + second >= gap
+    IN gate >= gap /\ retry + first + second >= Payload(gap, mtu, overhead)
+
+Wire(n, mtu, overhead) ==
+    LET capacity == mtu - overhead
+    IN n + ((n + capacity - 1) \div capacity) * overhead
 
 ASSUME
-    \A free,a,b,retry,gate \in 0..3, gap \in 1..4 :
-        CanFill(gap,free,a,b,retry,gate) =
+    \A mtu \in 2..6 : \A h \in 0..(mtu-1), gap \in 1..20, n \in 0..20 :
+        (n >= Payload(gap,mtu,h)) = (Wire(n,mtu,h) >= gap)
+
+ASSUME
+    \A h \in 0..1, free,a,b,retry \in 0..3, gate \in 0..6, gap \in 1..6 :
+        CanFill(gap,free,a,b,retry,gate,3,h) =
             (\E x \in 0..a, y \in 0..b, z \in 0..retry :
-                x + y <= free /\ x + y + z = gap /\ gap <= gate)
+                x + y <= free /\ Wire(x+y+z,3,h) >= gap /\ gap <= gate)
 
 \* A full flight earns growth. Below the window the pacer must
 \* be the only obstacle to filling the remaining space.

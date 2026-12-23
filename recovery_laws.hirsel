@@ -264,7 +264,14 @@ fn late_timer_keeps_the_pacing_rate() {
 
 // Two bursts of ten 1200-byte packets. After the first ACK the window
 // holds twenty packets. At 24 KiB the remaining credit cannot fill it.
-fn paced_pair(credit: u64, stream: u64, grant: Option[u64], grows: bool) {
+fn paced_pair(
+    credit: u64,
+    stream: u64,
+    grant: Option[u64],
+    queued: u64,
+    refill: bool,
+    grows: bool,
+) {
     let mut server = stream_server(stream_transport(credit, stream, 64 * KIB))
     let mut client = qs3_client()
     let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, 256 * KIB))
@@ -272,8 +279,8 @@ fn paced_pair(credit: u64, stream: u64, grant: Option[u64], grows: bool) {
     if let Some(budget) = grant {
         result.unwrap(quic.release_gate(mut client, c, 0, budget))
     }
-    let took = result.unwrap(quic.write(mut client, c, id, pattern(128 * KIB, 7), false))
-    eq("accepted stream bytes", took, order.min(stream, 128 * KIB))
+    let took = result.unwrap(quic.write(mut client, c, id, pattern(queued, 7), false))
+    eq("accepted stream bytes", took, order.min(stream, queued))
     let mut wire: Bytes = list.with_capacity(64 * 1200)
     let mut packets: List[quic.Output] = list.with_capacity(65)
     let mut received: List[quic.Event] = list.new()
@@ -293,6 +300,22 @@ fn paced_pair(credit: u64, stream: u64, grant: Option[u64], grows: bool) {
         eq("burst packets", sent, 10)
         eq("burst bytes", flight, 12000)
         eq("starting window", before, round * 12000)
+        if round == 2 && refill {
+            let extra = pump(
+                mut client,
+                mut server,
+                CLIENT_ADDR,
+                now + 50 * MS,
+                mut wire,
+                mut packets,
+                mut received,
+            )
+            let (_, _, used, same) = quic.datagram_counts(client, c)
+            eq("same window", same, before)
+            assert(extra > 0 && used <= same)
+            assert((used + 1200 > same) == grows)
+            return
+        }
         let acks = pump(
             mut server,
             mut client,
@@ -317,15 +340,25 @@ fn paced_pair(credit: u64, stream: u64, grant: Option[u64], grows: bool) {
     }
 }
 
+/// bug: a paced sender has enough STREAM packets to use the window but its ACK earns no growth.
+/// oracle: compare the same prefix with time to send the remaining packets before the ACK.
+@test
+fn paced_wire_window() {
+    for refill in [true, false] {
+        paced_pair(256 * KIB, 256 * KIB, None, 33900, refill, true)
+        paced_pair(256 * KIB, 256 * KIB, None, 33000, refill, false)
+    }
+}
+
 /// bug: CUBIC's K, W_max, W_cubic(t), the Reno-friendly estimate or the window
 /// increment, or HyStart++'s CSS entry, growth and exit round, departs from the RFCs.
 /// oracle: RFC 9438 §4.2-4.7 and RFC 9406 §4.2-4.3, evaluated by hand below.
 @test
 fn cubic_matches_rfc9438() -> Result[(), ()] {
-    paced_pair(256 * KIB, 256 * KIB, None, true)
-    paced_pair(24 * KIB, 256 * KIB, None, false)
-    paced_pair(256 * KIB, 24 * KIB, None, false)
-    paced_pair(256 * KIB, 256 * KIB, Some(24 * KIB), false)
+    paced_pair(256 * KIB, 256 * KIB, None, 128 * KIB, false, true)
+    paced_pair(24 * KIB, 256 * KIB, None, 128 * KIB, false, false)
+    paced_pair(256 * KIB, 24 * KIB, None, 128 * KIB, false, false)
+    paced_pair(256 * KIB, 256 * KIB, Some(24 * KIB), 128 * KIB, false, false)
     // CUBIC. A client, RTT 100 ms throughout. Packets 0-26 at t=0; ACKs of 0-25 one by
     // one at 100 ms. Constant RTT never trips HyStart++, so slow start gives
     // cwnd = 12000 + 26 * 1200 = 43200.
