@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.41
+
+Use bitpack 1.1.2, so applications can share its faster bit field reads and its refusal of byte lengths past the input. QUIC behavior is unchanged.
+
 ## 1.9.40
 
 This release restores the transport changes from 1.9.38 that were absent in 1.9.39.
