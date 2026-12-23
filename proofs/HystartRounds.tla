@@ -59,16 +59,19 @@ Limited(gap, paced, demand) == gap > 0 /\ (~paced \/ ~demand)
 \* packet, wait past the first usable tick, or postpone another timer.
 Due(bytes, rate, period) == 1 + (bytes * period - 1) \div rate
 ASSUME
-    \A rate, period \in 1..8, credit \in 0..3, tick \in 1..8 :
+    \A rate, period \in 1..8, credit \in 0..3, tick \in 1..8,
+       repair, probe \in BOOLEAN :
         LET first == Due(4 - credit, rate, period)
             refill == Due(40 - credit, rate, period)
-            wake == IF first > tick THEN first ELSE Min(tick, refill)
+            bulk == ~(repair \/ probe)
+            wake == IF ~bulk \/ first > tick THEN first ELSE Min(tick, refill)
             earned(t) == credit + (t * rate) \div period
         IN /\ earned(wake) >= 4
            /\ earned(first - 1) < 4
            /\ wake <= refill
            /\ (wake > tick => wake = first)
-           /\ (wake < tick => earned(wake) >= 40)
+           /\ (bulk /\ wake < tick => earned(wake) >= 40)
+           /\ (repair \/ probe => wake = first)
            /\ \A other \in 0..10 : Min(other, wake) <= other
 
 Signals ==

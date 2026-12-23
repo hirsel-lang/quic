@@ -88,6 +88,25 @@ fn probe_waits(c: Connection, done: bool) -> bool {
         || path_frames_pending(c.streams)
 }
 
+fn repair_waits(c: Connection) -> bool noalloc {
+    if c.application.gap_ping
+        || c.application.ping_owed
+        || !list.is_empty(c.application.resend)
+        || c.streams.observer.requested == Some(0) {
+        return true
+    }
+    for entry in c.streams.active_send {
+        if let Some(i) = find_sendable(c.streams, entry) {
+            if let Some(tx) = c.streams.list[i].send {
+                if owes_resend(tx) || (tx.fin_pending && tx.next == tx.written) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
 fn cubic_limited(
     r: recovery.Recovery,
     st: Streams,
@@ -285,7 +304,7 @@ fn staged_connection(
         if send {
             if let Some(at) = paced {
                 send = false
-                c.wake = Some(at)
+                c.wake = earliest(c.wake, Some(at))
             }
         }
         if !send {
@@ -312,7 +331,8 @@ fn staged_connection(
                 && recovery.min_rtt(c.recovery) >= 1000000
                 && recovery.window_allows(c.recovery, pending, 10 * limit)
                 && room >= 10 * limit
-                && paced_demand(c.streams, now, 2 * limit, limit, list.len(c.peer_id)) {
+                && paced_demand(c.streams, now, 2 * limit, limit, list.len(c.peer_id))
+                && !repair_waits(c) {
                 if let Some(at) = recovery.pacing_delay(mut c.recovery, now, pending, 10 * limit) {
                     c
                         .wake = Some(order.max(

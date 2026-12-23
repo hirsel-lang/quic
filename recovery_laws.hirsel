@@ -262,6 +262,61 @@ fn late_timer_keeps_the_pacing_rate() {
     }
 }
 
+fn paced_sender(
+    queued: u64,
+    interval: Option[u64],
+) -> (quic.Endpoint, quic.Endpoint, quic.ConnectionHandle, quic.ConnectionHandle, quic.StreamId) {
+    let mut server = stream_server(stream_transport(256 * KIB, 256 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    result.unwrap(quic.set_keep_alive(mut client, interval))
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        stream_transport(0, 0, 256 * KIB),
+    ))
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let mut events: List[quic.Event] = list.new()
+    let mut incoming: List[quic.Event] = list.new()
+    for round in 0u64 .. 5 {
+        let at = round * 10 * MS
+        let _ = pump(mut client, mut server, CLIENT_ADDR, at, mut wire, mut packets, mut incoming)
+        let _ = pump(
+            mut server,
+            mut client,
+            SERVER_ADDR,
+            at + 5 * MS,
+            mut wire,
+            mut packets,
+            mut events,
+        )
+    }
+    let server_handle = option.unwrap(connected_with(incoming, "h3"))
+    let id = result.unwrap(quic.open(mut client, c, true))
+    eq("queued", result.unwrap(quic.write(mut client, c, id, pattern(queued, 7), false)), queued)
+    let start = 100 * MS
+    eq(
+        "initial flight",
+        pump(mut client, mut server, CLIENT_ADDR, start, mut wire, mut packets, mut events),
+        10,
+    )
+    let _ = pump(
+        mut server,
+        mut client,
+        SERVER_ADDR,
+        start + 5 * MS,
+        mut wire,
+        mut packets,
+        mut events,
+    )
+    (take client, take server, c, server_handle, id)
+}
+
 // Two bursts of ten 1200-byte packets. After the first ACK the window
 // holds twenty packets. At 24 KiB the remaining credit cannot fill it.
 /// A 5 ms path with a 24,000 byte window earns eight packets in one tick.
@@ -270,55 +325,12 @@ fn late_timer_keeps_the_pacing_rate() {
 @test
 fn limited_bulk_paces_a_batch() {
     for queued in [24000u64, 32000u64, 64000u64] {
-        let mut server = stream_server(stream_transport(256 * KIB, 256 * KIB, 64 * KIB))
-        let mut client = qs3_client()
-        let c = result
-            .unwrap(quic.connect(
-            mut client,
-            0,
-            SERVER_ADDR,
-            "server",
-            cert_pin(old_digest()),
-            None,
-            stream_transport(0, 0, 256 * KIB),
-        ))
+        let (take a, take b, c, _, _) = paced_sender(queued, None)
+        let mut client = take a
+        let mut server = take b
         let mut wire: Bytes = list.with_capacity(64 * 1200)
         let mut packets: List[quic.Output] = list.with_capacity(65)
         let mut events: List[quic.Event] = list.new()
-        for round in 0u64 .. 5 {
-            let at = round * 10 * MS
-            let _ = pump(mut client, mut server, CLIENT_ADDR, at, mut wire, mut packets, mut events)
-            let _ = pump(
-                mut server,
-                mut client,
-                SERVER_ADDR,
-                at + 5 * MS,
-                mut wire,
-                mut packets,
-                mut events,
-            )
-        }
-        let id = result.unwrap(quic.open(mut client, c, true))
-        eq(
-            "queued",
-            result.unwrap(quic.write(mut client, c, id, pattern(queued, 7), false)),
-            queued,
-        )
-        let start = 100 * MS
-        eq(
-            "initial flight",
-            pump(mut client, mut server, CLIENT_ADDR, start, mut wire, mut packets, mut events),
-            10,
-        )
-        let _ = pump(
-            mut server,
-            mut client,
-            SERVER_ADDR,
-            start + 5 * MS,
-            mut wire,
-            mut packets,
-            mut events,
-        )
         let now = 200 * MS
         eq(
             "second burst",
@@ -363,6 +375,92 @@ fn limited_bulk_paces_a_batch() {
             eq("one packet wake", due, now + MS / 8)
         }
     }
+}
+
+@test
+fn repair_uses_first_pacing_credit() {
+    let (take a, take b, c, s, id) = paced_sender(25000, None)
+    let mut client = take a
+    let mut server = take b
+    let mut wire: Bytes = list.with_capacity(16000)
+    let mut packets: List[quic.Output] = list.with_capacity(16)
+    let mut events: List[quic.Event] = list.new()
+    let mut flight = ticket_flight(mut client, 200 * MS)
+    let mut n = 0u64
+    for p in flight.packets {
+        if let Transmit(at: at, len: len, ..) = p {
+            if n >= 6 {
+                quic.receive_datagram(
+                    mut server,
+                    mut events,
+                    200 * MS,
+                    CLIENT_ADDR,
+                    0,
+                    mut flight.wire,
+                    at,
+                    len,
+                )
+            }
+            n += 1
+        }
+    }
+    eq("second flight", n, 10)
+    let now = 201 * MS
+    let _ = pump(mut server, mut client, SERVER_ADDR, now, mut wire, mut packets, mut events)
+    let (_, _, _, window, rtt) = option.unwrap(quic.path_state(client, c))
+    eq("recovery window", window, 16800)
+    eq("smoothed RTT", rtt, 4500000)
+    eq(
+        "immediate repairs",
+        pump(mut client, mut server, CLIENT_ADDR, now, mut wire, mut packets, mut events),
+        3,
+    )
+    // 21,000 bytes per 4.5 ms earned 4,666 bytes. The next packet lacks 134.
+    let first = now + 28715
+    let mut wake: Option[u64] = None
+    for p in packets {
+        if let Wake(at: at) = p {
+            wake = Some(at)
+        }
+    }
+    some("repair wake", wake, first)
+    let mut body: Bytes = list.with_capacity(25000)
+    let _ = result.unwrap(quic.read(mut server, s, id, mut body))
+    let before = list.len(body)
+    eq(
+        "no token yet",
+        pump(mut client, mut server, CLIENT_ADDR, first - 1, mut wire, mut packets, mut events),
+        0,
+    )
+    eq(
+        "one more repair",
+        pump(mut client, mut server, CLIENT_ADDR, first, mut wire, mut packets, mut events),
+        1,
+    )
+    let _ = result.unwrap(quic.read(mut server, s, id, mut body))
+    assert(list.len(body) > before && body == pattern(list.len(body), 7))
+}
+
+@test
+fn probe_interrupts_a_pacing_batch() {
+    let now = 200 * MS
+    let first = now + MS / 8
+    let ping = now + MS / 16
+    let (take a, _, _, _, _) = paced_sender(32000, Some(ping - 105 * MS))
+    let mut client = take a
+    let burst = ticket_flight(mut client, now)
+    eq("full burst", list.len(burst.wire), 12000)
+    let Wake(at: at) = burst.packets[list.len(burst.packets) - 1] else {
+        fail("missing probe timer")
+    }
+    eq("probe timer", at, ping)
+    let waiting = ticket_flight(mut client, ping)
+    eq("probe respects pacing", list.len(waiting.wire), 0)
+    let Wake(at: due) = waiting.packets[0] else {
+        fail("missing pacing timer")
+    }
+    eq("first pacing credit", due, first)
+    eq("probe sent", list.len(ticket_flight(mut client, first).wire), 1200)
 }
 
 fn paced_pair(
