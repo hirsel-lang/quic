@@ -88,6 +88,23 @@ fn probe_waits(c: Connection, done: bool) -> bool {
         || path_frames_pending(c.streams)
 }
 
+fn cubic_limited(
+    r: recovery.Recovery,
+    st: Streams,
+    now: u64,
+    pending: u64,
+    limit: u64,
+    room: u64,
+    held: bool,
+) -> bool noalloc {
+    if !recovery.window_allows(r, pending, limit) {
+        return false
+    }
+    // A window with less than one packet left stops the sender.
+    let need = recovery.window(r) - recovery.bytes_in_flight(r) - pending - limit + 1
+    held || room < need || !paced_demand(st, now, need)
+}
+
 /// Stage packets for `c` into the current batch. Returns true when staging stopped
 /// because `out` or `tx` reached capacity while `c` still had runnable work.
 fn staged_connection(
@@ -270,7 +287,21 @@ fn staged_connection(
                 c.wake = Some(at)
             }
         }
-        limited = limited && send
+        if !send {
+            limited = c.transport.flow.congestion_controller == Cubic
+                && (
+                    level != 2
+                        || cubic_limited(
+                            c.recovery,
+                            c.streams,
+                            now,
+                            pending,
+                            limit,
+                            room,
+                            c.application.hold_data,
+                        )
+                )
+        }
         if list.len(tx) == list.capacity(tx) {
             if level_wants_send(c, level, send, probe, done, server, level_limit) {
                 recovery.set_app_limited(mut c.recovery, limited)

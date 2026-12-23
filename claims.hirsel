@@ -119,3 +119,43 @@ fn owes_data_blocked(st: Streams) -> bool noalloc {
     }
     false
 }
+
+/// RFC 9002 §7.8. A pacer wait alone says nothing about demand. Count
+/// payload that could leave now, spending connection credit only once.
+fn paced_demand(st: Streams, now: u64, need: u64) -> bool noalloc {
+    let mut left = need
+    for d in st.datagrams {
+        left = headroom(left, framed_len(d.data))
+        if left == 0 {
+            return true
+        }
+    }
+    if !st.ready || left > gate_room(st, now) || left > st.held {
+        return false
+    }
+    let mut credit = send_credit(st)
+    for entry in st.active_send {
+        if let Some(i) = find_sendable(st, entry) {
+            if let Some(tx) = st.list[i].send {
+                if let Some(repair) = tx.repair {
+                    for run in repair.resend {
+                        left = headroom(left, run.end - run.start)
+                        if left == 0 {
+                            return true
+                        }
+                    }
+                }
+                let fresh = order.min(
+                    headroom(tx.written, tx.next),
+                    claimable(credit, entry.id, tx),
+                )
+                if fresh >= left {
+                    return true
+                }
+                credit.free -= fresh
+                left -= fresh
+            }
+        }
+    }
+    false
+}

@@ -262,11 +262,70 @@ fn late_timer_keeps_the_pacing_rate() {
     }
 }
 
+// Two bursts of ten 1200-byte packets. After the first ACK the window
+// holds twenty packets. At 24 KiB the remaining credit cannot fill it.
+fn paced_pair(credit: u64, stream: u64, grant: Option[u64], grows: bool) {
+    let mut server = stream_server(stream_transport(credit, stream, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, _) = handshake_pair(mut client, mut server, stream_transport(0, 0, 256 * KIB))
+    let id = result.unwrap(quic.open(mut client, c, true))
+    if let Some(budget) = grant {
+        result.unwrap(quic.release_gate(mut client, c, 0, budget))
+    }
+    let took = result.unwrap(quic.write(mut client, c, id, pattern(128 * KIB, 7), false))
+    eq("accepted stream bytes", took, order.min(stream, 128 * KIB))
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let mut received: List[quic.Event] = list.new()
+    let mut events: List[quic.Event] = list.new()
+    for round in 1u64 .. 3 {
+        let now = round * 100 * MS
+        let sent = pump(
+            mut client,
+            mut server,
+            CLIENT_ADDR,
+            now,
+            mut wire,
+            mut packets,
+            mut received,
+        )
+        let (_, _, flight, before) = quic.datagram_counts(client, c)
+        eq("burst packets", sent, 10)
+        eq("burst bytes", flight, 12000)
+        eq("starting window", before, round * 12000)
+        let acks = pump(
+            mut server,
+            mut client,
+            SERVER_ADDR,
+            now + 10 * MS,
+            mut wire,
+            mut packets,
+            mut events,
+        )
+        assert(acks > 0)
+        let (_, _, left, after) = quic.datagram_counts(client, c)
+        eq("ACK drained the flight", left, 0)
+        eq(
+            "window after ACK",
+            after,
+            if round == 2 && grows {
+                36000
+            } else {
+                24000
+            },
+        )
+    }
+}
+
 /// bug: CUBIC's K, W_max, W_cubic(t), the Reno-friendly estimate or the window
 /// increment, or HyStart++'s CSS entry, growth and exit round, departs from the RFCs.
 /// oracle: RFC 9438 §4.2-4.7 and RFC 9406 §4.2-4.3, evaluated by hand below.
 @test
 fn cubic_matches_rfc9438() -> Result[(), ()] {
+    paced_pair(256 * KIB, 256 * KIB, None, true)
+    paced_pair(24 * KIB, 256 * KIB, None, false)
+    paced_pair(256 * KIB, 24 * KIB, None, false)
+    paced_pair(256 * KIB, 256 * KIB, Some(24 * KIB), false)
     // CUBIC. A client, RTT 100 ms throughout. Packets 0-26 at t=0; ACKs of 0-25 one by
     // one at 100 ms. Constant RTT never trips HyStart++, so slow start gives
     // cwnd = 12000 + 26 * 1200 = 43200.

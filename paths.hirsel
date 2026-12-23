@@ -1239,6 +1239,19 @@ fn stage_paths(
                     c.wake = earliest(c.wake, Some(at))
                 }
             }
+            if c.transport.flow.congestion_controller == Cubic {
+                let limited = send
+                    || cubic_limited(
+                        c.paths[i].recovery,
+                        c.streams,
+                        now,
+                        pending,
+                        limit,
+                        room,
+                        c.paths[i].space.hold_data,
+                    )
+                recovery.set_app_limited(mut c.paths[i].recovery, limited)
+            }
             let probe = probed < c.paths[i].space.probes
             let before = list.len(out)
             let (
