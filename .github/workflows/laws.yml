@@ -185,6 +185,7 @@ jobs:
         hirsel.ai/quic@1/laws/many_streams_send_in_order
         hirsel.ai/quic@1/laws/a_reset_is_told_before_its_stream_goes
         hirsel.ai/quic@1/laws/a_route_that_loses_full_packets_is_left_for_good
+        hirsel.ai/quic@1/laws/route_probe_grace_starts_on_send
         hirsel.ai/quic@1/laws/a_refused_datagram_costs_only_itself
         hirsel.ai/quic@1/laws/a_bulk_refill_leaves_the_next_packet_for_a_call
         hirsel.ai/quic@1/laws/a_finished_call_returns_its_slot_with_the_reply
