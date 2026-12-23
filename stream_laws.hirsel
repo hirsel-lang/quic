@@ -787,6 +787,46 @@ fn record_flood(window: u64) -> List[Step] {
     fail("the flood never went quiet")
 }
 
+/// Gives a server one recorded input.
+fn serve_step(
+    mut server: quic.Endpoint,
+    step: Step,
+    mut scratch: Bytes,
+    mut wire: Bytes,
+    mut packets: List[quic.Output],
+    mut events: List[quic.Event],
+) {
+    match step {
+        Tick(now) => quic.timeout(mut server, mut events, now),
+        In(now, d) => {
+            list.clear(mut scratch)
+            list.append(mut scratch, d)
+            quic.receive_datagram(
+                mut server,
+                mut events,
+                now,
+                CLIENT_ADDR,
+                0,
+                mut scratch,
+                0,
+                list.len(d),
+            )
+        },
+        Out(now) => {
+            list.clear(mut wire)
+            list.clear(mut packets)
+            let _ = quic.poll(mut server, mut wire, mut packets, now)
+            let mut sent = 0u64
+            for output in packets {
+                if let Transmit(..) = output {
+                    sent += 1
+                }
+            }
+            quic.committed(mut server, now, sent)
+        },
+    }
+}
+
 /// Replay run 1's inputs into a fresh server with the same seed: the same server, alone.
 /// Returns the bytes it took on the four streams; Closed must be FLOW_CONTROL_ERROR.
 fn replay_flood(
@@ -803,35 +843,7 @@ fn replay_flood(
     let mut refused = false
     let mut taken = 0u64
     for step in steps {
-        match step {
-            Tick(now) => quic.timeout(mut server, mut events, now),
-            In(now, d) => {
-                list.clear(mut scratch)
-                list.append(mut scratch, d)
-                quic.receive_datagram(
-                    mut server,
-                    mut events,
-                    now,
-                    CLIENT_ADDR,
-                    0,
-                    mut scratch,
-                    0,
-                    list.len(d),
-                )
-            },
-            Out(now) => {
-                list.clear(mut wire)
-                list.clear(mut packets)
-                let _ = quic.poll(mut server, mut wire, mut packets, now)
-                let mut sent = 0u64
-                for output in packets {
-                    if let Transmit(..) = output {
-                        sent += 1
-                    }
-                }
-                quic.committed(mut server, now, sent)
-            },
-        }
+        serve_step(mut server, step, mut scratch, mut wire, mut packets, mut events)
         // Count after every step while the connection lives: a close frees it at once, and
         // the frame that closes it takes nothing.
         if let Some(h) = handle {
@@ -884,6 +896,132 @@ fn receive_bound(window: u64) {
     }
     if total != window {
         fail("the receiver did not take exactly its connection credit")
+    }
+}
+
+/// What one stream slot may cost a receiver beyond the connection window: its row, its index
+/// entry and the tables that grow with them.
+const SLOT: u64 = 512
+
+/// The server's inputs while a peer opens all of its `slots` and then sends nothing more, or
+/// one byte on each, in order for replay.
+fn record_openers(slots: u64, window: u64, one_byte: bool) -> List[Step] {
+    let mut offered = stream_transport(window, window, 16 * KIB)
+    offered.max_streams_bidi = slots
+    let mut server = stream_server(take offered)
+    let mut client = qs3_client()
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        stream_transport(0, 0, 64 * KIB),
+    ))
+    let mut steps: List[Step] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut opened = false
+    let mut quiet = 0u64
+    for round in 1u64 .. 4000 {
+        let now = round * MS
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut at_server, now)
+        list.push(mut steps, Tick(now))
+        let sent = capture(mut client, now)
+        for d in sent {
+            list.push(mut steps, In(now, clone(d)))
+            hand(mut server, now, CLIENT_ADDR, d, mut at_server)
+        }
+        list.push(mut steps, Out(now))
+        let back = capture(mut server, now)
+        for d in back {
+            hand(mut client, now, SERVER_ADDR, d, mut at_client)
+        }
+        if list.len(sent) == 0 && list.len(back) == 0 {
+            quiet += 1
+        } else {
+            quiet = 0
+        }
+        if !opened && list.len(at_server) > 0 {
+            for _ in 0u64 .. slots {
+                let id = result.unwrap(quic.open(mut client, c, true))
+                if one_byte {
+                    assert(result.unwrap(quic.write(mut client, c, id, b"x", false)) == 1)
+                }
+            }
+            if !one_byte {
+                // An empty STREAM frame on the last stream opens every lower one.
+                let last = (slots - 1) * 4
+                let mut frame: Bytes = list.with_capacity(4)
+                list.push(mut frame, 0x0a)
+                list.push(mut frame, int.narrow(0x40 | (last >> 8)))
+                list.push(mut frame, int.narrow(last & 0xff))
+                list.push(mut frame, 0)
+                result.unwrap(quic.send_frames(mut client, c, frame))
+            }
+            opened = true
+            quiet = 0
+        } else if opened && quiet >= 100 {
+            return take steps
+        }
+    }
+    fail("the opener never went quiet")
+}
+
+/// Replays the openers' inputs into the same server, alone. Returns the streams it opened and
+/// the bytes it holds on them.
+fn replay_openers(
+    steps: List[Step],
+    slots: u64,
+    window: u64,
+    mut scratch: Bytes,
+    mut wire: Bytes,
+    mut packets: List[quic.Output],
+    mut events: List[quic.Event],
+) -> (u64, u64) {
+    let mut offered = stream_transport(window, window, 16 * KIB)
+    offered.max_streams_bidi = slots
+    let mut server = stream_server(take offered)
+    for step in steps {
+        serve_step(mut server, step, mut scratch, mut wire, mut packets, mut events)
+    }
+    let mut opened = 0u64
+    let mut held = 0u64
+    for event in events {
+        if let Opened(c: c, s: id, ..) = event {
+            opened += 1
+            held += quic.received(server, c, id)
+        }
+    }
+    (opened, held)
+}
+
+fn opener_bound(slots: u64, one_byte: bool) {
+    // A page for every stream, so that each byte is held.
+    let window = slots * KIB
+    let steps = record_openers(slots, window, one_byte)
+    let mut scratch: Bytes = list.with_capacity(2048)
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let mut events: List[quic.Event] = list.with_capacity(4096)
+    let (opened, held) = match (
+        bound bytes (window + FIXED + slots * SLOT) {
+            replay_openers(steps, slots, window, mut scratch, mut wire, mut packets, mut events)
+        }
+    ) {
+        Ok(got) => got,
+        Error(_) => fail("bound scope refused"),
+    }
+    let want = if one_byte {
+        slots
+    } else {
+        0
+    }
+    if opened != slots || held != want {
+        fail("the peer opened \(opened) of \(slots) streams, and \(held) of \(want) bytes are held")
     }
 }
 
@@ -1239,7 +1377,7 @@ fn read_streams_hold_no_pages(window: u64, count: u64) {
 }
 
 /// bug: A peer, or our own writer, can make a connection hold more than its credit or
-/// send_bytes. A blocked open can fail to notify the peer, including after abandoning a poll.
+/// send_bytes, or make each stream it opens cost more than a slot's share. A blocked open can fail to notify the peer, including after abandoning a poll.
 /// Streams nobody reads can hold back the credit a stream being read has earned. The end of a
 /// burst can leave half a window owed for a round trip. Streams that were read can keep the pages
 /// that bytes within the credit need.
@@ -1252,6 +1390,10 @@ fn flow_control_bounds_memory() -> Result[(), ()] {
     stream_open_reports_blocked(false, 0)
     receive_bound(256 * KIB)
     receive_bound(1024 * KIB)
+    for slots in [64u64, 1024u64] {
+        opener_bound(slots, false)
+        opener_bound(slots, true)
+    }
     // Three unread 1 MiB streams in a 4 MiB window, then windows of two pages and one,
     // where every unread stream holds a page it does not fill.
     unread_streams_leave_credit(4096 * KIB, 1024 * KIB, 3, 0)
