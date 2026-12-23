@@ -307,16 +307,18 @@ fn note_download(mut c: Connection, data: Option[u64], now: u64, number: u64) {
         return
     }
     let gap = advances_over_gap(c.application, number)
-    let Some(id) = if let Some(stream) = data {
-        if c.streams.unanswered == Some(stream) {
-            c.streams.unanswered = None
+    let Some(id) = (
+        if let Some(stream) = data {
+            if c.streams.unanswered == Some(stream) {
+                c.streams.unanswered = None
+            }
+            data
+        } else if gap {
+            replace(mut c.streams.unanswered, None)
+        } else {
+            None
         }
-        data
-    } else if gap {
-        replace(mut c.streams.unanswered, None)
-    } else {
-        None
-    } else {
+    ) else {
         return
     }
     let watching = match c.download_probe {
