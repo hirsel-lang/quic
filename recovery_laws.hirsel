@@ -365,6 +365,9 @@ fn cubic_matches_rfc9438() -> Result[(), ()] {
         marker = number
         send(mut h, now, marker, 1200)
         number += 1
+        if round == 6 {
+            limited_css_rounds(h, now, a_first, marker)
+        }
         if round < 7 {
             if let None = recovery.ssthresh(h) {} else {
                 fail("HyStart++ left slow start early")
@@ -376,6 +379,32 @@ fn cubic_matches_rfc9438() -> Result[(), ()] {
         fail("still in CSS after CSS_ROUNDS")
     }
     Ok(())
+}
+
+fn limited_css_rounds(path: recovery.Recovery, at: u64, first: u64, marker: u64) {
+    let mut h = clone(path)
+    let mut now = at + 120 * MS
+    recovery.set_app_limited(mut h, true)
+    let _ = ack(mut h, now, first, marker, 0)
+    for n in marker + 1 .. marker + 6 {
+        send(mut h, now, n, 1200)
+        if n == marker + 5 {
+            send(mut h, now, n + 1, 1200)
+        }
+        now += 120 * MS
+        let _ = ack(mut h, now, n, n, 0)
+        some("limited flight spent a CSS round", recovery.css(h), 4)
+        eq("limited flight grew the window", recovery.window(h), 42000)
+    }
+    recovery.set_app_limited(mut h, false)
+    let next = marker + 7
+    for n in next .. next + 34 {
+        send(mut h, now, n, 1200)
+    }
+    let _ = ack(mut h, now, next - 1, next - 1, 0)
+    some("late ACK ended the new round", recovery.css(h), 4)
+    let _ = ack(mut h, now + 120 * MS, next, next, 0)
+    some("fifth growing round ends CSS", recovery.ssthresh(h), 42600)
 }
 
 const SIM_NONE: u64 = 0xffffffffffffffff

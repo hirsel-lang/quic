@@ -956,6 +956,9 @@ fn on_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
         if round_end {
             r.hystart.window_end = None
             if let Css(rounds: n, baseline: b) = r.hystart.phase {
+                if size == 0 {
+                    return
+                }
                 if n + 1 >= CSS_ROUNDS {
                     r.hystart.phase = Done
                     r.ssthresh = Some(r.window)
