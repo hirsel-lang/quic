@@ -55,6 +55,22 @@ ASSUME
 \* A full flight earns growth. Below the window the pacer must
 \* be the only obstacle to filling the remaining space.
 Limited(gap, paced, demand) == gap > 0 /\ (~paced \/ ~demand)
+\* A pacing wake may wait for a batch. It cannot grant an early
+\* packet, wait past the first usable tick, or postpone another timer.
+Due(bytes, rate, period) == 1 + (bytes * period - 1) \div rate
+ASSUME
+    \A rate, period \in 1..8, credit \in 0..3, tick \in 1..8 :
+        LET first == Due(4 - credit, rate, period)
+            refill == Due(40 - credit, rate, period)
+            wake == IF first > tick THEN first ELSE Min(tick, refill)
+            earned(t) == credit + (t * rate) \div period
+        IN /\ earned(wake) >= 4
+           /\ earned(first - 1) < 4
+           /\ wake <= refill
+           /\ (wake > tick => wake = first)
+           /\ (wake < tick => earned(wake) >= 40)
+           /\ \A other \in 0..10 : Min(other, wake) <= other
+
 Signals ==
     {<<Limited(g, p, d), g = 0 \/ (p /\ d)>> :
         g \in 0..1, p \in BOOLEAN, d \in BOOLEAN}

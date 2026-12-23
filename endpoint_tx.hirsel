@@ -303,6 +303,24 @@ fn staged_connection(
                             list.len(c.peer_id),
                         )
                 )
+            // A credit-limited bulk sender need not wake for every token.
+            // Wait at most one tick for the ten-packet bucket to refill.
+            if limited
+                && level == 2
+                && !probe
+                && !c.application.hold_data
+                && recovery.min_rtt(c.recovery) >= 1000000
+                && recovery.window_allows(c.recovery, pending, 10 * limit)
+                && room >= 10 * limit
+                && paced_demand(c.streams, now, 2 * limit, limit, list.len(c.peer_id)) {
+                if let Some(at) = recovery.pacing_delay(mut c.recovery, now, pending, 10 * limit) {
+                    c
+                        .wake = Some(order.max(
+                        option.unwrap(paced),
+                        order.min(at, deadline_after(now, 1000000)),
+                    ))
+                }
+            }
         }
         if list.len(tx) == list.capacity(tx) {
             if level_wants_send(c, level, send, probe, done, server, level_limit) {
