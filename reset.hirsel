@@ -12,14 +12,7 @@ fn reset_token(key: Secret[Bytes], id: Bytes) -> Bytes {
 
 /// RFC 9000 §10.3.1: compare a token without leaking where it first differs.
 fn same_token(token: Bytes, tail: Bytes) -> bool {
-    if list.len(token) != 16 || list.len(tail) != 16 {
-        return false
-    }
-    let mut diff = 0u8
-    for i in 0u64 .. 16 {
-        diff = diff | (token[i] ^ tail[i])
-    }
-    diff == 0
+    list.len(token) == 16 && std.hmac.equal(token, tail)
 }
 
 /// Remember that the connection in `slot` holds a reset token from `peer`, so a reset

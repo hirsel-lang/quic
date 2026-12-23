@@ -237,7 +237,7 @@ fn choose_suite(
     offered: List[u16],
 ) -> Option[schedule.Suite13] {
     if pq(group) || policy.profile == PublicWeb1 {
-        if has_code(offered, 0x1302) && offers_suite(preferences, 0x1302) {
+        if list.contains(offered, 0x1302) && offers_suite(preferences, 0x1302) {
             return Some(Aes256GcmSha384)
         }
         if pq(group) {
@@ -245,7 +245,7 @@ fn choose_suite(
         }
     }
     for suite in preferences {
-        if permits_suite(policy, suite) && has_code(offered, suite_code(suite)) {
+        if permits_suite(policy, suite) && list.contains(offered, suite_code(suite)) {
             return Some(suite)
         }
     }
@@ -359,7 +359,8 @@ pkg fn accept_raw_client(
     if let Some(_) = config.client_pins {
         return Error(LocalFailure)
     }
-    if !offers_raw_key(offer.client_types) || !offers_raw_key(offer.server_types) {
+    if !list.contains(offer.client_types, RAW_PUBLIC_KEY)
+        || !list.contains(offer.server_types, RAW_PUBLIC_KEY) {
         return Error(HandshakeFailure)
     }
     let mut tickets: Option[TicketServer] = None
@@ -426,7 +427,7 @@ fn accept(
     if selected == None && list.len(offer.signatures) == 0 {
         return Error(MissingExtension)
     }
-    if selected == None && !has_code(offer.signatures, signature_code(alg)?) {
+    if selected == None && !list.contains(offer.signatures, signature_code(alg)?) {
         return Error(HandshakeFailure)
     }
     if selected == None && !permits_pinned_signature(policy.profile, signature_code(alg)?) {
@@ -754,7 +755,7 @@ fn client_authentication(
         let (chain, alg) = match id {
             Identity(chain: chain, alg: alg, ..) => (chain, alg),
         }
-        if list.len(chain) > 0 && has_code(signatures, signature_code(alg)?) {
+        if list.len(chain) > 0 && list.contains(signatures, signature_code(alg)?) {
             send(mut h.log, mut out, certificate_message(chain)?)
             let verify = certificate_verify(id, h.random, Client, transcript_hash(h.log, h.suite))?
             send(mut h.log, mut out, verify)
@@ -833,7 +834,7 @@ fn advance(
             == ENCRYPTED_EXTENSIONS => receive_extensions(mut h, message, wire, ids),
         AwaitRequestOrCertificate if message.kind == CERTIFICATE_REQUEST => {
             let signatures = read_certificate_request(message.body)?
-            if raw_mode(h.raw) && !has_code(signatures, ED25519_CODE) {
+            if raw_mode(h.raw) && !list.contains(signatures, ED25519_CODE) {
                 return Error(HandshakeFailure)
             }
             h.client_signatures = Some(take signatures)

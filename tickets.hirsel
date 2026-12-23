@@ -460,7 +460,7 @@ fn accept_psk(
         let suite = suite_code(ticket.suite)
         if ticket.group != group
             || !permits_suite(policy, ticket.suite)
-            || !has_code(offer.suites, suite)
+            || !list.contains(offer.suites, suite)
             || !offers_suite(c.suites, suite) {
             continue
         }

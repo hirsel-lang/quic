@@ -196,7 +196,7 @@ pkg fn raw_server_identity(
     if let Error(_) = secret.sign_tls_server_verify(key, Ed25519, random, probe, mut signature) {
         return Error(LocalFailure)
     }
-    if !ed25519.verify(public, verify_content(Server, probe), signature) {
+    if !ed25519.verify(public, std.tls_handshake.verify_content(probe, true), signature) {
         return Error(LocalFailure)
     }
     Ok(raw_identity(public, key))
@@ -302,21 +302,6 @@ fn read_certificate_request(data: Bytes) -> Result[List[u16], Error] {
     codes(data, required(ext, SIGNATURE_ALGORITHMS)?, 2)
 }
 
-fn verify_content(of: schedule.Side, digest: Bytes) -> Bytes {
-    let context = match of {
-        Server => b"TLS 1.3, server CertificateVerify",
-        Client => b"TLS 1.3, client CertificateVerify",
-    }
-    let mut msg: Bytes = list.with_capacity(65 + list.len(context) + list.len(digest))
-    for _ in 0u64 .. 64 {
-        list.push(mut msg, 0x20)
-    }
-    list.append(mut msg, context)
-    list.push(mut msg, 0)
-    list.append(mut msg, digest)
-    take msg
-}
-
 fn certificate_verify(
     id: Identity,
     random: Random,
@@ -330,7 +315,13 @@ fn certificate_verify(
     let mut raw: Bytes = list.with_capacity(SIGNATURE_BYTES)
     let signed = match of {
         Server => secret.sign_tls_server_verify(key, alg, random, hash, mut raw),
-        Client => secret.sign(key, alg, random, verify_content(Client, hash), mut raw),
+        Client => secret.sign(
+            key,
+            alg,
+            random,
+            std.tls_handshake.verify_content(hash, false),
+            mut raw,
+        ),
     }
     if let Error(_) = signed {
         return Error(LocalFailure)
@@ -392,7 +383,12 @@ fn read_certificate_verify(
     if scheme != ECDSA_P256_CODE && scheme != ED25519_CODE && scheme != RSA_PSS_RSAE_SHA256_CODE {
         return Error(IllegalParameter)
     }
-    verify_signature(key, scheme, verify_content(of, hash), bytes_at(data, signature))?
+    let is_server = match of {
+        Server => true,
+        Client => false,
+    }
+    let content = std.tls_handshake.verify_content(hash, is_server)
+    verify_signature(key, scheme, content, bytes_at(data, signature))?
     Ok(scheme)
 }
 

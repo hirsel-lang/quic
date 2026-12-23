@@ -356,15 +356,6 @@ fn remove_range(mut l: List[Range], at: u64, end: u64) {
     list.truncate(mut l, dst)
 }
 
-fn contains(numbers: List[u64], n: u64) -> bool {
-    for m in numbers {
-        if m == n {
-            return true
-        }
-    }
-    false
-}
-
 /// Owe [at, end) again, less whatever an acknowledged packet already carried.
 fn owe(mut s: Space, at: u64, end: u64) {
     add_range(mut s.resend, at, end)
@@ -388,7 +379,7 @@ fn settle_space(mut s: Space, acked: List[u64], lost: List[u64]) -> DoneSettled 
     }
     for i in 0u64 .. n {
         let f = s.flights[i]
-        if contains(acked, f.number) {
+        if list.contains(acked, f.number) {
             remove_range(mut s.resend, f.crypto_at, f.crypto_end)
             add_range(mut s.acked, f.crypto_at, f.crypto_end)
             done.acked = done.acked || f.done
@@ -397,10 +388,10 @@ fn settle_space(mut s: Space, acked: List[u64], lost: List[u64]) -> DoneSettled 
     let mut dst = 0u64
     for i in 0u64 .. n {
         let f = s.flights[i]
-        if contains(acked, f.number) {
+        if list.contains(acked, f.number) {
             continue
         }
-        if contains(lost, f.number) {
+        if list.contains(lost, f.number) {
             owe(mut s, f.crypto_at, f.crypto_end)
             done.lost = done.lost || f.done
         } else {

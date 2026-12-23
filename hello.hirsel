@@ -57,15 +57,6 @@ fn suite_from(code: u16) -> Result[schedule.Suite13, Error] {
     }
 }
 
-fn has_code(values: List[u16], code: u16) -> bool {
-    for v in values {
-        if v == code {
-            return true
-        }
-    }
-    false
-}
-
 fn codes(data: Bytes, r: Reader, width: u64) -> Result[List[u16], Error] {
     let mut cursor = r
     let mut payload = read_vector(data, mut cursor, width)?
@@ -139,15 +130,6 @@ fn certificate_types(data: Bytes, r: Reader) -> Result[List[u8], Error] {
         list.push(mut out, int.narrow(read_uint(data, mut types, 1)?))
     }
     Ok(take out)
-}
-
-fn offers_raw_key(types: List[u8]) -> bool {
-    for t in types {
-        if t == RAW_PUBLIC_KEY {
-            return true
-        }
-    }
-    false
 }
 
 // A server's selection is a single type, so only RawPublicKey itself is accepted.
@@ -251,7 +233,7 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
     let ext = extensions(data, mut r)?
     exact(r)?
     let versions = codes(data, required(ext, SUPPORTED_VERSIONS)?, 1)?
-    if !has_code(versions, 0x0304) {
+    if !list.contains(versions, 0x0304) {
         return Error(ProtocolVersion)
     }
     let groups = codes(data, required(ext, SUPPORTED_GROUPS)?, 2)?

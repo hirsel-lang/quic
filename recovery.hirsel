@@ -1138,22 +1138,10 @@ fn mul_div(n: u64, mul: u64, div: u64) -> u64 noalloc {
 }
 
 fn div_wide(high: u64, low: u64, d: u64) -> u64 noalloc {
-    if high >= d {
-        return 0xffffffffffffffff
+    match int.div_wide(high, low, d) {
+        Some((quotient, _)) => quotient,
+        None => 0xffffffffffffffff,
     }
-    let mut rem = high
-    let mut q = 0u64
-    for i in 0u64 .. 64 {
-        let bit = (low >> (63 - i)) & 1
-        let carry = rem >> 63
-        rem = (rem << 1) | bit
-        q = q << 1
-        if carry != 0 || rem >= d {
-            rem = int.wrapping_sub(rem, d)
-            q = q | 1
-        }
-    }
-    q
 }
 
 fn cube_root(n: u64) -> u64 noalloc {

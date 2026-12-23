@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.43
+
+Congestion-control arithmetic, reset token comparison, CertificateVerify content and list searches use the standard library. Results, refusals and accepted signature schemes are unchanged.
+
 ## 1.9.42
 
 A finished call returns its request slot in the packet that ends the reply, when that packet has room. Otherwise the next packet carries it, as before. Small replies are no longer followed by a packet that holds only `MAX_STREAMS`, and the peer no longer acknowledges one.
