@@ -26,6 +26,12 @@ jobs:
       tests: |-
         . --grant Tasks --grant Random --grant Clock --grant Net
       required: |-
+        hirsel.ai/quic@1/laws/bbr_starts_at_the_first_flight
+        hirsel.ai/quic@1/laws/fresh_streams_cannot_monopolize_packets
+        hirsel.ai/quic@1/laws/limited_bulk_paces_a_batch
+        hirsel.ai/quic@1/laws/paced_wire_window
+        hirsel.ai/quic@1/laws/probe_interrupts_a_pacing_batch
+        hirsel.ai/quic@1/laws/repair_uses_first_pacing_credit
         hirsel.ai/quic@1/laws/handshake_reports_a_second_lost_finished
         hirsel.ai/quic@1/laws/send_room_follows_acknowledgement_and_reset
         hirsel.ai/quic@1/laws/handshake_reports_a_gap_before_its_first_packet
