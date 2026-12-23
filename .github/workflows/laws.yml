@@ -156,7 +156,7 @@ jobs:
         hirsel.ai/quic@1/laws/server_resends_initial_crypto_on_duplicate_client_initial
         hirsel.ai/quic@1/laws/server_serves_a_request_that_overtook_the_clients_finished
         hirsel.ai/quic@1/laws/shared_slices_charge_their_backing
-        hirsel.ai/quic@1/laws/shared_write_obeys_connection_credit
+        hirsel.ai/quic@1/laws/queued_data_waits_for_connection_credit
         hirsel.ai/quic@1/laws/silent_path_is_given_up_and_an_idle_one_kept
         hirsel.ai/quic@1/laws/stale_handshake_ack_does_not_inflate_the_first_rtt_sample
         hirsel.ai/quic@1/laws/small_calls_pass_bulk_data
@@ -180,6 +180,12 @@ jobs:
         hirsel.ai/quic@1/laws/a_reset_is_told_before_its_stream_goes
         hirsel.ai/quic@1/laws/a_route_that_loses_full_packets_is_left_for_good
         hirsel.ai/quic@1/laws/a_refused_datagram_costs_only_itself
+        hirsel.ai/quic@1/laws/a_bulk_refill_leaves_the_next_packet_for_a_call
+        hirsel.ai/quic@1/laws/a_finished_call_returns_its_slot_with_the_reply
+        hirsel.ai/quic@1/laws/bulk_queue_leaves_room_for_calls
+        hirsel.ai/quic@1/laws/bulk_refills_after_one_driver_batch
+        hirsel.ai/quic@1/laws/empty_replies_wait_for_ack_room
+        hirsel.ai/quic@1/laws/tiny_window_fits_in_bulk_queue
       floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":139}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@1/laws/rfc9000_final_size_traces
