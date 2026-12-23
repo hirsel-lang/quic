@@ -177,8 +177,12 @@ fn write_stream_frame(
     }
     if let Some(mut s) = st.list[i].send {
         let before = s.next
+        let regular = s.turn != EARLY_TURN
         let open = claimable(credit, id, s)
         wrote = write_frame_from(mut s, id, room, turn, open, mut payload, mut frames)
+        if regular && s.turn == turn {
+            st.early_start = true
+        }
         claimed = s.next - before
     }
     if wrote {

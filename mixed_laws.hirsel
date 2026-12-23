@@ -415,6 +415,67 @@ fn a_bulk_refill_leaves_the_next_packet_for_a_call() -> Result[(), ()] {
     fail("no bulk refill after acknowledgements")
 }
 
+/// A new packet-sized write before each poll must not keep an equal-priority
+/// stream from delivering its next kilobyte.
+@test
+fn fresh_streams_cannot_monopolize_packets(clock: Clock) -> Result[(), ()] waits {
+    let controllers: List[quic.Controller] = [Bbr2, Cubic]
+    for controller in controllers {
+        let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+        let mut client = qs3_client()
+        let mut t = stream_transport(0, 0, 64 * KIB)
+        t.flow.congestion_controller = controller
+        let c = result
+            .unwrap(quic.connect(
+            mut client,
+            host.mono_ns(clock),
+            SERVER_ADDR,
+            "server",
+            cert_pin(old_digest()),
+            None,
+            take t,
+        ))
+        let mut events: List[quic.Event] = list.new()
+        let mut back: List[quic.Event] = list.new()
+        settle(mut client, mut server, host.mono_ns(clock), mut events, mut back)
+        let s = connected_peer(events[0])
+        let bulk = result.unwrap(quic.open(mut client, c, true))
+        let data = pattern(8 * KIB, 7)
+        assert(result.unwrap(quic.write(mut client, c, bulk, data, false)) == list.len(data))
+        let mut wire: Bytes = list.with_capacity(1200)
+        let mut packets: List[quic.Output] = list.with_capacity(2)
+        let arriving = pattern(1200, 9)
+        let mut first = 0u64
+        for i in 0u64 .. 4 {
+            if i > 0 {
+                let fresh = result.unwrap(quic.open(mut client, c, true))
+                assert(result.unwrap(quic.write(mut client, c, fresh, arriving, true)) == 1200)
+            }
+            let n = pump(
+                mut client,
+                mut server,
+                CLIENT_ADDR,
+                host.mono_ns(clock),
+                mut wire,
+                mut packets,
+                mut events,
+            )
+            assert(n == 1)
+            if i == 0 {
+                first = quic.received(server, s, bulk)
+                assert(first >= KIB)
+            }
+        }
+        let mut got: Bytes = list.with_capacity(8 * KIB)
+        assert(!result.unwrap(quic.read(mut server, s, bulk, mut got)))
+        if list.len(got) < first + KIB {
+            fail("only \(list.len(got) - first) more bulk bytes in three packets")
+        }
+        assert(got == list.slice(data, 0, list.len(got)))
+    }
+    Ok(())
+}
+
 /// bug: A bulk sender fills the whole local budget while waiting for MAX_DATA. Capping each
 /// stream separately would still let many streams do so, or strand an indivisible shared slice.
 /// oracle: With 512 KiB initial credit bulk shares 504 KiB and reserves 8 KiB for new streams. A call

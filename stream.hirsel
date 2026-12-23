@@ -217,6 +217,9 @@ type Sendable {
     turn: u64
 }
 
+// Zero means unqueued. One new stream may pass the queue per completed regular turn.
+const EARLY_TURN: u64 = 1
+
 type Streams {
     observer: Observer,
     receiving_early: bool,
@@ -287,6 +290,7 @@ type Streams {
     credit_bidi_remote: u64,
     credit_uni: u64,
     turn: u64,
+    early_start: bool,
     tie_order: StreamTieOrder,
     /// Packets in flight are `inflight[settled..]`, and their frames start at the first one's
     /// `start`. With nothing in flight both lists are empty and `settled` is 0.
@@ -380,8 +384,8 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         credit_bidi_local: 0,
         credit_bidi_remote: 0,
         credit_uni: 0,
-        // Zero belongs to streams that have yet to send their first frame.
-        turn: 1,
+        turn: EARLY_TURN + 1,
+        early_start: true,
         tie_order: tie_order,
         inflight: list.new(),
         settled: 0,
@@ -529,6 +533,15 @@ fn mark_active_send(mut st: Streams, i: u64) {
     if let Some(mut s) = st.list[i].send {
         if !s.in_active_send {
             s.in_active_send = true
+            if s.turn == 0 {
+                if st.early_start {
+                    s.turn = EARLY_TURN
+                    st.early_start = false
+                } else {
+                    s.turn = st.turn
+                    st.turn += 1
+                }
+            }
             entry = Some(Sendable(id: id, at: i, priority: s.priority, turn: s.turn))
         }
     }
