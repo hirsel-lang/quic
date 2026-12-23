@@ -517,9 +517,7 @@ fn sync_deadlines(mut e: Endpoint, slot: u64) {
     }
     let mut t_at: Option[u64] = None
     let mut w_at: Option[u64] = None
-    // A `mut` lend passes the connection by reference; an immutable payload binding
-    // handed to a call copies the whole Connection into this frame on every packet.
-    if let Some(mut c) = e.connections[slot] {
+    if let Some(c) = e.connections[slot] {
         t_at = timeout_deadline(c)
         w_at = wake_deadline(c)
     }
