@@ -1,0 +1,10 @@
+# Changelog
+
+## 1.9.40
+
+This release restores the transport changes from 1.9.38 that were absent in 1.9.39.
+
+- Cubic batches pacing wakes when the sender has less than a full flight to send. Repairs and probes can use the first available pacing credit.
+- BBR starts its delivery and probe clocks at the first sampled send.
+- A waiting stream gets a turn even when new streams keep opening.
+- The path probe grace period starts when the full packet leaves.
