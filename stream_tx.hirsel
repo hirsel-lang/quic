@@ -194,6 +194,10 @@ fn write_stream_frame(
                 st.reply_room -= 1
                 st.list[i].reply = StagedFin
             }
+            if fin && st.list[i].reply == StagedFin {
+                // The packet that ends the reply also returns the slot, if it has room.
+                return_reply_credit(mut st, i)
+            }
         }
     }
     wrote
@@ -309,6 +313,19 @@ fn stream_needs_control(s: Stream) -> bool {
     false
 }
 
+fn bidi_limit_frame(mut st: Streams, cap: u64, mut payload: Bytes, mut frames: List[SentFrame]) {
+    if st.bidi_limit_pending
+        && control(
+            MaxStreams(bidi: true, limit: st.bidi_limit),
+            MaxStreamsSent(true),
+            cap,
+            mut payload,
+            mut frames,
+        ) {
+        st.bidi_limit_pending = false
+    }
+}
+
 /// Flow-control, stop, reset and blocked frames, CID frames, then the test seam's raw
 /// frames.
 fn control_frames(
@@ -332,16 +349,7 @@ fn control_frames(
         && control(MaxData(st.max_data), MaxDataSent, cap, mut payload, mut frames) {
         st.max_data_pending = false
     }
-    if st.bidi_limit_pending
-        && control(
-            MaxStreams(bidi: true, limit: st.bidi_limit),
-            MaxStreamsSent(true),
-            cap,
-            mut payload,
-            mut frames,
-        ) {
-        st.bidi_limit_pending = false
-    }
+    bidi_limit_frame(mut st, cap, mut payload, mut frames)
     if st.uni_limit_pending
         && control(
             MaxStreams(bidi: false, limit: st.uni_limit),
@@ -500,6 +508,19 @@ fn fill_streams(
         return false
     }
     control_frames(mut st, is_confirmed, cap, mut payload, mut frames)
+    let full = fill_data(mut st, data, cap, mut payload, mut frames)
+    bidi_limit_frame(mut st, cap, mut payload, mut frames)
+    full
+}
+
+/// Stream data and datagrams in schedule order. Returns whether the packet is full.
+fn fill_data(
+    mut st: Streams,
+    data: bool,
+    cap: u64,
+    mut payload: Bytes,
+    mut frames: List[SentFrame],
+) -> bool {
     st.packet_room = order.max(LEAST_TURN, headroom(cap, list.len(payload)))
     let mut preferred: Option[u64] = None
     while cap - list.len(payload) >= 3 {

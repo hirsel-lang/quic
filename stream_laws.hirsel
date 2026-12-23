@@ -2486,7 +2486,7 @@ fn a_reset_is_told_before_its_stream_goes() -> Result[(), ()] {
 
 const SLOT_HOP: u64 = 100
 
-fn slot_return_ms() -> u64 {
+fn slot_return_ms(abandon: bool) -> u64 {
     let mut offered = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
     offered.max_streams_bidi = 1
     let mut server = stream_server(take offered)
@@ -2503,6 +2503,7 @@ fn slot_return_ms() -> u64 {
     assert(result.unwrap(quic.write(mut client, c, first, b"request", true)) == 7)
     let mut replied = false
     let mut read = false
+    let mut replies = 0u64
     for ms in 1u64 .. 20 * SLOT_HOP {
         let now = ms * MS
         for (at, d) in up {
@@ -2520,19 +2521,32 @@ fn slot_return_ms() -> u64 {
             assert(result.unwrap(quic.read(mut server, s, first, mut body)))
             assert(result.unwrap(quic.write(mut server, s, first, b"reply", true)) == 5)
             replied = true
+            if abandon {
+                let mut wire: Bytes = list.with_capacity(64 * 1200)
+                let mut packets: List[quic.Output] = list.with_capacity(65)
+                let _ = quic.poll(mut server, mut wire, mut packets, now)
+                assert(list.len(wire) > 0)
+                quic.committed(mut server, now, 0)
+            }
         } else if !read && replied && quic.received(client, c, first) == 5 {
             assert(result.unwrap(quic.read(mut client, c, first, mut body)))
             read = true
         }
         if let Ok(_) = quic.open(mut client, c, true) {
             assert(read)
+            no_more_handler_credit(mut client, c)
             return ms
         }
         for d in capture(mut client, now) {
             list.push(mut up, (ms + SLOT_HOP, clone(d)))
         }
         for d in capture(mut server, now) {
-            list.push(mut down, (ms + SLOT_HOP, clone(d)))
+            if replied {
+                replies += 1
+            }
+            if replies < 2 {
+                list.push(mut down, (ms + SLOT_HOP, clone(d)))
+            }
         }
     }
     fail("the slot never came back")
@@ -2540,11 +2554,15 @@ fn slot_return_ms() -> u64 {
 
 /// A call whose request and reply are both finished frees its slot with the reply, one round
 /// trip after it opened, not after the reply's acknowledgement has crossed the link as well.
+/// Every datagram after the one that ends the reply is lost, so the two travel together. A
+/// flight that never left returns the slot once.
 @test
 fn a_finished_call_returns_its_slot_with_the_reply() -> Result[(), ()] {
-    let took = slot_return_ms()
-    if took > 3 * SLOT_HOP {
-        fail("the slot took \(took) ms on a round trip of \(2 * SLOT_HOP) ms")
+    for abandon in [false, true] {
+        let took = slot_return_ms(abandon)
+        if took > 3 * SLOT_HOP {
+            fail("the slot took \(took) ms on a round trip of \(2 * SLOT_HOP) ms")
+        }
     }
     Ok(())
 }

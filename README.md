@@ -55,10 +55,10 @@ not what is queued. To limit drain time, stream writers normally stop at one
 initial connection window, with room for at least four driver batches within
 `send_bytes`. One shared backing can exceed that target in an empty queue. A short
 write requests a `Writable` event when room returns.
-After the last request byte is read and the reply FIN is committed, a peer can
-reuse one bidirectional slot. A handler can delay this with `hold_bidi_credit`
-before completion and `release_bidi_credit` when done. Until acknowledgement,
-each early return reserves 1 KiB of ungranted `send_bytes` for stream metadata,
+Once the last request byte is read, the packet with the reply FIN also returns the
+peer's bidirectional slot, or the next packet does if that one is full. A handler can
+delay this with `hold_bidi_credit` before completion and `release_bidi_credit` when
+done. Until acknowledgement, each early return reserves 1 KiB of ungranted `send_bytes` for stream metadata,
 including for an empty reply. Without that room, the slot waits for retirement.
 At most `max_streams_bidi` peer-initiated replies can have FIN outstanding.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
