@@ -74,6 +74,27 @@ ASSUME
            /\ (repair \/ probe => wake = first)
            /\ \A other \in 0..10 : Min(other, wake) <= other
 
+\* BBR measures delivery from the first sampled send on the path, even
+\* with handshake bytes outstanding. Idle restarts keep the probe clock.
+Sample(b, now, busy) ==
+    [started |-> TRUE,
+     delivery |-> IF ~b.started \/ ~busy THEN now ELSE b.delivery,
+     probe |-> IF ~b.started THEN now ELSE b.probe]
+
+ASSUME
+    \A origin \in {0, 1, 5, 86400}, handshake, busy \in BOOLEAN,
+       gap \in 0..6, rtt \in 1..4 :
+        LET empty == [started |-> FALSE, delivery |-> 0, probe |-> 0]
+            first == Sample(empty, origin, handshake)
+            next == Sample(first, origin + gap, busy)
+            ack == origin + gap + rtt
+            span == IF busy THEN gap + rtt ELSE rtt
+            rate == 1200 \div (ack - next.delivery)
+        IN /\ first.delivery = origin
+           /\ (ack - next.probe >= 5) = (gap + rtt >= 5)
+           /\ rate = 1200 \div span
+           /\ Due(100, rate, 1) <= span
+
 Signals ==
     {<<Limited(g, p, d), g = 0 \/ (p /\ d)>> :
         g \in 0..1, p \in BOOLEAN, d \in BOOLEAN}

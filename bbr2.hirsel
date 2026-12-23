@@ -19,6 +19,7 @@ type BbrSample {
 
 type Bbr {
     phase: BbrPhase,
+    started: bool,
     path_start: u64,
     initial_window: u64,
     delivered: u64,
@@ -59,6 +60,7 @@ type Bbr {
 fn bbr_new(path_start: u64, initial_window: u64) -> Bbr noalloc {
     Bbr(
         phase: Startup,
+        started: false,
         path_start: path_start,
         initial_window: initial_window,
         delivered: 0,
@@ -98,9 +100,15 @@ fn bbr_new(path_start: u64, initial_window: u64) -> Bbr noalloc {
 }
 
 fn bbr_sent(mut b: Bbr, now: u64, in_flight: u64, size: u64, limited: bool) -> BbrSample noalloc {
-    if in_flight == 0 {
+    // Handshake bytes can be in flight before the first delivery sample.
+    if !b.started || in_flight == 0 {
         b.delivered_at = now
         b.first_sent = now
+    }
+    if !b.started {
+        b.started = true
+        b.probe_rtt_at = now
+        b.extra_start = now
     }
     BbrSample(
         delivered: b.delivered,

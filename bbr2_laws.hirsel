@@ -211,3 +211,36 @@ fn bbr2_fills_simulated_bottleneck(tasks: Tasks) -> Result[(), ()] waits {
     }
     Ok(())
 }
+
+fn bbr_opening_flight(start: u64, at: u64, overlap: bool) {
+    let mut r = recovery.new(Bbr2, 1200, false)
+    if overlap {
+        recovery.on_sent(mut r, start, recovery.HANDSHAKE, 0, 1200, true, true, false, false, None)
+    }
+    for i in 0u64 .. 9 {
+        send(mut r, start, i, 1200)
+    }
+    recovery.discard(mut r, start, recovery.HANDSHAKE)
+    recovery.confirm(mut r, start)
+    let _ = ack(mut r, at, 0, 8, 0)
+    if option.is_some(recovery.pacing_delay(mut r, at, 0, 1200)) {
+        fail("first BBR flight drained but the next packet is still paced")
+    }
+    eq("BBR entered ProbeRTT on the first ACK", recovery.window(r), 22800)
+    send(mut r, at, 9, 1200)
+    let _ = ack(mut r, at + (at - start), 9, 9, 0)
+    eq("BBR lost the first flight's delivery rate", recovery.window(r), 24000)
+}
+
+@test
+fn bbr_starts_at_the_first_flight(clock: Clock) -> Result[(), ()] waits {
+    let start = host.mono_ns(clock)
+    host.sleep_until(clock, start + 40 * MS)
+    let at = host.mono_ns(clock)
+    for overlap in [true, false] {
+        bbr_opening_flight(start, at, overlap)
+        bbr_opening_flight(0, 40 * MS, overlap)
+        bbr_opening_flight(86400000 * MS, 86400040 * MS, overlap)
+    }
+    Ok(())
+}
