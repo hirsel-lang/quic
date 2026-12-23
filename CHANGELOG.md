@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.42
+
+A finished call returns its request slot in the packet that ends the reply, when that packet has room. Otherwise the next packet carries it, as before. Small replies are no longer followed by a packet that holds only `MAX_STREAMS`, and the peer no longer acknowledges one.
+
 ## 1.9.41
 
 Use bitpack 1.1.2, so applications can share its faster bit field reads and its refusal of byte lengths past the input. QUIC behavior is unchanged.
