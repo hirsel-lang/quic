@@ -191,7 +191,7 @@ fn write_in(
             if list.len(s.pieces) == list.capacity(s.pieces) && s.head > 0 {
                 compact_pieces(mut s)
             }
-            let mut owned: Bytes = list.with_capacity(n)
+            let mut owned = take_kept(mut s.spare, n)
             let first = order.min(n, list.len(head))
             list.append(mut owned, list.slice(head, 0, first))
             list.append(mut owned, list.slice(body, 0, n - first))
@@ -408,9 +408,9 @@ fn copy_received(pool: Pool, r: Recv, end: u64, mut out: Bytes) {
     }
 }
 
-/// Append contiguous bytes to out, up to its spare capacity. After a reset, bytes below the
-/// reliable size still arrive and then the read reports StreamReset with out untouched.
-fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] {
+/// Append at most max contiguous bytes to out, up to its spare capacity. After a reset, bytes
+/// below the reliable size still arrive and then the read reports StreamReset with out untouched.
+fn read_in(mut st: Streams, id: u64, max: u64, mut out: Bytes) -> Result[bool, QuicError] {
     let Some(i) = find(st, id) else {
         if let Some(code) = told_reset(st, id) {
             return Error(StreamReset(code))
@@ -427,7 +427,7 @@ fn read_in(mut st: Streams, id: u64, mut out: Bytes) -> Result[bool, QuicError] 
         if let Some(x) = r.reset {
             end = order.min(end, order.max(x.reliable, r.read))
         }
-        n = order.min(end - r.read, list.capacity(out) - list.len(out))
+        n = order.min(end - r.read, order.min(max, list.capacity(out) - list.len(out)))
         copy_received(st.pool, r, r.read + n, mut out)
         r.read += n
         trim_runs_below(mut r.runs, r.read)
@@ -481,15 +481,26 @@ pub fn read(
     s: StreamId,
     mut out: Bytes,
 ) -> Result[bool, QuicError] {
+    read_at_most(mut e, c, s, 0xffffffffffffffff, mut out)
+}
+
+/// read, for no more than max bytes, so out may have room for more than the caller wants now.
+pub fn read_at_most(
+    mut e: Endpoint,
+    c: ConnectionHandle,
+    s: StreamId,
+    max: u64,
+    mut out: Bytes,
+) -> Result[bool, QuicError] {
     let StreamId(id) = s
     if !map.contains(e.handle_slots, c) {
-        return read_unread(mut e, c, id, mut out)
+        return read_unread(mut e, c, id, max, mut out)
     }
     let i = stream_slot(mut e, c)?
     let mut result: Result[bool, QuicError] = Error(UnknownConnection)
     let mut wake = false
     if let Some(mut conn) = e.connections[i] {
-        result = read_in(mut conn.streams, id, mut out)
+        result = read_in(mut conn.streams, id, max, mut out)
         wake = conn.streams.max_data_pending
             || conn.streams.bidi_limit_pending
             || conn.streams.uni_limit_pending

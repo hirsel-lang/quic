@@ -1,6 +1,6 @@
 pkg_v1.Workspace(members: ["interop", "qns", "qns/verdict"], root_package: Some(Package(
     name: "hirsel.ai/quic",
-    version: "1.10.0",
+    version: "2.0.0",
     min_hirsel: "0.6.0",
     description: Some("QUIC v1 (RFC 9000) transport with TLS 1.3 packet protection, loss recovery, and BBRv2."),
     topics: Some(["quic", "tls", "transport", "networking", "rfc9000"]),
@@ -81,8 +81,8 @@ pkg_v1.Workspace(members: ["interop", "qns", "qns/verdict"], root_package: Some(
             Published(
                 package: "hirsel.ai/path_keys",
                 major: 1,
-                root: "sha256:95c990d3922ec930b6bf64d65637e643009ac709acb30872d2a18e59beb05c80",
-                locator: Git(url: "https://github.com/hirsel-lang/iroh", rev: "16efcc4fada89d256c11546853962d6f0edac189", reference: None, dir: Some("libs/path_keys")),
+                root: "sha256:2a742ee9d6b646c627eec424c2bd7efb2c70c7ccef173c9b1b87d68c115405d8",
+                locator: Git(url: "https://github.com/hirsel-lang/iroh", rev: "1c811150d1268c00dd395c26dafa244e09c0f702", reference: None, dir: Some("libs/path_keys")),
                 authority: [],
             ),
         ),

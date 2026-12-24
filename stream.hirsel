@@ -101,6 +101,8 @@ fn stop_owed(r: Recv) -> bool noalloc {
 
 type Send {
     pieces: List[Piece],
+    /// The storage of an acknowledged small write, for the next one.
+    spare: Option[Bytes],
     head: u64,
     held: u64,
     written: u64,
@@ -598,13 +600,16 @@ fn mark_control_pending(mut st: Streams, i: u64) {
 type StreamLists {
     pages: List[u32],
     runs: List[Run],
-    pieces: List[Piece]
+    pieces: List[Piece],
+    written: Option[Bytes]
 }
 
 /// Lists kept, and how much room a kept one has at most.
 const SPARE_STREAMS: u64 = 16
 
 const SPARE_ITEMS: u64 = 8
+
+const SPARE_WRITE: u64 = 256
 
 /// Keep an ended stream's lists, unless enough are kept or one grew large.
 fn keep_lists(mut spare: List[StreamLists], take gone: Stream) {
@@ -616,13 +621,18 @@ fn keep_lists(mut spare: List[StreamLists], take gone: Stream) {
         return
     }
     let Recv(pages: take pages, runs: take runs, ..) = take r
-    let Send(pieces: take pieces, ..) = take s
+    let Send(pieces: take pieces, spare: take written, ..) = take s
     if list.capacity(pages) > SPARE_ITEMS
         || list.capacity(runs) > SPARE_ITEMS
         || list.capacity(pieces) > SPARE_ITEMS {
         return
     }
-    let mut kept = StreamLists(pages: take pages, runs: take runs, pieces: take pieces)
+    let mut kept = StreamLists(
+        pages: take pages,
+        runs: take runs,
+        pieces: take pieces,
+        written: take written,
+    )
     list.clear(mut kept.pages)
     list.clear(mut kept.runs)
     list.clear(mut kept.pieces)
@@ -645,10 +655,11 @@ fn new_recv(st: Streams, take pages: List[u32], take runs: List[Run]) -> Recv {
     )
 }
 
-fn new_send(credit: u64, take pieces: List[Piece]) -> Send {
+fn new_send(credit: u64, take pieces: List[Piece], take spare: Option[Bytes]) -> Send {
     let initial_priority = PriorityKey(urgency_and_then_high: 3u8 << 1, order: 0, then: 0)
     Send(
         pieces: take pieces,
+        spare: take spare,
         head: 0,
         held: 0,
         written: 0,
@@ -700,17 +711,22 @@ fn add_stream(mut st: Streams, id: u64) {
     let credit = first_credit(st, id)
     if uni(id) {
         if is_local {
-            send = Some(new_send(credit, list.new()))
+            send = Some(new_send(credit, list.new(), None))
         } else {
             recv = Some(new_recv(st, list.new(), list.new()))
         }
     } else if let Some(take kept) = list.pop(mut st.spare_lists) {
-        let StreamLists(pages: take pages, runs: take runs, pieces: take pieces) = take kept
+        let StreamLists(
+            pages: take pages,
+            runs: take runs,
+            pieces: take pieces,
+            written: take written,
+        ) = take kept
         recv = Some(new_recv(st, take pages, take runs))
-        send = Some(new_send(credit, take pieces))
+        send = Some(new_send(credit, take pieces, take written))
     } else {
         recv = Some(new_recv(st, list.new(), list.new()))
-        send = Some(new_send(credit, list.new()))
+        send = Some(new_send(credit, list.new(), None))
     }
     let idx = list.len(st.list)
     list.push(

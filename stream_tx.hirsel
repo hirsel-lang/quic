@@ -589,7 +589,11 @@ fn free_pieces(mut s: Send, from: u64) -> u64 {
     let mut freed = 0u64
     while s.head < list.len(s.pieces)
         && (s.pieces[s.head].offset + s.pieces[s.head].len <= s.floor || s.floor >= s.written) {
-        s.pieces[s.head].data = Freed
+        if let Owned(take written) = replace(mut s.pieces[s.head].data, Freed) {
+            if list.capacity(written) <= SPARE_WRITE {
+                s.spare = Some(take written)
+            }
+        }
         freed += s.pieces[s.head].charge
         s.pieces[s.head].charge = 0
         s.head += 1

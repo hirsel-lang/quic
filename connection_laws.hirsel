@@ -1420,7 +1420,7 @@ fn closing_frees_its_slot_and_answers_until_its_deadline() -> Result[(), ()] {
     Ok(())
 }
 
-/// What `quic.read` returns for `room` bytes at a time until the stream ends.
+/// What `quic.read_at_most` returns for `room` bytes at a time until the stream ends.
 fn read_to_end(
     mut e: quic.Endpoint,
     c: quic.ConnectionHandle,
@@ -1429,8 +1429,9 @@ fn read_to_end(
 ) -> Bytes {
     let mut got: Bytes = list.new()
     for _ in 0u64 .. 1u64 << 20 {
-        let mut part: Bytes = list.with_capacity(room)
-        let fin = result.unwrap(quic.read(mut e, c, id, mut part))
+        let mut part: Bytes = list.with_capacity(room + 7)
+        let fin = result.unwrap(quic.read_at_most(mut e, c, id, room, mut part))
+        assert(list.len(part) <= room)
         list.append(mut got, part)
         if fin {
             return take got

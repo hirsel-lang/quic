@@ -11,7 +11,8 @@ fn write_data(input: Bytes, s: Span, explicit_len: bool, mut out: Bytes) -> Resu
 }
 
 /// Appends a frame. Data ranges refer to input. STREAM and DATAGRAM without a length
-/// must be last in the packet. On refusal, the previously written bytes are preserved.
+/// must be last in the packet. write_ack_ranges writes Ack frames; here they are InvalidValue.
+/// On refusal, the previously written bytes are preserved.
 pub fn write_frame(mut out: Bytes, f: Frame, input: Bytes) -> Result[(), CodecError] {
     let mark = list.len(out)
     match put_frame(f, input, mut out) {
@@ -36,7 +37,7 @@ fn put_frame(f: Frame, input: Bytes, mut out: Bytes) -> Result[(), CodecError] {
             Ok(())
         },
         Ping => write_varint(mut out, 0x01),
-        Ack(a) => write_ack(a, mut out),
+        Ack(_) => Error(InvalidValue),
         ResetStream(
             stream,
             code,
@@ -188,12 +189,7 @@ fn write_stream_limit(t: u64, bidi: bool, limit: u64, mut out: Bytes) -> Result[
     write_varint(mut out, n)
 }
 
-fn write_ack(a: AckFields, mut out: Bytes) -> Result[(), CodecError] {
-    put_ack_ranges(a.delay, a.ranges, a.ecn, mut out)
-}
-
-/// Write an ACK frame directly from a slice of descending AckRanges without allocating,
-/// refusing before writing if the encoded frame would exceed `max_bytes`.
+/// Write an ACK frame from descending ranges in at most `max_bytes`. A refusal writes nothing.
 pub fn write_ack_ranges(
     mut out: Bytes,
     delay: u64,
@@ -201,12 +197,8 @@ pub fn write_ack_ranges(
     ecn: Option[EcnCounts],
     max_bytes: u64,
 ) -> Result[(), CodecError] {
-    let needed = ack_encoded_len(delay, ranges, ecn)?
-    if needed > max_bytes {
-        return Error(Bounds)
-    }
     let mark = list.len(out)
-    match put_ack_ranges(delay, ranges, ecn, mut out) {
+    match put_ack_ranges(delay, ranges, ecn, int.saturating_add(mark, max_bytes), mut out) {
         Ok(()) => Ok(()),
         Error(e) => {
             list.truncate(mut out, mark)
@@ -215,57 +207,19 @@ pub fn write_ack_ranges(
     }
 }
 
-fn ack_encoded_len(
-    delay: u64,
-    ranges: List[AckRange],
-    ecn: Option[EcnCounts],
-) -> Result[u64, CodecError] noalloc {
-    let count = list.len(ranges)
-    if count == 0 {
-        return Error(InvalidValue)
+/// Appends a varint that must end by `end`.
+fn put_by(mut out: Bytes, n: u64, end: u64) -> Result[(), CodecError] {
+    if n <= MAX_VARINT && list.len(out) + varint_len(n) > end {
+        return Error(Bounds)
     }
-    let first = ranges[0]
-    if first.smallest > first.largest {
-        return Error(InvalidValue)
-    }
-    if first.largest > MAX_VARINT
-        || delay > MAX_VARINT
-        || count - 1 > MAX_VARINT
-        || first.largest - first.smallest > MAX_VARINT {
-        return Error(VarintOverflow)
-    }
-    let mut total = 1
-        + varint_len(first.largest)
-        + varint_len(delay)
-        + varint_len(count - 1)
-        + varint_len(first.largest - first.smallest)
-    let mut previous = first.smallest
-    for i in 1u64 .. count {
-        let r = ranges[i]
-        if r.smallest > r.largest || previous < 2 || r.largest > previous - 2 {
-            return Error(InvalidValue)
-        }
-        let gap = previous - r.largest - 2
-        let span = r.largest - r.smallest
-        if gap > MAX_VARINT || span > MAX_VARINT {
-            return Error(VarintOverflow)
-        }
-        total += varint_len(gap) + varint_len(span)
-        previous = r.smallest
-    }
-    if let Some(e) = ecn {
-        if e.ect0 > MAX_VARINT || e.ect1 > MAX_VARINT || e.ce > MAX_VARINT {
-            return Error(VarintOverflow)
-        }
-        total += varint_len(e.ect0) + varint_len(e.ect1) + varint_len(e.ce)
-    }
-    Ok(total)
+    write_varint(mut out, n)
 }
 
 fn put_ack_ranges(
     delay: u64,
     ranges: List[AckRange],
     ecn: Option[EcnCounts],
+    end: u64,
     mut out: Bytes,
 ) -> Result[(), CodecError] {
     let count = list.len(ranges)
@@ -281,25 +235,25 @@ fn put_ack_ranges(
     } else {
         0x03u64
     }
-    write_varint(mut out, t)?
-    write_varint(mut out, first.largest)?
-    write_varint(mut out, delay)?
-    write_varint(mut out, count - 1)?
-    write_varint(mut out, first.largest - first.smallest)?
+    put_by(mut out, t, end)?
+    put_by(mut out, first.largest, end)?
+    put_by(mut out, delay, end)?
+    put_by(mut out, count - 1, end)?
+    put_by(mut out, first.largest - first.smallest, end)?
     let mut previous = first.smallest
     for i in 1u64 .. count {
         let r = ranges[i]
         if r.smallest > r.largest || previous < 2 || r.largest > previous - 2 {
             return Error(InvalidValue)
         }
-        write_varint(mut out, previous - r.largest - 2)?
-        write_varint(mut out, r.largest - r.smallest)?
+        put_by(mut out, previous - r.largest - 2, end)?
+        put_by(mut out, r.largest - r.smallest, end)?
         previous = r.smallest
     }
     if let Some(e) = ecn {
-        write_varint(mut out, e.ect0)?
-        write_varint(mut out, e.ect1)?
-        write_varint(mut out, e.ce)?
+        put_by(mut out, e.ect0, end)?
+        put_by(mut out, e.ect1, end)?
+        put_by(mut out, e.ce, end)?
     }
     Ok(())
 }

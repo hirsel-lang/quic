@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0
+
+- `codec.AckFields` holds an ACK frame's delay and ECN counts. Its `ranges` list is gone: it was always empty, because `next_frame` puts the ranges in the list its caller passes. `codec.write_ack_ranges` writes ACK frames, and `codec.write_frame` refuses them with `InvalidValue`.
+- `quic.read_at_most` appends at most the given number of bytes to a buffer, so a caller can read up to a frame's end without an intermediate list.
+- A small stream write reuses the storage of one the peer has acknowledged. Varints are read and written as whole words. With path_keys 1.0.1, opening and sealing a packet allocates nothing.
+
 ## 1.10.0
 
 `quic.write_joined` queues a head and a body as one stream write. A frame's head and its payload then take one allocation, and share a packet where they fit.

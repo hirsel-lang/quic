@@ -131,6 +131,7 @@ fn read_unread(
     mut e: Endpoint,
     c: ConnectionHandle,
     id: u64,
+    max: u64,
     mut out: Bytes,
 ) -> Result[bool, QuicError] {
     let Some(mut held) = map.remove(mut e.unread, c) else {
@@ -142,7 +143,7 @@ fn read_unread(
         if held.streams[i].id == id {
             let from = held.streams[i].read
             let len = list.len(held.streams[i].data)
-            let n = order.min(len - from, list.capacity(out) - list.len(out))
+            let n = order.min(len - from, order.min(max, list.capacity(out) - list.len(out)))
             list.append(mut out, list.slice(held.streams[i].data, from, from + n))
             held.streams[i].read = from + n
             let all = from + n == len

@@ -188,13 +188,14 @@ fn server_vector() {
         fail("RFC 9001 A.3 SCID")
     }
     let mut frames = result.unwrap(codec.frames(wire, body, Initial, 0))
-    let Some(Ack(a)) = result.unwrap(read_frame(mut frames, wire)) else {
+    let mut ranges: List[codec.AckRange] = list.new()
+    let Some(Ack(a)) = result.unwrap(read_ranges(mut frames, mut ranges, wire)) else {
         fail("RFC 9001 A.3 ACK")
     }
     if a.delay != 0
-        || list.len(a.ranges) != 1
-        || a.ranges[0].smallest != 0
-        || a.ranges[0].largest != 0
+        || list.len(ranges) != 1
+        || ranges[0].smallest != 0
+        || ranges[0].largest != 0
         || a.ecn != None {
         fail("RFC 9001 A.3 ACK fields")
     }

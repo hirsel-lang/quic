@@ -247,33 +247,71 @@ fn check_unnumbered() {
     }
 }
 
-/// next_frame with the ACK ranges moved into the returned frame, for whole-frame comparison.
 fn read_frame(
     mut r: codec.FrameReader,
     input: Bytes,
 ) -> Result[Option[codec.Frame], codec.CodecError] {
     let mut ranges: List[codec.AckRange] = list.new()
-    match codec.next_frame(mut r, mut ranges, input)? {
-        Some(
-            Ack(a),
-        ) => Ok(Some(Ack(codec.AckFields(delay: a.delay, ranges: take ranges, ecn: a.ecn)))),
-        other => Ok(other),
+    codec.next_frame(mut r, mut ranges, input)
+}
+
+/// next_frame, with ranges holding the ranges of this frame alone.
+fn read_ranges(
+    mut r: codec.FrameReader,
+    mut ranges: List[codec.AckRange],
+    input: Bytes,
+) -> Result[Option[codec.Frame], codec.CodecError] {
+    list.clear(mut ranges)
+    codec.next_frame(mut r, mut ranges, input)
+}
+
+/// Writes a frame as next_frame gave it, with an Ack frame's ranges beside it.
+fn write_any(
+    mut out: Bytes,
+    f: codec.Frame,
+    ranges: List[codec.AckRange],
+    input: Bytes,
+) -> Result[(), codec.CodecError] {
+    if let Ack(a) = f {
+        return codec.write_ack_ranges(mut out, a.delay, ranges, a.ecn, codec.MAX_VARINT)
     }
+    codec.write_frame(mut out, f, input)
 }
 
 fn expect_frame(wire: Bytes, expected: codec.Frame) {
+    expect_ack(wire, expected, [])
+}
+
+fn expect_ack(wire: Bytes, expected: codec.Frame, ranges: List[codec.AckRange]) {
     let mut r = result.unwrap(codec.frames(wire, span(0, list.len(wire)), OneRtt, 1200))
-    let Some(take found) = result.unwrap(read_frame(mut r, wire)) else {
+    let mut read: List[codec.AckRange] = list.new()
+    let Some(take found) = result.unwrap(read_ranges(mut r, mut read, wire)) else {
         fail("missing frame")
     }
-    if found != expected || result.unwrap(read_frame(mut r, wire)) != None {
+    if found != expected
+        || read != ranges
+        || result.unwrap(read_ranges(mut r, mut read, wire)) != None {
         fail("decoded frame fields or length")
     }
     let mut out: Bytes = list.new()
-    result.unwrap(codec.write_frame(mut out, expected, wire))
+    result.unwrap(write_any(mut out, expected, ranges, wire))
     if out != wire {
         fail("frame encoding differs from hand-derived bytes")
     }
+    let Ack(a) = expected else {
+        return
+    }
+    for room in 0u64 .. list.len(wire) {
+        let mut short: Bytes = [7]
+        let refused = codec.write_ack_ranges(mut short, a.delay, ranges, a.ecn, room)
+        let Error(Bounds) = refused else {
+            fail("an ACK longer than its room")
+        }
+        assert(short == b"\x07")
+    }
+    let mut exact: Bytes = list.new()
+    result.unwrap(codec.write_ack_ranges(mut exact, a.delay, ranges, a.ecn, list.len(wire)))
+    assert(exact == wire)
 }
 
 fn check_frames() {
@@ -282,17 +320,11 @@ fn check_frames() {
     let mut ranges: List[codec.AckRange] = list.new()
     list.push(mut ranges, codec.AckRange(smallest: 8, largest: 10))
     list.push(mut ranges, codec.AckRange(smallest: 4, largest: 5))
-    expect_frame(
-        b"\x02\x0a\x01\x01\x02\x01\x01",
-        Ack(codec.AckFields(delay: 1, ranges: clone(ranges), ecn: None)),
-    )
-    expect_frame(
+    expect_ack(b"\x02\x0a\x01\x01\x02\x01\x01", Ack(codec.AckFields(delay: 1, ecn: None)), ranges)
+    expect_ack(
         b"\x03\x0a\x01\x01\x02\x01\x01\x02\x03\x04",
-        Ack(codec.AckFields(
-            delay: 1,
-            ranges: take ranges,
-            ecn: Some(codec.EcnCounts(ect0: 2, ect1: 3, ce: 4)),
-        )),
+        Ack(codec.AckFields(delay: 1, ecn: Some(codec.EcnCounts(ect0: 2, ect1: 3, ce: 4)))),
+        ranges,
     )
     expect_frame(b"\x04\x07\x08\x09", ResetStream(stream: 7, code: 8, final_size: 9))
     expect_frame(b"\x05\x07\x08", StopSending(stream: 7, code: 8))
@@ -597,10 +629,11 @@ fn quic_check_frame_reencode(
     kind: codec.PacketKind,
     max_dg: u64,
     f: codec.Frame,
+    ranges: List[codec.AckRange],
 ) -> Result[(), String] {
     let consumed = list.slice(wire, start, end)
     let mut re: Bytes = list.with_capacity(list.len(consumed) + 16)
-    if let Error(_) = codec.write_frame(mut re, f, wire) {
+    if let Error(_) = write_any(mut re, f, ranges, wire) {
         return Error(string.from("write_frame refused decoded frame"))
     }
     if re == consumed {
@@ -615,14 +648,15 @@ fn quic_check_frame_reencode(
         Ok(fr) => fr,
         Error(_) => return Error(string.from("re-encoded frame refused by frames()")),
     }
-    let Ok(Some(f2)) = read_frame(mut r2, re) else {
+    let mut ranges2: List[codec.AckRange] = list.new()
+    let Ok(Some(f2)) = read_ranges(mut r2, mut ranges2, re) else {
         return Error(string.from("re-encoded frame did not re-decode"))
     }
     if let Ok(None) = read_frame(mut r2, re) {} else {
         return Error(string.from("re-encoded frame left trailing bytes"))
     }
     let mut re2: Bytes = list.with_capacity(list.len(re))
-    if let Error(_) = codec.write_frame(mut re2, f2, re) {
+    if let Error(_) = write_any(mut re2, f2, ranges2, re) {
         return Error(string.from("second write_frame failed"))
     }
     if re2 != re {
@@ -719,15 +753,16 @@ fn quic_total_law(pkt: Bytes) -> Result[(), String] {
     }
     for kk in 0u64 .. 4 {
         let kind = total_kind(kk)
+        let mut ranges: List[codec.AckRange] = list.new()
         let mut opened = codec.frames(pkt, span(0, len), kind, 1200)
         if let Ok(mut r) = opened {
             for _ in 0u64 .. 64 {
-                match read_frame(mut r, pkt) {
+                match read_ranges(mut r, mut ranges, pkt) {
                     Ok(None) => break,
                     Ok(Some(f)) => {
                         // A decoded frame re-encodes to a canonical frame that decodes back and is stable.
                         let mut re: Bytes = list.with_capacity(len + 16)
-                        if let Error(_) = codec.write_frame(mut re, f, pkt) {
+                        if let Error(_) = write_any(mut re, f, ranges, pkt) {
                             return Error(string.from("write_frame refused decoded frame"))
                         }
                         let mut r2 = match codec.frames(re, span(0, list.len(re)), kind, 1200) {
@@ -736,14 +771,15 @@ fn quic_total_law(pkt: Bytes) -> Result[(), String] {
                                 _,
                             ) => return Error(string.from("re-encoded frame refused by frames()")),
                         }
-                        let Ok(Some(f2)) = read_frame(mut r2, re) else {
+                        let mut ranges2: List[codec.AckRange] = list.new()
+                        let Ok(Some(f2)) = read_ranges(mut r2, mut ranges2, re) else {
                             return Error(string.from("re-encoded frame did not re-decode"))
                         }
                         if let Ok(None) = read_frame(mut r2, re) {} else {
                             return Error(string.from("re-encoded frame left trailing bytes"))
                         }
                         let mut re2: Bytes = list.with_capacity(list.len(re))
-                        if let Error(_) = codec.write_frame(mut re2, f2, re) {
+                        if let Error(_) = write_any(mut re2, f2, ranges2, re) {
                             return Error(string.from("second write_frame failed"))
                         }
                         if re2 != re {
@@ -761,9 +797,10 @@ fn quic_total_law(pkt: Bytes) -> Result[(), String] {
     // verify re-encode against pkt[0..len].
     let mut opened0 = codec.frames(pkt, span(0, len), OneRtt, 1200)
     if let Ok(mut r0) = opened0 {
-        if let Ok(Some(f0)) = read_frame(mut r0, pkt) {
+        let mut ranges: List[codec.AckRange] = list.new()
+        if let Ok(Some(f0)) = read_ranges(mut r0, mut ranges, pkt) {
             if let Ok(None) = read_frame(mut r0, pkt) {
-                quic_check_frame_reencode(pkt, 0, len, OneRtt, 1200, f0)?
+                quic_check_frame_reencode(pkt, 0, len, OneRtt, 1200, f0, ranges)?
             }
         }
     }

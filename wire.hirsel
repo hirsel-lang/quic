@@ -61,15 +61,21 @@ pub fn varint_wire_len(first: u8) -> u64 noalloc {
 /// If the tail is truncated, only the leading byte is consumed.
 pub fn take_varint(mut c: bitpack.Cursor) -> Result[u64, CodecError] noalloc {
     let first: u8 = bitpack.take_be(mut c) ?=> |_| Truncated
-    let mut n: u64 = int.widen(first & 0x3f)
+    let high: u64 = int.widen(first & 0x3f)
     if first < 64 {
-        return Ok(n)
+        return Ok(high)
     }
     let tail = bitpack.take_bytes(mut c, varint_wire_len(first) - 1) ?=> |_| Truncated
-    for byte in tail {
-        n = (n << 8) | int.widen(byte)
+    if first < 128 {
+        return Ok((high << 8) | int.widen(tail[0]))
     }
-    Ok(n)
+    if first < 192 {
+        let low: u16 = list.word_be(tail, 1)
+        return Ok((high << 24) | (int.widen(tail[0]) << 16) | int.widen(low))
+    }
+    let middle: u32 = list.word_be(tail, 0)
+    let low: u32 = list.word_be(tail, 3)
+    Ok((high << 56) | (int.widen(middle) << 24) | int.widen(low & 0xffffff))
 }
 
 pub fn read_varint(input: Bytes, mut at: u64, end: u64) -> Result[u64, CodecError] noalloc {
@@ -86,11 +92,24 @@ fn reserve(mut out: Bytes, n: u64) -> Result[(), CodecError] {
     }
 }
 
+/// Appends the low size bytes of n, for a size of 1, 2, 3, 4 or 8.
 fn put_uint(mut out: Bytes, n: u64, size: u64) {
-    let mut i = size
-    while i > 0 {
-        i -= 1
-        list.push(mut out, int.narrow((n >> (8 * i)) & 0xff))
+    match size {
+        1 => list.push(mut out, int.truncate(n)),
+        2 => {
+            let word: u16 = int.truncate(n)
+            list.put_word_be(mut out, word)
+        },
+        3 => {
+            list.push(mut out, int.truncate(n >> 16))
+            let word: u16 = int.truncate(n)
+            list.put_word_be(mut out, word)
+        },
+        4 => {
+            let word: u32 = int.truncate(n)
+            list.put_word_be(mut out, word)
+        },
+        _ => list.put_word_be(mut out, n),
     }
 }
 

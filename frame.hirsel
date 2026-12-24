@@ -13,7 +13,6 @@ pub type EcnCounts: key {
 
 pub type AckFields: key {
     delay: u64,
-    ranges: List[AckRange],
     ecn: Option[EcnCounts]
 }
 
@@ -115,8 +114,7 @@ pkg fn skip_to(mut reader: FrameReader, at: u64) noalloc {
 
 /// Read one frame with absolute offsets into input. A refusal leaves the reader at the
 /// offending frame and `ack_ranges` at its entry length. Discard the packet on error.
-/// For an Ack frame, the returned AckFields carries an empty ranges list and the decoded
-/// ranges, largest first, are appended to `ack_ranges`.
+/// An Ack frame's ranges, largest first, are appended to `ack_ranges`.
 pub fn next_frame(
     mut reader: FrameReader,
     mut ack_ranges: List[AckRange],
@@ -361,5 +359,5 @@ fn read_ack_into(
     } else {
         None
     }
-    Ok(AckFields(delay: delay, ranges: list.new(), ecn: ecn))
+    Ok(AckFields(delay: delay, ecn: ecn))
 }

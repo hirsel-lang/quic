@@ -6,7 +6,7 @@ pkg_v1.Package(
     sources: [("interop.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("quic", Path(package: "hirsel.ai/quic", major: 1, path: "..", authority: [Net, Clock, Random, Secret])),
+        ("quic", Path(package: "hirsel.ai/quic", major: 2, path: "..", authority: [Net, Clock, Random, Secret])),
     ],
     program: Some(Program()),
 )

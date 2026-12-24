@@ -39,7 +39,7 @@ package = {"package": {"name": "hirsel.ai/quic", "version": "1"}, "sources": [cr
 print(json.dumps({"core": core["package"], "packages": [core, package]}))
 PY
 cd "$WORK"
-"$HIRSEL" lean extract hirsel.ai/quic@1/quic --inputs inputs.json -o Credit.lean -- \
+"$HIRSEL" lean extract hirsel.ai/quic@2/quic --inputs inputs.json -o Credit.lean -- \
     use_credit credit_share stream_limit connection_limit
 for file in Hirsel Store Credit Conservation; do
     LEAN_PATH="$WORK" lean -DwarningAsError=true -o "$file.olean" "$file.lean" || break
