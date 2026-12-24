@@ -438,7 +438,7 @@ fn accept_psk(
         Some(value) => value,
         None => return Ok(None),
     }
-    if !psk.dhe {
+    if !offer.psk_dhe {
         return Ok(None)
     }
     let name = match offer.name {

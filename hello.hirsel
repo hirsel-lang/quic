@@ -178,6 +178,8 @@ pub type ClientOffer {
     alpn: List[Bytes],
     parameters: Bytes,
     psk: Option[PskOffer],
+    /// The client listed psk_dhe_ke, the one mode this server resumes with or issues tickets for.
+    psk_dhe: bool,
     early_data: bool,
     /// The offered client_certificate_type list, empty when the extension is absent.
     client_types: List[u8],
@@ -237,6 +239,10 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
         return Error(ProtocolVersion)
     }
     let groups = codes(data, required(ext, SUPPORTED_GROUPS)?, 2)?
+    let psk_dhe = match map.get(ext, PSK_KEY_EXCHANGE_MODES) {
+        Some(field) => lists_psk_dhe(data, field)?,
+        None => false,
+    }
     let psk = match map.get(ext, PRE_SHARED_KEY) {
         Some(field) => Some(read_psk(data, ext, field, r.at)?),
         None => None,
@@ -283,6 +289,7 @@ pub fn read_client_hello(data: Bytes) -> Result[ClientOffer, Error] {
         alpn: take alpn,
         parameters: take parameters,
         psk: take psk,
+        psk_dhe: psk_dhe,
         early_data: early_data,
         client_types: take client_types,
         server_types: take server_types,
@@ -314,6 +321,7 @@ fn client_hello(
     psk: Option[ClientPsk],
     log: Transcript,
     raw: bool,
+    tickets: bool,
 ) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
@@ -355,9 +363,12 @@ fn client_hello(
     if let Some(c) = cookie {
         extension(mut ext, COOKIE, c)?
     }
+    // RFC 8446 section 4.2.9: a server issues no ticket for a mode the client did not list.
+    if tickets || option.is_some(psk) {
+        extension(mut ext, PSK_KEY_EXCHANGE_MODES, b"\x01\x01")?
+    }
     let mut binder_len = 0u64
     if let Some(resume) = psk {
-        extension(mut ext, PSK_KEY_EXCHANGE_MODES, b"\x01\x01")?
         if resume.early_data {
             extension(mut ext, EARLY_DATA, b"")?
         }

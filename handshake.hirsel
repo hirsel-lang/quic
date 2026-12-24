@@ -87,11 +87,12 @@ fn draw_random(r: Random) -> Bytes {
     take out
 }
 
+/// Start a client that neither resumes nor asks for a session ticket.
 pub fn start_client(
     random: Random,
     take config: ClientConfig,
 ) -> Result[(Handshake, Flight), Error] {
-    start_client_with_session(random, take config, None, 0, false)
+    start(random, take config, compatibility(), None, 0, false, None, false)
 }
 
 /// Start a client with an optional, previously authenticated session ticket.
@@ -113,7 +114,20 @@ pub fn start_client_with_policy(
     now: u64,
     early: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    start(random, take config, policy, take session, now, early, None)
+    start(random, take config, policy, take session, now, early, None, true)
+}
+
+/// `start_client_with_policy`, where `tickets` says whether the caller keeps session tickets.
+pkg fn start_client_with_tickets(
+    random: Random,
+    take config: ClientConfig,
+    policy: TlsPolicy,
+    take session: Option[ClientSession],
+    now: u64,
+    early: bool,
+    tickets: bool,
+) -> Result[(Handshake, Flight), Error] {
+    start(random, take config, policy, take session, now, early, None, tickets)
 }
 
 /// Start a client that authenticates both ends by Ed25519 raw public key (RFC 7250)
@@ -132,7 +146,7 @@ pkg fn start_raw_client(
         return Error(LocalFailure)
     }
     let raw = RawKeys(expected: Some(clone(expected)), peer: None)
-    start(random, take config, policy, None, 0, false, Some(take raw))
+    start(random, take config, policy, None, 0, false, Some(take raw), false)
 }
 
 fn start(
@@ -143,6 +157,7 @@ fn start(
     now: u64,
     early: bool,
     take raw: Option[RawKeys],
+    tickets: bool,
 ) -> Result[(Handshake, Flight), Error] {
     let multipath = config.parameters.initial_max_path_id != None
     if early && strict(policy.profile) {
@@ -164,6 +179,8 @@ fn start(
     let mut public: Bytes = list.with_capacity(share_size(group, Client))
     let share = offer_client(group, random, mut public)?
     let mut log = transcript()
+    // Hybrid groups never resume. A retry may still select a classical one.
+    let ticket_enabled = tickets && permits_group(policy, X25519)
     let psk = match session {
         Some(
             saved,
@@ -184,6 +201,7 @@ fn start(
         psk,
         log,
         raw_mode(raw),
+        ticket_enabled,
     )?
     record(mut log, initial)
     let early_keys = match psk {
@@ -223,7 +241,7 @@ fn start(
         resumed: false,
         early_data: false,
         early: take early_keys,
-        ticket_enabled: true,
+        ticket_enabled: ticket_enabled,
         raw: take raw,
         multipath: multipath,
     )
@@ -379,14 +397,12 @@ fn accept(
     raw: bool,
 ) -> Result[(Handshake, Flight), Error] {
     let (group, peer, fresh_suite) = choose_share(policy, offer, config.suites)?
-    if let Some(psk) = offer.psk {
-        if strict(policy.profile) && !psk.dhe {
-            return Error(IllegalParameter)
-        }
+    if strict(policy.profile) && option.is_some(offer.psk) && !offer.psk_dhe {
+        return Error(IllegalParameter)
     }
     let peer_parameters = read_parameters(offer.parameters, Client, ids)?
     let alpn: Bytes = clone(config.protocol)
-    let ticket_enabled = if pq(group) || raw {
+    let ticket_enabled = if pq(group) || raw || !offer.psk_dhe {
         false
     } else if let None = config.client_pins {
         if let Some(_) = tickets {
@@ -592,6 +608,7 @@ fn receive_hello(
             h.psk,
             h.log,
             raw_mode(h.raw),
+            h.ticket_enabled,
         )?
         record(mut h.log, initial)
         flight.initial = take initial
@@ -605,7 +622,7 @@ fn receive_hello(
     let Some(take share) = replace(mut h.share, None) else {
         return Error(LocalFailure)
     }
-    h.ticket_enabled = !pq(h.group) && !raw_mode(h.raw)
+    h.ticket_enabled = h.ticket_enabled && !pq(h.group)
     let input = finish_client(take share, clone(hello.public))?
     record(mut h.log, wire)
     let keys = match hello.psk {

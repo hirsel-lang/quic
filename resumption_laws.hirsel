@@ -614,6 +614,112 @@ fn fallback_after_early_rejection(
     assert_ticket_stream(mut server, server_events, bytebuf.as_bytes(LATE_PAYLOAD), false)
 }
 
+fn second_message_kind(flight: Bytes) -> u8 {
+    let mut at = 0u64
+    let _ = result.unwrap(handshake.read_message(flight, mut at))
+    flight[at]
+}
+
+/// RFC 8446 section 4.2.9: every hello of a client that keeps tickets lists psk_dhe_ke, and
+/// a server neither issues a ticket to a client that did not list it nor resumes one.
+fn assert_tickets_follow_listed_modes(random: Random, clock: Clock, key: Secret[Bytes]) {
+    let ids = server_ids()
+    let config = config_server(false, None)
+    let mut issuer = result
+        .unwrap(handshake.ticket_server(random, clock, handshake.ticket_defaults()))
+    let mut keys: List[handshake.TicketKey] = list.new()
+    list.push(mut keys, ticket_row(key, KEY_EPOCH))
+    result.unwrap(handshake.replace_ticket_keys(mut issuer, take keys))
+    let mut tickets = Some(take issuer)
+    for keeps in [false, true] {
+        for retried in [false, true] {
+            let dial = config_client(cert_pin(old_digest()), None)
+            let started = if keeps {
+                handshake.start_client_with_session(random, take dial, None, 0, false)
+            } else {
+                handshake.start_client(random, take dial)
+            }
+            let (take pending, take first) = result.unwrap(take started)
+            let mut client = take pending
+            if retried {
+                let second = result
+                    .unwrap(handshake.receive(mut client, Initial, ids, reference_retry()))
+                assert(result.unwrap(handshake.read_offer(second.initial)).psk_dhe == keeps)
+                continue
+            }
+            let offer = result.unwrap(handshake.read_offer(first.initial))
+            assert(offer.psk_dhe == keeps)
+            let (
+                take accepted,
+                take flight,
+            ) = result
+                .unwrap(handshake.accept_client_with_tickets(
+                random,
+                config,
+                client_ids(),
+                first.initial,
+                offer,
+                mut tickets,
+                false,
+            ))
+            let mut server = take accepted
+            let _ = result.unwrap(handshake.receive(mut client, Initial, ids, flight.initial))
+            let reply = result.unwrap(feed_flight(mut client, ids, flight.encrypted))
+            let _ = result.unwrap(feed_flight(mut server, client_ids(), reply))
+            assert(handshake.connected(client) && handshake.connected(server))
+            let mut wire: Bytes = b""
+            if let Some(s) = tickets {
+                wire = result.unwrap(handshake.new_session_ticket(s, mut server))
+            }
+            assert((list.len(wire) != 0) == keeps)
+            if !keeps {
+                continue
+            }
+            let _ = result.unwrap(handshake.receive(mut client, Application, ids, wire))
+            let (
+                _,
+                take again,
+            ) = result
+                .unwrap(handshake.start_client_with_session(
+                random,
+                config_client(cert_pin(old_digest()), None),
+                handshake.take_ticket(mut client),
+                0,
+                false,
+            ))
+            let mut hello: Bytes = clone(again.initial)
+            for dhe in [true, false] {
+                if !dhe {
+                    let at = option.unwrap(list.find_bytes(hello, 0, b"\x00\x2d\x00\x02\x01\x01"))
+                    hello[at + 5] = 0
+                }
+                let (
+                    _,
+                    answer,
+                ) = result
+                    .unwrap(handshake.accept_client_with_tickets(
+                    random,
+                    config,
+                    client_ids(),
+                    hello,
+                    result.unwrap(handshake.read_offer(hello)),
+                    mut tickets,
+                    false,
+                ))
+                // EncryptedExtensions, then Finished when resumed or Certificate when not.
+                assert(
+                    second_message_kind(answer.encrypted)
+                        == if dhe {
+                            20
+                        } else {
+                            11
+                        },
+                )
+            }
+        }
+    }
+}
+
 @test
 fn opaque_tickets_resume_with_host_random(random: Random) -> Result[(), ()] {
     let key = result.unwrap(secret.ticket_key(random))
@@ -637,5 +743,6 @@ fn opaque_tickets_resume_with_host_random(random: Random) -> Result[(), ()] {
         "h3",
     )
     reconnect_with_ticket(mut other, random, take ticket, 40 * MS, "server", "h3", true)
+    assert_tickets_follow_listed_modes(random, clock, key)
     Ok(())
 }

@@ -1,7 +1,7 @@
 # QUIC for Hirsel
 
 `hirsel.ai/quic` implements QUIC v1 (RFC 9000), including TLS 1.3 packet protection
-(RFC 9001) and loss recovery (RFC 9002). Version 1.9.43 requires Hirsel 0.6.0.
+(RFC 9001) and loss recovery (RFC 9002). Version 1.9.44 requires Hirsel 0.6.0.
 
 The `vendor` store contains the locked bitpack, multipath and path_keys packages.
 Use `--frozen --package-store vendor` to build offline.
@@ -119,7 +119,8 @@ keeps its replay history across key rotations.
 | `replay_ns` | 10 seconds |
 | `replay_entries` | 4,096 |
 
-Clients move a ticket from `quic.take_session_ticket` into
+A client asks for tickets by default. Call `quic.set_keep_session_tickets` with `false`
+before connecting if it will not resume. Clients move a ticket from `quic.take_session_ticket` into
 `quic.connect_resuming`. Only the issuing endpoint accepts early data, only
 once per ticket, and only while the ticket is within the replay window. A full
 replay table declines early data. Set `replay_ns` to zero for 1-RTT resumption

@@ -16,17 +16,13 @@ type PskIdentity {
 
 pub opaque type PskOffer {
     identities: List[PskIdentity],
-    truncated_at: u64,
-    dhe: bool
+    truncated_at: u64
 }
 
-fn read_psk(data: Bytes, ext: Extensions, field: Reader, end: u64) -> Result[PskOffer, Error] {
-    if field.end != end {
-        return Error(IllegalParameter)
-    }
-    let mut modes_field = required(ext, PSK_KEY_EXCHANGE_MODES)?
-    let mut modes = read_vector(data, mut modes_field, 1)?
-    exact(modes_field)?
+fn lists_psk_dhe(data: Bytes, field: Reader) -> Result[bool, Error] {
+    let mut r = field
+    let mut modes = read_vector(data, mut r, 1)?
+    exact(r)?
     if remaining(modes) == 0 {
         return Error(DecodeError)
     }
@@ -34,6 +30,14 @@ fn read_psk(data: Bytes, ext: Extensions, field: Reader, end: u64) -> Result[Psk
     while remaining(modes) > 0 {
         dhe = (read_uint(data, mut modes, 1)? == 1) || dhe
     }
+    Ok(dhe)
+}
+
+fn read_psk(data: Bytes, ext: Extensions, field: Reader, end: u64) -> Result[PskOffer, Error] {
+    if field.end != end {
+        return Error(IllegalParameter)
+    }
+    let _ = required(ext, PSK_KEY_EXCHANGE_MODES)?
     let mut r = field
     let mut identities = read_vector(data, mut r, 2)?
     let truncated_at = r.at + 4
@@ -56,7 +60,7 @@ fn read_psk(data: Bytes, ext: Extensions, field: Reader, end: u64) -> Result[Psk
         )
     }
     exact(binders)?
-    Ok(PskOffer(identities: take offers, truncated_at: truncated_at, dhe: dhe))
+    Ok(PskOffer(identities: take offers, truncated_at: truncated_at))
 }
 
 fn binder_key(early: tls.EarlySecret) -> Result[tls.BinderFinishedKey, Error] {

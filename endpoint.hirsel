@@ -170,6 +170,7 @@ pub opaque type Endpoint {
     address_token_life: Option[u64],
     /// Keep-alive interval in nanoseconds given to new connections, zero when off.
     keep_alive: u64,
+    keep_tickets: bool,
     /// The qlog capacity given to new connections, zero when off (qlog.hirsel).
     qlog: u64,
     /// The multipath offer given to new connections, zero when off.
@@ -329,6 +330,7 @@ pub fn endpoint(
         config: take c,
         address_token_life: None,
         keep_alive: 0,
+        keep_tickets: true,
         qlog: 0,
         max_paths: 0,
         nat: NatOffer(addresses: 0, pending: 0),
@@ -863,6 +865,7 @@ fn dial(
         early_data,
         policy,
         raw,
+        e.keep_tickets,
     )?
     let _ = add_connection(mut e, take c)
     Ok(handle)
@@ -893,6 +896,12 @@ pub fn set_ticket_keys(
     } else {
         Error(Config)
     }
+}
+
+/// Whether connections this endpoint opens from now on ask for and keep session tickets.
+/// The default is true. When false, `take_session_ticket` returns None for them.
+pub fn set_keep_session_tickets(mut e: Endpoint, keep: bool) {
+    e.keep_tickets = keep
 }
 
 pub fn take_session_ticket(

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.44
+
+- A client now lists `psk_dhe_ke` in every ClientHello, also after a HelloRetryRequest, so servers that follow RFC 8446 section 4.2.9 send it a first session ticket. Before, it listed the mode only when it already offered a session, and never got a first one from such a server.
+- `quic.set_keep_session_tickets` turns this off for the connections an endpoint opens. `handshake.start_client`, which takes no session, no longer keeps tickets.
+- A server sends a ticket only to a client that listed `psk_dhe_ke`.
+
 ## 1.9.43
 
 Congestion-control arithmetic, reset token comparison, CertificateVerify content and list searches use the standard library. Results, refusals and accepted signature schemes are unchanged.

@@ -25,6 +25,7 @@ fn start_client(
     early: bool,
     policy: handshake.TlsPolicy,
     raw: Option[Bytes],
+    keep_tickets: bool,
 ) -> Result[(), QuicError] {
     let config = handshake.ClientConfig(
         name: string.into_bytes(take name),
@@ -43,13 +44,14 @@ fn start_client(
     )
     let started = match raw {
         Some(expected) => handshake.start_raw_client(random, take config, expected, policy),
-        None => handshake.start_client_with_policy(
+        None => handshake.start_client_with_tickets(
             random,
             take config,
             policy,
             take ticket,
             now,
             early,
+            keep_tickets,
         ),
     }
     match started {
