@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.1
+
+- `wake_writers` reads initial stream credit and packet room without borrowing the whole stream table while a stream's send state is held `mut`.
+
 ## 3.0.0
 
 - The writers of `quic.codec` put frames and packet headers only into room the output already has. A writer without enough room answers `Bounds` and leaves the output as it was. Before, it grew the output. `codec.append_varint` still grows it.

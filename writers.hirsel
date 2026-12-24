@@ -188,8 +188,8 @@ fn end_turn(mut st: Streams, i: u64, n: u64, charge: u64, rest: Option[Waiter]) 
 }
 
 /// What stream `id` can put in one packet, past the frame's own 3 bytes and its varints.
-fn packet_turn(st: Streams, id: u64, written: u64) -> u64 noalloc {
-    headroom(st.packet_room, 3 + varint_width(id) + varint_width(written))
+fn packet_turn(packet_room: u64, id: u64, written: u64) -> u64 noalloc {
+    headroom(packet_room, 3 + varint_width(id) + varint_width(written))
 }
 
 /// What `w` gets of the memory, or None if it isn't enough to be worth its turn. A turn is whole
@@ -274,10 +274,11 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
         let mut stays = false
         let mut turn: Option[Grant] = None
         if let Some(i) = find(st, w.id) {
+            let init_credit = first_credit(st, w.id)
             if let Some(mut s) = st.list[i].send {
                 if s.want_writable {
                     let own = headroom(s.credit, s.written)
-                    let whole = packet_turn(st, w.id, s.written)
+                    let whole = packet_turn(st.packet_room, w.id, s.written)
                     // A call smaller than a packet need only wait for its own bytes.
                     let (portion, least) = if w.want < whole {
                         (whole, w.want)
@@ -287,7 +288,7 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
                     }
                     // The last bytes of a stream's credit wait like a small allowance, but only for
                     // its own data: other streams may never leave the connection idle.
-                    let scrap = order.min(whole, first_credit(st, w.id) / 2)
+                    let scrap = order.min(whole, init_credit / 2)
                     let short = s.held > 0 && own < order.min(w.want, scrap)
                     if !short {
                         // Only the first grant in an empty queue can take a larger backing.
