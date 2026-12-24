@@ -290,7 +290,7 @@ fn control(
     true
 }
 
-fn stream_needs_control(s: Stream) -> bool {
+fn stream_needs_control(s: Stream) -> bool noalloc {
     if let Some(r) = s.recv {
         if r.limit_pending {
             return true
@@ -561,7 +561,7 @@ fn fill_data(
     true
 }
 
-fn compact_pieces(mut s: Send) {
+fn compact_pieces(mut s: Send) noalloc {
     if s.head == 0 {
         return
     }
@@ -585,7 +585,7 @@ fn compact_pieces(mut s: Send) {
 /// charge only when it is freed. A piece wholly below the floor is freed, and so is every
 /// piece once nothing past the floor is left to send (a reset can leave one straddling
 /// it). Returns the charge settled.
-fn free_pieces(mut s: Send, from: u64) -> u64 {
+fn free_pieces(mut s: Send, from: u64) -> u64 noalloc {
     let mut freed = 0u64
     while s.head < list.len(s.pieces)
         && (s.pieces[s.head].offset + s.pieces[s.head].len <= s.floor || s.floor >= s.written) {
@@ -730,7 +730,7 @@ fn ack_frame(
 }
 
 /// Reuse the settled rows of a full in-flight table instead of growing it.
-fn make_inflight_room(mut st: Streams) {
+fn make_inflight_room(mut st: Streams) noalloc {
     if st.settled == 0 {
         return
     }
@@ -755,7 +755,7 @@ fn make_inflight_room(mut st: Streams) {
 /// ones up to `next` are settled. Join the kept rows to those from `next` on: at the front
 /// of the table when that moves no more rows than were settled, otherwise by moving the
 /// kept rows up.
-fn close_inflight_gap(mut st: Streams, kept: u64, kept_frames: u64, next: u64) {
+fn close_inflight_gap(mut st: Streams, kept: u64, kept_frames: u64, next: u64) noalloc {
     let n = kept - st.settled
     let count = list.len(st.inflight)
     let frames = list.len(st.inflight_frames)
@@ -922,7 +922,7 @@ fn settle_streams(
     wake_writers(mut st, handle, mut events)
 }
 
-fn has_pending_streams(st: Streams) -> bool {
+fn has_pending_streams(st: Streams) -> bool noalloc {
     if !st.ready {
         return false
     }
@@ -980,7 +980,7 @@ fn has_pending_streams(st: Streams) -> bool {
     false
 }
 
-fn probeable_frame(f: SentFrame) -> bool {
+fn probeable_frame(f: SentFrame) -> bool noalloc {
     match f {
         DatagramSent(_) => false,
         DataBlockedSent => false,
@@ -1028,7 +1028,7 @@ fn probe_streams(mut st: Streams, path: u32, route: u32) {
     }
 }
 
-fn stage_stream_offsets(mut st: Streams, frames: List[SentFrame], start: u64, len: u64) {
+fn stage_stream_offsets(mut st: Streams, frames: List[SentFrame], start: u64, len: u64) noalloc {
     for j in start .. start + len {
         if let Data(stream: id, offset: offset, len: count, ..) = frames[j] {
             if let Some(i) = find(st, id) {
@@ -1040,7 +1040,7 @@ fn stage_stream_offsets(mut st: Streams, frames: List[SentFrame], start: u64, le
     }
 }
 
-fn commit_stream_offset(mut st: Streams, f: SentFrame) {
+fn commit_stream_offset(mut st: Streams, f: SentFrame) noalloc {
     if let Data(stream: id, offset: offset, len: len, fin: fin) = f {
         if let Some(i) = find(st, id) {
             if fin && st.list[i].reply == StagedFin {
@@ -1234,7 +1234,7 @@ fn send_done(send: Option[Send]) -> bool noalloc {
     true
 }
 
-fn grant_peer_credit(mut st: Streams, unidirectional: bool) {
+fn grant_peer_credit(mut st: Streams, unidirectional: bool) noalloc {
     let max_streams = 1u64 << 60
     if unidirectional && st.uni_limit < max_streams {
         st.uni_limit += 1
@@ -1249,7 +1249,7 @@ fn grant_peer_credit(mut st: Streams, unidirectional: bool) {
 /// retires. Reserve that space even for an empty FIN, without spending a writer's grant.
 const REPLY_CHARGE: u64 = 1024
 
-fn return_reply_credit(mut st: Streams, i: u64) {
+fn return_reply_credit(mut st: Streams, i: u64) noalloc {
     if st.list[i].credit_held
         || st.bidi_limit == 1u64 << 60
         || headroom(headroom(st.send_bytes, st.held), st.granted_memory) < REPLY_CHARGE {
@@ -1388,7 +1388,7 @@ fn gate_room(st: Streams, now: u64) -> u64 noalloc {
     g.grant - order.min(g.grant, g.staged)
 }
 
-fn carries_stream(frames: List[SentFrame], start: u64) -> bool {
+fn carries_stream(frames: List[SentFrame], start: u64) -> bool noalloc {
     for j in start .. list.len(frames) {
         if let Data(..) = frames[j] {
             return true
@@ -1397,7 +1397,7 @@ fn carries_stream(frames: List[SentFrame], start: u64) -> bool {
     false
 }
 
-fn gate_stage(mut st: Streams, size: u64) {
+fn gate_stage(mut st: Streams, size: u64) noalloc {
     if let Some(mut g) = st.gate {
         g.staged = int.saturating_add(g.staged, size)
     }
@@ -1405,7 +1405,7 @@ fn gate_stage(mut st: Streams, size: u64) {
 
 /// A staged gated packet left the batch: committed ones spend the grant, abandoned ones
 /// return their share. A gate set after the packet was staged holds none of it.
-fn gate_settle(mut st: Streams, size: u64, sent: bool) {
+fn gate_settle(mut st: Streams, size: u64, sent: bool) noalloc {
     if let Some(mut g) = st.gate {
         if g.staged < size {
             return
@@ -1418,7 +1418,7 @@ fn gate_settle(mut st: Streams, size: u64, sent: bool) {
 }
 
 /// The gate's instant, while it is ahead and stream data waits for it.
-fn gate_wake(st: Streams, now: u64) -> Option[u64] {
+fn gate_wake(st: Streams, now: u64) -> Option[u64] noalloc {
     let Some(g) = st.gate else {
         return None
     }

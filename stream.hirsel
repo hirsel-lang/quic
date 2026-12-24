@@ -639,7 +639,7 @@ fn keep_lists(mut spare: List[StreamLists], take gone: Stream) {
     list.push(mut spare, take kept)
 }
 
-fn new_recv(st: Streams, take pages: List[u32], take runs: List[Run]) -> Recv {
+fn new_recv(st: Streams, take pages: List[u32], take runs: List[Run]) -> Recv noalloc {
     Recv(
         early_data: false,
         base: 0,
@@ -655,7 +655,7 @@ fn new_recv(st: Streams, take pages: List[u32], take runs: List[Run]) -> Recv {
     )
 }
 
-fn new_send(credit: u64, take pieces: List[Piece], take spare: Option[Bytes]) -> Send {
+fn new_send(credit: u64, take pieces: List[Piece], take spare: Option[Bytes]) -> Send noalloc {
     let initial_priority = PriorityKey(urgency_and_then_high: 3u8 << 1, order: 0, then: 0)
     Send(
         pieces: take pieces,
@@ -784,7 +784,7 @@ fn add_run(mut runs: List[Run], start: u64, end: u64) {
 }
 
 /// Drop everything below at and clip what straddles it, in place.
-fn trim_runs_below(mut runs: List[Run], at: u64) {
+fn trim_runs_below(mut runs: List[Run], at: u64) noalloc {
     let n = list.len(runs)
     let mut keep = 0u64
     while keep < n && runs[keep].end <= at {
@@ -824,7 +824,7 @@ fn remove_run(mut runs: List[Run], start: u64, end: u64) {
 }
 
 /// Drop everything at or above at and clip what straddles it.
-fn trim_runs_above(mut runs: List[Run], at: u64) {
+fn trim_runs_above(mut runs: List[Run], at: u64) noalloc {
     let mut keep = 0u64
     while keep < list.len(runs) && runs[keep].start < at {
         keep += 1
@@ -836,7 +836,7 @@ fn trim_runs_above(mut runs: List[Run], at: u64) {
 }
 
 /// Runs that do not start at the read point: the ones QUIC-5's max_gaps counts.
-fn gaps_after(runs: List[Run], at: u64, start: u64, end: u64) -> u64 {
+fn gaps_after(runs: List[Run], at: u64, start: u64, end: u64) -> u64 noalloc {
     let mut count = 0u64
     let mut merged_low = start
     for r in runs {
@@ -894,7 +894,7 @@ fn pool_room(pool: Pool) -> u64 noalloc {
 }
 
 /// A freed page, else the next reserved one, zeroed within the reserved backing.
-fn take_page(mut pool: Pool) -> u32 {
+fn take_page(mut pool: Pool) -> u32 noalloc {
     if let Some(p) = list.pop(mut pool.free) {
         return p
     }
@@ -922,7 +922,7 @@ fn index_pages(mut r: Recv, end: u64, most: u64) {
     list.fill(mut r.pages, need - count, NO_PAGE)
 }
 
-fn store(mut pool: Pool, mut r: Recv, start: u64, data: Bytes) {
+fn store(mut pool: Pool, mut r: Recv, start: u64, data: Bytes) noalloc {
     let mut at = start
     let end = start + list.len(data)
     while at < end {
@@ -988,19 +988,19 @@ fn release_all(mut pool: Pool, mut r: Recv) {
     }
 }
 
-fn release_data(mut st: Streams, n: u64) {
+fn release_data(mut st: Streams, n: u64) noalloc {
     st.released += n
     raise_connection_credit(mut st)
 }
 
-fn raise_connection_credit(mut st: Streams) {
+fn raise_connection_credit(mut st: Streams) noalloc {
     if let Some(limit) = connection_limit(st.window, st.max_data, st.consumed, st.released) {
         st.max_data = limit
         st.max_data_pending = true
     }
 }
 
-fn raise_stream_credit(window: u64, mut r: Recv) {
+fn raise_stream_credit(window: u64, mut r: Recv) noalloc {
     if let Some(_) = r.final_size {
         return
     }

@@ -207,7 +207,7 @@ pub fn new(algorithm: Algorithm, mss: u64, server: bool) -> Recovery {
 }
 
 /// Total ACK-range comparisons performed by `on_ack`.
-pub fn ack_range_checks(r: Recovery) -> u64 {
+pub fn ack_range_checks(r: Recovery) -> u64 noalloc {
     r.ack_range_checks
 }
 
@@ -223,7 +223,7 @@ pub fn reserve_application(mut r: Recovery, packets: u64) {
 }
 
 /// Reuse the settled rows of a full table instead of growing it.
-fn make_room(mut t: Track) {
+fn make_room(mut t: Track) noalloc {
     let n = list.len(t.sent)
     if n < list.capacity(t.sent) || 4 * t.first < n {
         return
@@ -236,7 +236,7 @@ fn make_room(mut t: Track) {
 /// Rows from `first` to `kept` stay in flight and the ones up to `next` are settled. Join
 /// the kept rows to those from `next` on: at the front of the table when that moves no more
 /// rows than were settled, otherwise by moving the kept rows up.
-fn close_gap(mut t: Track, kept: u64, next: u64) {
+fn close_gap(mut t: Track, kept: u64, next: u64) noalloc {
     let n = kept - t.first
     let later = list.len(t.sent) - next
     let front = next - n
@@ -275,7 +275,7 @@ fn release_burst(mut r: Recovery, space: u64) {
 
 /// RFC 9000 §9.4: old packets still settle their frames, but their bytes,
 /// delivery times and losses belong to the previous congestion controller.
-pub fn new_path(mut r: Recovery) {
+pub fn new_path(mut r: Recovery) noalloc {
     r.path_start = r.next_seq
     r.in_flight = 0
     r.app_limited = false
@@ -332,7 +332,7 @@ pkg fn largest_acked(r: Recovery, enough: u64) -> (u64, u64) noalloc {
 }
 
 /// Whether persistent congestion was declared on the current MTU epoch since the last call.
-pub fn take_collapse(mut r: Recovery) -> bool {
+pub fn take_collapse(mut r: Recovery) -> bool noalloc {
     let collapsed = r.collapsed
     r.collapsed = false
     collapsed
@@ -423,7 +423,7 @@ pub fn cubic_w_max(r: Recovery) -> u64 noalloc {
     r.cubic.w_max
 }
 
-pub fn cubic_k_ms(r: Recovery) -> u64 {
+pub fn cubic_k_ms(r: Recovery) -> u64 noalloc {
     r.cubic.k_ms
 }
 
@@ -515,7 +515,7 @@ pub fn on_sent(
     }
 }
 
-fn forget(mut r: Recovery, space: u64, p: Sent) {
+fn forget(mut r: Recovery, space: u64, p: Sent) noalloc {
     if p.eliciting {
         r.tracks[space].eliciting -= 1
     }
@@ -659,7 +659,7 @@ fn losses_on_ack(mut r: Recovery, mut lost: List[u64], now: u64, space: u64) {
 /// A.7, which takes it raw: it is adjusted too while the handshake is unconfirmed, as long
 /// as kGranularity remains (RFC 9002 §5.3 SHOULD ignore max_ack_delay until then), so a
 /// stale ACK does not set a PTO of seconds. min_rtt stays the raw sample (§5.2).
-fn update_rtt(mut r: Recovery, now: u64, delay: u64) {
+fn update_rtt(mut r: Recovery, now: u64, delay: u64) noalloc {
     if let None = r.first_sample {
         r.min_rtt = r.latest_rtt
         let first = if !r.confirmed && r.latest_rtt >= int.saturating_add(delay, GRANULARITY) {
@@ -820,7 +820,7 @@ fn on_lost(mut r: Recovery, now: u64) {
 
 /// B.6 for NewReno; RFC 9438 §4.6 and §4.7 for CUBIC, which also ends HyStart++
 /// (RFC 9406 §4.2).
-fn congestion_event(mut r: Recovery, now: u64, sent: u64) {
+fn congestion_event(mut r: Recovery, now: u64, sent: u64) noalloc {
     r.congested = true
     if let Bbr2 = r.algorithm {
         return
@@ -865,7 +865,7 @@ fn process_ecn(
     space: u64,
     largest_time: u64,
     ecn: Option[codec.EcnCounts],
-) -> u64 {
+) -> u64 noalloc {
     let mut marked = 0u64
     for i in 0u64 .. list.len(r.newly_buf) {
         if r.newly_buf[i].ect {
@@ -914,7 +914,7 @@ fn hystart_active(r: Recovery) -> bool noalloc {
 }
 
 /// B.5 for NewReno, per packet. CUBIC and HyStart++ act once per ACK.
-fn on_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
+fn on_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) noalloc {
     if let Bbr2 = r.algorithm {
         bbr_acked(mut r, now, sampled, marks)
         return
@@ -970,7 +970,7 @@ fn on_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
     }
 }
 
-fn bbr_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) {
+fn bbr_acked(mut r: Recovery, now: u64, sampled: bool, marks: u64) noalloc {
     let mut acked = 0u64
     let mut latest: Option[(BbrSample, u64)] = None
     for p in r.newly_buf {
@@ -1006,7 +1006,7 @@ fn slow_start(r: Recovery) -> bool noalloc {
     }
 }
 
-fn cubic_acked(mut r: Recovery, now: u64, size: u64, sampled: bool) {
+fn cubic_acked(mut r: Recovery, now: u64, size: u64, sampled: bool) noalloc {
     if slow_start(r) {
         if !hystart_active(r) {
             r.window += size
@@ -1054,7 +1054,7 @@ fn cubic_acked(mut r: Recovery, now: u64, size: u64, sampled: bool) {
 }
 
 /// RFC 9406 §4.2, once per ACK that carries an RTT sample, after the window grew.
-fn hystart_sample(mut r: Recovery) {
+fn hystart_sample(mut r: Recovery) noalloc {
     let rtt = r.latest_rtt
     r.hystart.current_min = Some(
         match r.hystart.current_min {
@@ -1094,7 +1094,7 @@ fn hystart_sample(mut r: Recovery) {
 /// W_cubic(t) = C (t - K)^3 + W_max (RFC 9438 Figure 1), C = 0.4 segments per s^3, in
 /// size, for t in milliseconds since the epoch. Exact to the byte below; saturates at
 /// the u64 bounds, past which the target is clamped to cwnd or 1.5 cwnd anyway.
-pub fn w_cubic(r: Recovery, t_ms: u64) -> u64 {
+pub fn w_cubic(r: Recovery, t_ms: u64) -> u64 noalloc {
     let k = r.cubic.k_ms
     let (d, below) = if t_ms >= k {
         (t_ms - k, false)
@@ -1273,7 +1273,7 @@ pub fn on_timeout(mut r: Recovery, mut lost: List[u64], now: u64) -> TimeoutOutc
 }
 
 /// A.11 and B.9.
-pub fn discard(mut r: Recovery, now: u64, space: u64) {
+pub fn discard(mut r: Recovery, now: u64, space: u64) noalloc {
     for i in r.tracks[space].first .. list.len(r.tracks[space].sent) {
         let p = r.tracks[space].sent[i]
         if p.in_flight && p.seq >= r.path_start {

@@ -1,7 +1,7 @@
 // Receive credit (RFC 9000 §4.1), for one stream and for the connection alike: `limit` is the
 // highest offset the peer may send, `arrived` what it has used, `read` what was read or discarded.
 /// `arrived` after `n` more bytes, or None for a peer that sent past `limit`.
-fn use_credit(limit: u64, arrived: u64, n: u64) -> Option[u64] {
+fn use_credit(limit: u64, arrived: u64, n: u64) -> Option[u64] noalloc {
     let used = arrived + n
     if used > limit {
         return None
@@ -12,7 +12,7 @@ fn use_credit(limit: u64, arrived: u64, n: u64) -> Option[u64] {
 /// How much is returned at a time. The end of a burst can leave almost a share owed for a round
 /// trip, so it is an eighth of the window; below two packets, updates would cost more than they
 /// return, and a small window returns half.
-fn credit_share(window: u64) -> u64 {
+fn credit_share(window: u64) -> u64 noalloc {
     if window < 4096 {
         window / 2
     } else if window < 16384 {
@@ -22,7 +22,7 @@ fn credit_share(window: u64) -> u64 {
     }
 }
 
-fn stream_limit(window: u64, limit: u64, read: u64) -> Option[u64] {
+fn stream_limit(window: u64, limit: u64, read: u64) -> Option[u64] noalloc {
     let next = read + window
     if next > limit && next >= limit + credit_share(window) {
         return Some(next)
@@ -32,7 +32,7 @@ fn stream_limit(window: u64, limit: u64, read: u64) -> Option[u64] {
 
 /// The connection's next limit, if an update is due. Streams nobody reads can hold so much that a
 /// share is never read, so the update is also due once it would double what the peer has left.
-fn connection_limit(window: u64, limit: u64, arrived: u64, read: u64) -> Option[u64] {
+fn connection_limit(window: u64, limit: u64, arrived: u64, read: u64) -> Option[u64] noalloc {
     let next = read + window
     if next > limit && (next >= limit + credit_share(window) || next + arrived >= limit + limit) {
         return Some(next)

@@ -5,7 +5,7 @@ type CidKey: key {
     octets: Inline[u8, 20],
 }
 
-fn cid_key(id: Bytes) -> CidKey {
+fn cid_key(id: Bytes) -> CidKey noalloc {
     let mut octets: Inline[u8, 20] = [0; 20]
     for i in 0u64 .. list.len(id) {
         octets[i] = id[i]
@@ -153,7 +153,7 @@ fn prepare_cids(mut e: Endpoint, slot: u64) {
 }
 
 /// Forget the connection IDs this slot's connection has given up.
-fn unmap_released(mut e: Endpoint, slot: u64) {
+fn unmap_released(mut e: Endpoint, slot: u64) noalloc {
     loop {
         let mut released: Option[CidKey] = None
         if let Some(mut c) = e.connections[slot] {
@@ -210,7 +210,7 @@ fn cid_frames(
 }
 
 /// A lost NEW_CONNECTION_ID is sent again while its CID is still issued.
-fn resend_new_cid(mut cids: Cids, seq: u64) {
+fn resend_new_cid(mut cids: Cids, seq: u64) noalloc {
     for i in 0u64 .. list.len(cids.issued) {
         if cids.issued[i].seq == seq {
             cids.issued[i].pending = true

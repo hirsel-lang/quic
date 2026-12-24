@@ -24,7 +24,7 @@ pub type CodecError =
     | InvalidValue
     | FrameEncodingError(u64)
     | ProtocolViolation(u64)
-    | NoCapacity(Capacity)
+    | RangeRoom(u64)
 
 pub const MAX_VARINT: u64 = 0x3fffffffffffffff
 
@@ -85,54 +85,61 @@ pub fn read_varint(input: Bytes, mut at: u64, end: u64) -> Result[u64, CodecErro
     Ok(n)
 }
 
-fn reserve(mut out: Bytes, n: u64) -> Result[(), CodecError] {
-    match list.try_reserve(mut out, n) {
-        Ok(()) => Ok(()),
-        Error(e) => Error(NoCapacity(e)),
+/// Appends the low `size` bytes of n, for a size of 1, 2, 3, 4 or 8, where `out` has room.
+fn put_uint(mut out: Bytes, n: u64, size: u64) -> bool noalloc {
+    let at = list.len(out)
+    if !list.fill_within(mut out, size, 0u8) {
+        return false
     }
-}
-
-/// Appends the low size bytes of n, for a size of 1, 2, 3, 4 or 8.
-fn put_uint(mut out: Bytes, n: u64, size: u64) {
     match size {
-        1 => list.push(mut out, int.truncate(n)),
+        1 => {
+            out[at] = int.truncate(n)
+        },
         2 => {
             let word: u16 = int.truncate(n)
-            list.put_word_be(mut out, word)
+            list.set_word_be(mut out, at, word)
         },
         3 => {
-            list.push(mut out, int.truncate(n >> 16))
+            out[at] = int.truncate(n >> 16)
             let word: u16 = int.truncate(n)
-            list.put_word_be(mut out, word)
+            list.set_word_be(mut out, at + 1, word)
         },
         4 => {
             let word: u32 = int.truncate(n)
-            list.put_word_be(mut out, word)
+            list.set_word_be(mut out, at, word)
         },
-        _ => list.put_word_be(mut out, n),
+        _ => list.set_word_be(mut out, at, n),
+    }
+    true
+}
+
+fn roomy(fits: bool) -> Result[(), CodecError] noalloc {
+    if fits {
+        Ok(())
+    } else {
+        Error(Bounds)
     }
 }
 
-pub fn write_varint(mut out: Bytes, n: u64) -> Result[(), CodecError] {
+/// Appends a minimal varint where `out` has room for it, and otherwise refuses with `Bounds`.
+pub fn write_varint(mut out: Bytes, n: u64) -> Result[(), CodecError] noalloc {
     if n > MAX_VARINT {
         return Error(VarintOverflow)
     }
     let size = varint_len(n)
-    reserve(mut out, size)?
-    put_varint(mut out, n, size)
-    Ok(())
+    roomy(put_uint(mut out, tagged_varint(n, size), size))
 }
 
-/// Append a minimal varint, raising on overflow or allocation failure.
+/// Appends a minimal varint and grows `out` for it. Raises on overflow or allocation failure.
 pub fn append_varint(mut out: Bytes, n: u64) {
     if n > MAX_VARINT {
         fail("varint above 2^62 - 1")
     }
-    put_varint(mut out, n, varint_len(n))
-}
-
-fn put_varint(mut out: Bytes, n: u64, size: u64) {
-    put_uint(mut out, tagged_varint(n, size), size)
+    let size = varint_len(n)
+    if list.capacity(out) - list.len(out) < size {
+        list.reserve(mut out, order.max(size, list.len(out)))
+    }
+    let _ = put_uint(mut out, tagged_varint(n, size), size)
 }
 
 pkg fn tagged_varint(n: u64, size: u64) -> u64 noalloc {

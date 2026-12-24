@@ -93,7 +93,7 @@ fn sent_datagram(mut st: Streams, seq: u64) noalloc {
 }
 
 /// A blocked datagram keeps its first deadline. Expiry frees its entire reservation.
-fn expire_datagrams(mut st: Streams, now: u64, duration: u64) {
+fn expire_datagrams(mut st: Streams, now: u64, duration: u64) noalloc {
     let mut i = 0u64
     while i < list.len(st.datagrams) {
         let due = match st.datagrams[i].expires {

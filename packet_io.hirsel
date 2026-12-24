@@ -160,7 +160,7 @@ fn begin_packet(
     phase: bool,
     number: u64,
     body_len: u64,
-) -> Result[(), codec.CodecError] {
+) -> Result[(), codec.CodecError] noalloc {
     let n = codec.Number(truncated: number & 0xffffffff, size: 4)
     if kind == OneRtt {
         codec.write_short_header(mut out, dest, false, phase, n)?

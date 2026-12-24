@@ -7,7 +7,7 @@ fn space_wants_send(
     done: bool,
     server: bool,
     level_limit: u64,
-) -> bool {
+) -> bool noalloc {
     if let None = s.send {
         return false
     }
@@ -39,7 +39,7 @@ fn space_wants_send(
 
 /// A short packet from a rebound port may provide less credit than
 /// BASE_MTU. RFC 9000 §8.2.1 still allows an unpadded PATH_CHALLENGE.
-fn challenge_ready(c: Connection, room: u64) -> bool {
+fn challenge_ready(c: Connection, room: u64) -> bool noalloc {
     !c.early_send && list.len(c.application.challenge_out) > 0 && room >= path_reply_size(c)
 }
 
@@ -51,7 +51,7 @@ fn level_wants_send(
     done: bool,
     server: bool,
     level_limit: u64,
-) -> bool {
+) -> bool noalloc {
     if level == 2 && c.early_send {
         if let Some(_) = c.application.send {
             return level_limit >= 64
@@ -79,7 +79,7 @@ fn level_wants_send(
 
 /// Work a 1-RTT packet carries ahead of a PMTU probe: an owed ACK, PATH_CHALLENGE,
 /// HANDSHAKE_DONE, retransmission or CRYPTO, and the multipath control frames.
-fn probe_waits(c: Connection, done: bool) -> bool {
+fn probe_waits(c: Connection, done: bool) -> bool noalloc {
     (c.application.ack_pending && !c.application.ack_staged)
         || list.len(c.application.challenge_out) > 0
         || done
@@ -845,7 +845,7 @@ fn space_has_immediate_work(
     limit: u64,
     room: u64,
     can_send: bool,
-) -> bool {
+) -> bool noalloc {
     if let None = s.send {
         return false
     }
@@ -871,7 +871,7 @@ fn space_has_immediate_work(
     false
 }
 
-fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool {
+fn has_immediate_work(c: Connection, mtu: u64, dropped_initial: bool) -> bool noalloc {
     if keys_exhausted(c) {
         return true
     }
@@ -1039,7 +1039,7 @@ fn commit_packet(
     dropped_initial
 }
 
-fn next_staged_slot(staged: List[Staged], i: u64, limit: u64) -> u64 {
+fn next_staged_slot(staged: List[Staged], i: u64, limit: u64) -> u64 noalloc {
     if i + 1 < limit {
         if let Packet(slot: next, ..) = staged[i + 1] {
             return next

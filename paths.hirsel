@@ -20,7 +20,7 @@ type Silence: key {
 
 type Verdict: key = Wait | Ask(Silence) | Lend(u32) | Fail
 
-fn silence_from(now: u64, three_pto: u64, size: u64) -> Silence {
+fn silence_from(now: u64, three_pto: u64, size: u64) -> Silence noalloc {
     Silence(
         size: order.min(size, BASE_MTU),
         doubt: deadline_after(now, order.max(PATH_DOUBT_NS, three_pto)),
@@ -275,7 +275,7 @@ fn extra_room(p: ExtraPath) -> u64 noalloc {
 
 /// Path 0 carries no stream data while migration validates its address or while the
 /// route is another path.
-fn route_hold(mut c: Connection) {
+fn route_hold(mut c: Connection) noalloc {
     if c.streams.observer.requested == Some(c.route) {
         c.streams.observer.requested = None
         c.streams.observer.gap = true
@@ -289,7 +289,7 @@ fn route_hold(mut c: Connection) {
 
 /// Stream data takes path `id` from now on. Path 0 starts a new silence when it gets the
 /// route back: what it left unanswered before says nothing of its use now.
-fn take_route(mut c: Connection, id: u32) {
+fn take_route(mut c: Connection, id: u32) noalloc {
     if id == 0 && c.route != 0 {
         c.path0_silence = None
     }
@@ -299,7 +299,7 @@ fn take_route(mut c: Connection, id: u32) {
 
 /// A new authenticated packet arrived on a path. A connection that keeps alive does so on
 /// each validated path, since another path's packets say nothing of it.
-fn path_heard(mut c: Connection, now: u64) {
+fn path_heard(mut c: Connection, now: u64) noalloc {
     let Some(i) = path_index(c, c.rx_path) else {
         return
     }
@@ -315,7 +315,7 @@ fn path_heard(mut c: Connection, now: u64) {
 
 /// The peer acknowledged a datagram of `size` bytes sent on path `id` at `sent`. That ends
 /// the path's silence if nothing larger is out, and a lent route returns.
-fn path_carried(mut c: Connection, id: u32, size: u64, sent: u64) {
+fn path_carried(mut c: Connection, id: u32, size: u64, sent: u64) noalloc {
     let mut silence = c.path0_silence
     let mut at = 0u64
     if id != 0 {
@@ -588,7 +588,7 @@ fn close_path_zero(mut c: Connection) {
 }
 
 /// Nothing that would send on path 0 or wake the connection for it stays owed.
-fn quiet_path_zero(mut c: Connection) {
+fn quiet_path_zero(mut c: Connection) noalloc {
     c.application.ack_pending = false
     c.application.ack_due = None
     c.application.probes = 0
@@ -941,7 +941,7 @@ fn extra_path_challenge(mut c: Connection, data: Bytes) -> bool {
 
 /// §8.2.3: a response echoing a path's outstanding challenge validates that path. It takes
 /// the route when path 0 went before any other path could.
-fn extra_path_response(mut c: Connection, data: Bytes) -> bool {
+fn extra_path_response(mut c: Connection, data: Bytes) -> bool noalloc {
     for i in 0u64 .. list.len(c.paths) {
         if !c.paths[i].validated
             && list.len(c.paths[i].challenge) > 0
@@ -1100,7 +1100,7 @@ fn receive_on_path(
     outcome
 }
 
-fn extra_received(c: Connection, n: u64) -> bool {
+fn extra_received(c: Connection, n: u64) -> bool noalloc {
     let Some(i) = path_index(c, c.rx_path) else {
         return true
     }
@@ -1308,7 +1308,7 @@ fn stage_paths(
     false
 }
 
-fn paths_have_work(c: Connection) -> bool {
+fn paths_have_work(c: Connection) -> bool noalloc {
     for p in c.paths {
         if p.closing != None || !has_path_cid(c, p.id) {
             continue
@@ -1395,7 +1395,7 @@ fn due(at: Option[u64], now: u64) -> bool noalloc {
     }
 }
 
-fn paths_deadline(c: Connection) -> Option[u64] {
+fn paths_deadline(c: Connection) -> Option[u64] noalloc {
     let mut first = path_zero_deadline(c)
     for p in c.paths {
         if let Some(at) = p.closing {
@@ -1415,7 +1415,7 @@ fn paths_deadline(c: Connection) -> Option[u64] {
     first
 }
 
-fn paths_wake(c: Connection) -> Option[u64] {
+fn paths_wake(c: Connection) -> Option[u64] noalloc {
     let mut first: Option[u64] = None
     for p in c.paths {
         if p.closing == None && has_path_cid(c, p.id) {
@@ -1945,7 +1945,11 @@ fn close_open_path(mut c: Connection, path: u32, code: u64, now: u64) -> Result[
 
 /// Send stream data of connection `id` on `path` from now on. The path must be open and,
 /// past path 0, validated.
-pub fn select_route(mut e: Endpoint, id: ConnectionHandle, path: u32) -> Result[(), QuicError] {
+pub fn select_route(
+    mut e: Endpoint,
+    id: ConnectionHandle,
+    path: u32,
+) -> Result[(), QuicError] noalloc {
     let Some(i) = slot_at_mut(mut e, id) else {
         return Error(UnknownConnection)
     }
@@ -1959,7 +1963,7 @@ pub fn select_route(mut e: Endpoint, id: ConnectionHandle, path: u32) -> Result[
     result
 }
 
-fn route_to(mut c: Connection, path: u32) -> Result[(), QuicError] {
+fn route_to(mut c: Connection, path: u32) -> Result[(), QuicError] noalloc {
     if path == 0 {
         if c.path0_closed {
             return Error(Path(UnknownPath))
@@ -2044,7 +2048,7 @@ fn path_frames(mut st: Streams, cap: u64, mut payload: Bytes, mut frames: List[S
     }
 }
 
-fn path_frames_pending(st: Streams) -> bool {
+fn path_frames_pending(st: Streams) -> bool noalloc {
     if nat_pending(st.nat_out) {
         return true
     }
@@ -2059,7 +2063,7 @@ fn path_frames_pending(st: Streams) -> bool {
     }
 }
 
-fn abandon_acked(mut st: Streams, path: u32) {
+fn abandon_acked(mut st: Streams, path: u32) noalloc {
     let mut i = 0u64
     while i < list.len(st.abandons) {
         if st.abandons[i].path == path {
@@ -2070,7 +2074,7 @@ fn abandon_acked(mut st: Streams, path: u32) {
     }
 }
 
-fn abandon_lost(mut st: Streams, path: u32) {
+fn abandon_lost(mut st: Streams, path: u32) noalloc {
     for i in 0u64 .. list.len(st.abandons) {
         if st.abandons[i].path == path {
             st.abandons[i].pending = true

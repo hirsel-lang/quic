@@ -245,10 +245,11 @@ pub fn read_parameters(
 }
 
 fn put_parameter_varint(mut out: Bytes, n: u64) -> Result[(), Error] {
-    match codec.write_varint(mut out, n) {
-        Ok(()) => Ok(()),
-        Error(_) => Error(LocalFailure),
+    if n > codec.MAX_VARINT {
+        return Error(LocalFailure)
     }
+    codec.append_varint(mut out, n)
+    Ok(())
 }
 
 fn parameter(mut out: Bytes, kind: u64, data: Bytes) -> Result[(), Error] {

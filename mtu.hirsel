@@ -3,6 +3,8 @@
 // carried, starting from the base every QUIC path carries.
 /// RFC 9000 §14 and RFC 8899 §5.1.2's BASE_PLPMTU: the 1,200-byte datagram every QUIC path
 /// carries, and RFC 9002 §7.2's max_datagram_size until a probe raises it.
+const PING: u8 = 0x01
+
 const BASE_MTU: u64 = recovery.BASE_MTU
 
 pub type DatagramExpiry: cross = SmoothedRtt | DurationNs(u64)
@@ -138,7 +140,7 @@ fn next_probe(c: Connection, mtu: u64) -> Option[u64] noalloc {
 
 /// Start a fresh search on the current path. A new IP or a black hole returns to the
 /// base size. Port rebinding can retain the size but invalidates outstanding probes.
-fn reset_mtu(mut c: Connection, size: u64) {
+fn reset_mtu(mut c: Connection, size: u64) noalloc {
     c.mtu = base_mtu()
     c.mtu.size = size
     recovery.set_mss(mut c.recovery, size)
@@ -146,7 +148,7 @@ fn reset_mtu(mut c: Connection, size: u64) {
 
 /// Settle the probe in flight against recovery's verdict. Probe loss refutes the
 /// candidate size without contributing to congestion or to the black-hole detector.
-fn settle_mtu_probe(mut c: Connection, now: u64, acked: List[u64], lost: List[u64]) {
+fn settle_mtu_probe(mut c: Connection, now: u64, acked: List[u64], lost: List[u64]) noalloc {
     let Some(n) = c.mtu.probe else {
         return
     }
@@ -180,7 +182,7 @@ fn settle_mtu_probe(mut c: Connection, now: u64, acked: List[u64], lost: List[u6
     }
 }
 
-fn settle_mtu(mut c: Connection, now: u64, index: u64, acked: List[u64], lost: List[u64]) {
+fn settle_mtu(mut c: Connection, now: u64, index: u64, acked: List[u64], lost: List[u64]) noalloc {
     let collapsed = recovery.take_collapse(mut c.recovery)
     if index != recovery.APPLICATION || !c.validated {
         return
@@ -197,7 +199,7 @@ fn settle_mtu(mut c: Connection, now: u64, index: u64, acked: List[u64], lost: L
 
 /// RFC 8899 §5.1.1: when PMTU_RAISE_TIMER expires, re-enter the search above the
 /// validated size without lowering it.
-fn mtu_maintenance(mut c: Connection, now: u64) {
+fn mtu_maintenance(mut c: Connection, now: u64) noalloc {
     let Some(at) = c.mtu.raise_at else {
         return
     }
@@ -310,9 +312,7 @@ fn stage_padded_ping(
         return ProbeHeld
     }
     list.clear(mut payload)
-    if let Error(_) = codec.write_frame(mut payload, Ping, b"") {
-        return ProbeHeld
-    }
+    list.push(mut payload, PING)
     let at = space.crypto_committed
     let Some(
         number,

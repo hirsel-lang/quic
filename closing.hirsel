@@ -118,7 +118,7 @@ fn keep_unread(
     map.insert(mut e.unread, c, Unread(serial: serial, charge: charge, streams: take streams))
 }
 
-fn drop_unread(mut e: Endpoint, c: ConnectionHandle) {
+fn drop_unread(mut e: Endpoint, c: ConnectionHandle) noalloc {
     if let Some(take gone) = map.remove(mut e.unread, c) {
         e.unread_bytes -= gone.charge
     }
@@ -170,7 +170,7 @@ fn read_unread(
 
 /// The record that `h` from `from` belongs to, by its CID or, for an Initial or 0-RTT
 /// packet to a server that never finished its handshake, by the peer's Initial DCID.
-fn closing_route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] {
+fn closing_route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] noalloc {
     if h.destination.len > 20 {
         return None
     }
@@ -482,7 +482,7 @@ fn is_server(c: Connection) -> bool noalloc {
     }
 }
 
-fn closing_serves(e: Endpoint, r: u64) -> bool {
+fn closing_serves(e: Endpoint, r: u64) -> bool noalloc {
     match e.closing[r] {
         Some(record) => record.served,
         None => false,
@@ -592,7 +592,7 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
     }
 }
 
-fn close_committed(mut e: Endpoint, r: u64, serial: u64) {
+fn close_committed(mut e: Endpoint, r: u64, serial: u64) noalloc {
     if let Some(mut record) = e.closing[r] {
         if record.serial == serial {
             record.sent = int.saturating_add(record.sent, list.len(record.wire))

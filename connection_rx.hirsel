@@ -1,6 +1,6 @@
 type FrameEffect = Quiet | ElicitsAck | PeerClose(CloseReason) | Lost(DropReason)
 
-fn received_number(c: Connection, level: packet.Space, n: u64) -> bool {
+fn received_number(c: Connection, level: packet.Space, n: u64) -> bool noalloc {
     match level {
         Initial => n < c.initial.discard_before || covers(c.initial.received, n, n),
         Handshake => n < c.encrypted.discard_before || covers(c.encrypted.received, n, n),
@@ -74,7 +74,7 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
     }
 }
 
-fn advances_over_gap(s: Space, number: u64) -> bool {
+fn advances_over_gap(s: Space, number: u64) -> bool noalloc {
     match s.largest {
         Some(last) => number > last + 1,
         None => number > 0,
@@ -85,7 +85,7 @@ fn advances_over_gap(s: Space, number: u64) -> bool {
 /// with the peer's PTO backed off. Report the gap on a congestion-controlled
 /// PING, never an ACK-only reply (RFC 9000 §13.2.1). Only new packet numbers
 /// 1 through 3 can trigger this, up to RFC 9002 §6.1.1's packet threshold.
-fn note_opening_gap(mut s: Space, number: u64, eliciting: bool) {
+fn note_opening_gap(mut s: Space, number: u64, eliciting: bool) noalloc {
     if list.len(s.received) == 0 || s.received[0].smallest == 0 {
         s.gap_ping = false
     } else if !eliciting && number <= 3 && s.largest == Some(number) {
@@ -143,7 +143,7 @@ fn crypto_frame(mut c: Connection, level: packet.Space, offset: u64, data: Bytes
     }
 }
 
-fn check_ack(c: Connection, level: packet.Space, ranges: List[codec.AckRange]) -> bool {
+fn check_ack(c: Connection, level: packet.Space, ranges: List[codec.AckRange]) -> bool noalloc {
     match level {
         Initial => valid_ack(c.initial, ranges),
         Handshake => valid_ack(c.encrypted, ranges),
@@ -153,7 +153,7 @@ fn check_ack(c: Connection, level: packet.Space, ranges: List[codec.AckRange]) -
 
 /// RFC 9000 §19.3: ACK Delay in units of 2^ack_delay_exponent microseconds, the
 /// exponent the ACK's sender advertised (3 until its parameters arrive).
-fn ack_delay_ns(c: Connection, field: u64) -> u64 {
+fn ack_delay_ns(c: Connection, field: u64) -> u64 noalloc {
     let exponent = match c.params {
         Some(p) => p.ack_delay_exponent,
         None => 3,
@@ -293,7 +293,7 @@ fn apply_frame(
     }
 }
 
-fn codec_failure(e: codec.CodecError) -> ConnectionFailure {
+fn codec_failure(e: codec.CodecError) -> ConnectionFailure noalloc {
     match e {
         FrameEncodingError(t) => Wire(0x07, t),
         ProtocolViolation(t) => Wire(0x0a, t),
@@ -427,6 +427,10 @@ fn apply_packet_with(
         let f = match codec.next_frame(mut r, mut ack_ranges, input) {
             Ok(Some(f)) => f,
             Ok(None) => break,
+            Error(RangeRoom(n)) => {
+                list.reserve(mut ack_ranges, n)
+                continue
+            },
             Error(e) => return Error(codec_failure(e)),
         }
         c.probing_only = c.probing_only && probing_frame(f)

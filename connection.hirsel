@@ -549,7 +549,7 @@ fn three_pto(c: Connection) -> u64 noalloc {
     int.saturating_mul(3, recovery.pto(c.recovery))
 }
 
-fn refresh_idle(mut c: Connection, now: u64) {
+fn refresh_idle(mut c: Connection, now: u64) noalloc {
     let ms = negotiated_idle_ms(c)
     c.deadline = if ms == 0 {
         None
@@ -559,7 +559,7 @@ fn refresh_idle(mut c: Connection, now: u64) {
 }
 
 /// The idle timeout both sides agreed in milliseconds (RFC 9000 §10.1), zero for none.
-fn negotiated_idle_ms(c: Connection) -> u64 {
+fn negotiated_idle_ms(c: Connection) -> u64 noalloc {
     let local: u64 = int.widen(c.transport.max_idle_ms)
     let peer = match c.params {
         Some(p) => p.max_idle_ms,
@@ -574,7 +574,7 @@ fn negotiated_idle_ms(c: Connection) -> u64 {
 
 /// The wait before a keep-alive PING: the configured interval, or a third of a shorter
 /// negotiated idle timeout so a lost PING still leaves a probe time to land.
-fn keep_alive_interval(c: Connection) -> u64 {
+fn keep_alive_interval(c: Connection) -> u64 noalloc {
     let ms = negotiated_idle_ms(c)
     if ms == 0 {
         return c.keep_alive
@@ -586,7 +586,7 @@ fn keep_alive_interval(c: Connection) -> u64 {
 /// An authenticated packet arrived: the path is live, so the keep-alive restarts and any
 /// owed PING is no longer needed. Only a confirmed, open connection keeps alive. While
 /// path 0 is the route, only its own packets show it live.
-fn rearm_keep_alive(mut c: Connection, now: u64) {
+fn rearm_keep_alive(mut c: Connection, now: u64) noalloc {
     if c.rx_path != 0 && c.route == 0 && !c.path0_closed {
         return
     }
@@ -604,7 +604,7 @@ fn rearm_keep_alive(mut c: Connection, now: u64) {
 
 /// The keep-alive is due: owe one PING. It waits for congestion window and pacer room like
 /// other new data, and any ack-eliciting 1-RTT packet sent first pays it.
-fn keep_alive_due(mut c: Connection, now: u64) {
+fn keep_alive_due(mut c: Connection, now: u64) noalloc {
     let Some(at) = c.keep_alive_at else {
         return
     }
@@ -617,12 +617,12 @@ fn keep_alive_due(mut c: Connection, now: u64) {
     }
 }
 
-fn start_closing(mut c: Connection, now: u64, take wire: CloseFrame) {
+fn start_closing(mut c: Connection, now: u64, take wire: CloseFrame) noalloc {
     c.life = Closing(take wire)
     c.deadline = Some(deadline_after(now, three_pto(c)))
 }
 
-fn start_draining(mut c: Connection, now: u64) {
+fn start_draining(mut c: Connection, now: u64) noalloc {
     c.life = Draining
     c.deadline = Some(deadline_after(now, three_pto(c)))
 }
@@ -650,7 +650,7 @@ fn established(c: Connection) -> bool noalloc {
     false
 }
 
-fn space_index(level: packet.Space) -> u64 {
+fn space_index(level: packet.Space) -> u64 noalloc {
     match level {
         Initial => recovery.INITIAL,
         Handshake => recovery.HANDSHAKE,
@@ -724,7 +724,7 @@ fn settle(
 /// RFC 9002 §6.2.2.1: all three copies of the server flight can be lost.
 /// If backoff leaves no more PTO before idle expiry, allow one final
 /// congestion-controlled ClientHello with a base PTO left for the reply.
-fn initial_credit_at(c: Connection) -> Option[u64] {
+fn initial_credit_at(c: Connection) -> Option[u64] noalloc {
     if c.authenticated || c.early_resends != 0 || !open_life(c) {
         return None
     }
@@ -746,7 +746,7 @@ fn initial_credit_at(c: Connection) -> Option[u64] {
 /// RFC 9002 §6.2.4 permits two probes. A ClientHello first seen after
 /// several missing Initials can already be deep into client backoff.
 /// Use both probes before another backoff consumes the peer's idle time.
-fn probe_count(c: Connection) -> u64 {
+fn probe_count(c: Connection) -> u64 noalloc {
     if recovery.pto_count(c.recovery) >= 2 {
         return 2
     }

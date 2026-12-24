@@ -16,7 +16,7 @@ fn write_reset_token(key: Secret[Bytes], id: Bytes, mut out: Bytes) {
 }
 
 /// RFC 9000 §10.3.1: compare a token without leaking where it first differs.
-fn same_token(token: Bytes, tail: Bytes) -> bool {
+fn same_token(token: Bytes, tail: Bytes) -> bool noalloc {
     list.len(token) == 16 && std.hmac.equal(token, tail)
 }
 
@@ -48,7 +48,7 @@ fn forget_reset_peer(mut e: Endpoint, peer: Addr) {
 
 /// The connection whose peer at `from` issued the token in the datagram's last 16
 /// bytes. Every candidate is compared, so the time taken does not say which matched.
-fn matching_reset(e: Endpoint, from: Addr) -> Option[u64] {
+fn matching_reset(e: Endpoint, from: Addr) -> Option[u64] noalloc {
     if list.len(e.tail) != 16 {
         return None
     }

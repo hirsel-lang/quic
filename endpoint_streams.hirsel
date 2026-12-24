@@ -74,7 +74,7 @@ pub fn hold_bidi_credit(
     mut e: Endpoint,
     c: ConnectionHandle,
     s: StreamId,
-) -> Result[(), QuicError] {
+) -> Result[(), QuicError] noalloc {
     let i = stream_slot(mut e, c)?
     let StreamId(id) = s
     if let Some(mut conn) = e.connections[i] {
@@ -142,7 +142,7 @@ pub fn release_bidi_credit(
     Error(UnknownStream)
 }
 
-fn writable_send(st: Streams, id: u64) -> Result[u64, QuicError] {
+fn writable_send(st: Streams, id: u64) -> Result[u64, QuicError] noalloc {
     let Some(i) = find(st, id) else {
         return Error(UnknownStream)
     }
@@ -520,7 +520,7 @@ pub fn read_at_most(
 
 /// Whether connection `c` holds stream data or datagrams that are unsent or unacknowledged.
 /// False once the peer has everything, or for an unknown connection.
-pub fn unacknowledged(e: Endpoint, c: ConnectionHandle) -> bool {
+pub fn unacknowledged(e: Endpoint, c: ConnectionHandle) -> bool noalloc {
     let Some(i) = slot_at(e, c) else {
         return false
     }
@@ -563,7 +563,7 @@ pub fn stream_held(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 noalloc
 }
 
 /// The largest offset received on a stream, read or not (WT-5).
-pub fn received(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 {
+pub fn received(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 noalloc {
     let StreamId(id) = s
     let Some(i) = slot_at(e, c) else {
         if let Some(u) = map.get(e.unread, c) {
@@ -745,7 +745,7 @@ pub fn release_gate(
     c: ConnectionHandle,
     at: u64,
     grant: u64,
-) -> Result[(), QuicError] {
+) -> Result[(), QuicError] noalloc {
     let Some(i) = slot_at_mut(mut e, c) else {
         return Error(UnknownConnection)
     }
@@ -757,7 +757,7 @@ pub fn release_gate(
 }
 
 /// The unspent grant of `c`'s release gate; None when no gate was set.
-pub fn release_grant(e: Endpoint, c: ConnectionHandle) -> Option[u64] {
+pub fn release_grant(e: Endpoint, c: ConnectionHandle) -> Option[u64] noalloc {
     let i = slot_at(e, c)?
     if let Some(conn) = e.connections[i] {
         if let Some(g) = conn.streams.gate {

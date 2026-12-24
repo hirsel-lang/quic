@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.0
+
+- The writers of `quic.codec` put frames and packet headers only into room the output already has. A writer without enough room answers `Bounds` and leaves the output as it was. Before, it grew the output. `codec.append_varint` still grows it.
+- `codec.next_frame` no longer grows the list for ACK ranges. When the list is too small, it answers `RangeRoom(n)` and the reader stays on the frame: reserve room for `n` ranges and read again. `RangeRoom` replaces `NoCapacity`.
+- The compiler now checks as `noalloc` the frame and header codec and 132 more functions on the packet, stream, recovery and timer paths.
+
 ## 2.0.1
 
 - A full handshake over HTTP/3 allocates 549 blocks on the server, down from 655. Connection ids, reset tokens and numeric transport parameters are written into buffers that are kept or already there.

@@ -221,7 +221,7 @@ fn turn_for(
 
 /// With nothing in flight no acknowledgement will come to end a turn nobody uses, so the next
 /// timeout passes it on.
-fn expire_unused(mut st: Streams) {
+fn expire_unused(mut st: Streams) noalloc {
     if st.held == 0 && !list.is_empty(st.waiting_writers) && !list.is_empty(st.grants) {
         st.writers_due = true
         st.grants_used = true

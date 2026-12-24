@@ -114,12 +114,13 @@ pkg fn skip_to(mut reader: FrameReader, at: u64) noalloc {
 
 /// Read one frame with absolute offsets into input. A refusal leaves the reader at the
 /// offending frame and `ack_ranges` at its entry length. Discard the packet on error.
-/// An Ack frame's ranges, largest first, are appended to `ack_ranges`.
+/// An Ack frame's ranges, largest first, are appended to `ack_ranges`, which never grows:
+/// `RangeRoom(n)` asks for room for `n` more. Reserve it and read the same frame again.
 pub fn next_frame(
     mut reader: FrameReader,
     mut ack_ranges: List[AckRange],
     input: Bytes,
-) -> Result[Option[Frame], CodecError] {
+) -> Result[Option[Frame], CodecError] noalloc {
     if reader.next == reader.end {
         return Ok(None)
     }
@@ -151,7 +152,7 @@ pub fn next_frame(
         Error(e) => {
             list.truncate(mut ack_ranges, mark)
             match e {
-                NoCapacity(n) => Error(NoCapacity(n)),
+                RangeRoom(n) => Error(RangeRoom(n)),
                 _ => Error(FrameEncodingError(t)),
             }
         },
@@ -182,7 +183,7 @@ fn frame_body(
     end: u64,
     t: u64,
     mut ack_ranges: List[AckRange],
-) -> Result[Frame, CodecError] {
+) -> Result[Frame, CodecError] noalloc {
     match t {
         0x00 => {
             let start = bitpack.position(c)
@@ -325,7 +326,7 @@ fn read_ack_into(
     end: u64,
     has_ecn: bool,
     mut ranges: List[AckRange],
-) -> Result[AckFields, CodecError] {
+) -> Result[AckFields, CodecError] noalloc {
     let mut largest = take_varint(mut c)?
     let delay = take_varint(mut c)?
     let count = take_varint(mut c)?
@@ -333,11 +334,11 @@ fn read_ack_into(
     if first > largest || count > (end - bitpack.position(c)) / 2 {
         return Error(InvalidValue)
     }
-    if let Error(e) = list.try_reserve(mut ranges, count + 1) {
-        return Error(NoCapacity(e))
+    if list.capacity(ranges) - list.len(ranges) < count + 1 {
+        return Error(RangeRoom(count + 1))
     }
     let mut smallest = largest - first
-    list.push(mut ranges, AckRange(smallest: smallest, largest: largest))
+    let _ = list.push_within(mut ranges, AckRange(smallest: smallest, largest: largest))
     for _ in 0u64 .. count {
         let gap = take_varint(mut c)?
         let span = take_varint(mut c)?
@@ -349,7 +350,7 @@ fn read_ack_into(
             return Error(InvalidValue)
         }
         smallest = largest - span
-        list.push(mut ranges, AckRange(smallest: smallest, largest: largest))
+        let _ = list.push_within(mut ranges, AckRange(smallest: smallest, largest: largest))
     }
     let ecn = if has_ecn {
         let ect0 = take_varint(mut c)?

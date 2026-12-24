@@ -253,16 +253,26 @@ fn packet_number_len(n: Number) -> Result[u64, CodecError] noalloc {
     Ok(size)
 }
 
-fn write_cid(id: Bytes, mut out: Bytes) {
-    list.push(mut out, int.narrow(list.len(id)))
-    list.append(mut out, id)
+fn write_cid(id: Bytes, mut out: Bytes) -> bool noalloc {
+    list.push_within(mut out, int.narrow(list.len(id))) && bytebuf.append_within(mut out, id)
 }
 
-fn write_long(first: u8, version: u32, destination: Bytes, source: Bytes, mut out: Bytes) {
-    list.push(mut out, first)
-    list.put_word_be(mut out, version)
-    write_cid(destination, mut out)
-    write_cid(source, mut out)
+fn write_long(
+    first: u8,
+    version: u32,
+    destination: Bytes,
+    source: Bytes,
+    mut out: Bytes,
+) -> bool noalloc {
+    list.push_within(mut out, first)
+        && put_uint(mut out, int.widen(version), 4)
+        && write_cid(destination, mut out)
+        && write_cid(source, mut out)
+}
+
+/// Refuses with `Bounds` when `out` has no room for `n` more bytes. No header writer grows it.
+fn need(out: Bytes, n: u64) -> Result[(), CodecError] noalloc {
+    roomy(list.capacity(out) - list.len(out) >= n)
 }
 
 /// Writes through the packet number. payload_len includes the AEAD tag that will follow.
@@ -274,7 +284,7 @@ pub fn write_long_header(
     token: Bytes,
     n: Number,
     payload_len: u64,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     let bits = match kind {
         Initial => 0xc0u8,
         ZeroRtt => 0xd0u8,
@@ -297,8 +307,8 @@ pub fn write_long_header(
     } else {
         0
     }
-    reserve(
-        mut out,
+    need(
+        out,
         7
             + list.len(destination)
             + list.len(source)
@@ -306,14 +316,13 @@ pub fn write_long_header(
             + varint_len(payload_len + len)
             + len,
     )?
-    write_long(bits | (n.size - 1), 1, destination, source, mut out)
+    let _ = write_long(bits | (n.size - 1), 1, destination, source, mut out)
     if kind == Initial {
         write_varint(mut out, token_len)?
-        list.append(mut out, token)
+        let _ = bytebuf.append_within(mut out, token)
     }
     write_varint(mut out, payload_len + len)?
-    put_uint(mut out, n.truncated, len)
-    Ok(())
+    roomy(put_uint(mut out, n.truncated, len))
 }
 
 pub fn write_short_header(
@@ -322,7 +331,7 @@ pub fn write_short_header(
     spin: bool,
     key_phase: bool,
     n: Number,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     if list.len(destination) > 20 {
         return Error(ConnectionIdLength)
     }
@@ -337,11 +346,10 @@ pub fn write_short_header(
     } else {
         0u8
     }
-    reserve(mut out, 1 + list.len(destination) + len)?
-    list.push(mut out, 0x40 | spin_bit | phase_bit | (n.size - 1))
-    list.append(mut out, destination)
-    put_uint(mut out, n.truncated, len)
-    Ok(())
+    need(out, 1 + list.len(destination) + len)?
+    let _ = list.push_within(mut out, 0x40 | spin_bit | phase_bit | (n.size - 1))
+    let _ = bytebuf.append_within(mut out, destination)
+    roomy(put_uint(mut out, n.truncated, len))
 }
 
 /// Writes the Retry packet before the integrity tag. The caller supplies the tag (RFC 9001 §5.8).
@@ -350,17 +358,17 @@ pub fn write_retry_prefix(
     destination: Bytes,
     source: Bytes,
     token: Bytes,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     if list.len(destination) > 20 || list.len(source) > 20 {
         return Error(ConnectionIdLength)
     }
     if list.len(token) == 0 {
         return Error(RetryToken)
     }
-    reserve(mut out, 7 + list.len(destination) + list.len(source) + list.len(token))?
-    write_long(0xf0, 1, destination, source, mut out)
-    list.append(mut out, token)
-    Ok(())
+    need(out, 7 + list.len(destination) + list.len(source) + list.len(token))?
+    roomy(
+        write_long(0xf0, 1, destination, source, mut out) && bytebuf.append_within(mut out, token),
+    )
 }
 
 pub fn write_negotiation(
@@ -368,7 +376,7 @@ pub fn write_negotiation(
     destination: Bytes,
     source: Bytes,
     versions: List[u32],
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     if list.len(destination) > 255 || list.len(source) > 255 {
         return Error(ConnectionIdLength)
     }
@@ -380,10 +388,10 @@ pub fn write_negotiation(
     if count > (0xffffffffffffffff - fixed) / 4 {
         return Error(VersionList)
     }
-    reserve(mut out, fixed + count * 4)?
-    write_long(0xc0, 0, destination, source, mut out)
+    need(out, fixed + count * 4)?
+    let _ = write_long(0xc0, 0, destination, source, mut out)
     for version in versions {
-        list.put_word_be(mut out, version)
+        let _ = put_uint(mut out, int.widen(version), 4)
     }
     Ok(())
 }

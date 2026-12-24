@@ -176,6 +176,10 @@ fn describe_frames(input: Bytes, at: u64, end: u64, kind: codec.PacketKind) -> L
         let f = match codec.next_frame(mut r, mut ranges, input) {
             Ok(Some(f)) => f,
             Ok(None) => break,
+            Error(RangeRoom(n)) => {
+                list.reserve(mut ranges, n)
+                continue
+            },
             Error(_) => {
                 list.push(mut frames, Malformed(at: here))
                 break

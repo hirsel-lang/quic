@@ -25,9 +25,9 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
-        ("hirsel.ai/quic@2", LockRow(
+        ("hirsel.ai/quic@3", LockRow(
             kind: Member(
-                version: "2.0.1",
+                version: "3.0.0",
                 dir: ".",
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/multipath@1", "hirsel.ai/path_keys@1", "std@1"],
@@ -44,14 +44,14 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "interop",
             ),
-            edges: ["hirsel.ai/quic@2", "std@1"],
+            edges: ["hirsel.ai/quic@3", "std@1"],
         )),
         ("local/quic_qns@1", LockRow(
             kind: Member(
                 version: "1.0.0",
                 dir: "qns",
             ),
-            edges: ["hirsel.ai/quic@2", "std@1"],
+            edges: ["hirsel.ai/quic@3", "std@1"],
         )),
         ("std@1", LockRow(
             kind: Toolchain,

@@ -1,5 +1,5 @@
 /// RFC 9000 §19.8's type byte for a received STREAM frame, for the close's frame field.
-fn stream_frame_type(offset: u64, fin: bool, explicit_len: bool) -> u64 {
+fn stream_frame_type(offset: u64, fin: bool, explicit_len: bool) -> u64 noalloc {
     let mut t = 0x08u64
     if offset != 0 {
         t = t | 0x04
@@ -328,7 +328,7 @@ fn receive_max_data(mut st: Streams, limit: u64) {
     credit_returned(mut st)
 }
 
-fn receive_max_streams(mut st: Streams, bidi: bool, limit: u64) {
+fn receive_max_streams(mut st: Streams, bidi: bool, limit: u64) noalloc {
     if bidi {
         if limit > st.local_bidi_limit {
             st.local_bidi_limit = limit

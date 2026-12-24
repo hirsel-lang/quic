@@ -1,19 +1,22 @@
-fn write_data(input: Bytes, s: Span, explicit_len: bool, mut out: Bytes) -> Result[(), CodecError] {
+fn write_data(
+    input: Bytes,
+    s: Span,
+    explicit_len: bool,
+    mut out: Bytes,
+) -> Result[(), CodecError] noalloc {
     if s.at > list.len(input) || s.len > list.len(input) - s.at {
         return Error(Bounds)
     }
     if explicit_len {
         write_varint(mut out, s.len)?
     }
-    reserve(mut out, s.len)?
-    list.append(mut out, list.slice(input, s.at, s.at + s.len))
-    Ok(())
+    roomy(bytebuf.append_within(mut out, list.slice(input, s.at, s.at + s.len)))
 }
 
 /// Appends a frame. Data ranges refer to input. STREAM and DATAGRAM without a length
 /// must be last in the packet. write_ack_ranges writes Ack frames; here they are InvalidValue.
-/// On refusal, the previously written bytes are preserved.
-pub fn write_frame(mut out: Bytes, f: Frame, input: Bytes) -> Result[(), CodecError] {
+/// `out` never grows: a frame past its room is refused with `Bounds`. A refusal writes nothing.
+pub fn write_frame(mut out: Bytes, f: Frame, input: Bytes) -> Result[(), CodecError] noalloc {
     let mark = list.len(out)
     match put_frame(f, input, mut out) {
         Ok(()) => Ok(()),
@@ -24,17 +27,13 @@ pub fn write_frame(mut out: Bytes, f: Frame, input: Bytes) -> Result[(), CodecEr
     }
 }
 
-fn put_frame(f: Frame, input: Bytes, mut out: Bytes) -> Result[(), CodecError] {
+fn put_frame(f: Frame, input: Bytes, mut out: Bytes) -> Result[(), CodecError] noalloc {
     match f {
         Padding(n) => {
             if n == 0 {
                 return Error(InvalidValue)
             }
-            reserve(mut out, n)?
-            for _ in 0u64 .. n {
-                list.push(mut out, 0)
-            }
-            Ok(())
+            roomy(list.fill_within(mut out, n, 0u8))
         },
         Ping => write_varint(mut out, 0x01),
         Ack(_) => Error(InvalidValue),
@@ -155,7 +154,7 @@ fn put_frame(f: Frame, input: Bytes, mut out: Bytes) -> Result[(), CodecError] {
     }
 }
 
-fn write_path(t: u64, input: Bytes, data: Span, mut out: Bytes) -> Result[(), CodecError] {
+fn write_path(t: u64, input: Bytes, data: Span, mut out: Bytes) -> Result[(), CodecError] noalloc {
     if data.len != 8 {
         return Error(InvalidValue)
     }
@@ -169,14 +168,19 @@ fn write_reset(
     code: u64,
     final_size: u64,
     mut out: Bytes,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     write_varint(mut out, t)?
     write_varint(mut out, stream)?
     write_varint(mut out, code)?
     write_varint(mut out, final_size)
 }
 
-fn write_stream_limit(t: u64, bidi: bool, limit: u64, mut out: Bytes) -> Result[(), CodecError] {
+fn write_stream_limit(
+    t: u64,
+    bidi: bool,
+    limit: u64,
+    mut out: Bytes,
+) -> Result[(), CodecError] noalloc {
     let n = stream_limit(limit)?
     write_varint(
         mut out,
@@ -189,14 +193,14 @@ fn write_stream_limit(t: u64, bidi: bool, limit: u64, mut out: Bytes) -> Result[
     write_varint(mut out, n)
 }
 
-/// Write an ACK frame from descending ranges in at most `max_bytes`. A refusal writes nothing.
+/// Write an ACK frame from descending ranges in at most `max_bytes` and the room of `out`. A refusal writes nothing.
 pub fn write_ack_ranges(
     mut out: Bytes,
     delay: u64,
     ranges: List[AckRange],
     ecn: Option[EcnCounts],
     max_bytes: u64,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     let mark = list.len(out)
     match put_ack_ranges(delay, ranges, ecn, int.saturating_add(mark, max_bytes), mut out) {
         Ok(()) => Ok(()),
@@ -208,7 +212,7 @@ pub fn write_ack_ranges(
 }
 
 /// Appends a varint that must end by `end`.
-fn put_by(mut out: Bytes, n: u64, end: u64) -> Result[(), CodecError] {
+fn put_by(mut out: Bytes, n: u64, end: u64) -> Result[(), CodecError] noalloc {
     if n <= MAX_VARINT && list.len(out) + varint_len(n) > end {
         return Error(Bounds)
     }
@@ -221,7 +225,7 @@ fn put_ack_ranges(
     ecn: Option[EcnCounts],
     end: u64,
     mut out: Bytes,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     let count = list.len(ranges)
     if count == 0 {
         return Error(InvalidValue)
@@ -266,7 +270,7 @@ pub fn write_new_cid(
     retire_prior_to: u64,
     id: Bytes,
     reset_token: Bytes,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     let id_len = list.len(id)
     if retire_prior_to > sequence || id_len < 1 || id_len > 20 || list.len(reset_token) != 16 {
         return Error(InvalidValue)
@@ -287,13 +291,10 @@ fn put_new_cid(
     id: Bytes,
     reset_token: Bytes,
     mut out: Bytes,
-) -> Result[(), CodecError] {
+) -> Result[(), CodecError] noalloc {
     write_varint(mut out, 0x18)?
     write_varint(mut out, sequence)?
     write_varint(mut out, retire_prior_to)?
     write_varint(mut out, list.len(id))?
-    reserve(mut out, list.len(id) + 16)?
-    list.append(mut out, id)
-    list.append(mut out, reset_token)
-    Ok(())
+    roomy(bytebuf.append_within(mut out, id) && bytebuf.append_within(mut out, reset_token))
 }

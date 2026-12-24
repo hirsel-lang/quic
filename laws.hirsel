@@ -8,7 +8,7 @@ fn varint_vector(wire: Bytes, canonical: Bytes, expected: u64) {
     if decoded != expected || at != list.len(wire) {
         fail("RFC 9000 varint decode")
     }
-    let mut out: Bytes = list.new()
+    let mut out: Bytes = list.with_capacity(8)
     result.unwrap(codec.write_varint(mut out, expected))
     if out != canonical {
         fail("RFC 9000 varint encode")
@@ -52,7 +52,8 @@ fn varint_and_packet_number_vectors() -> Result[(), ()] {
     if at != 1 {
         fail("truncated varint advanced the cursor")
     }
-    let mut out = b"a"
+    let mut out: Bytes = list.with_capacity(16)
+    list.push(mut out, 97)
     if let Error(VarintOverflow) = codec.write_varint(mut out, 0x4000000000000000) {} else {
         fail("varint accepted 2^62")
     }
@@ -145,7 +146,7 @@ fn check_headers() {
         || short_open.number != codec.Number(truncated: 0xdead, size: 2) {
         fail("short header consumes the datagram tail")
     }
-    let mut out: Bytes = list.new()
+    let mut out: Bytes = list.with_capacity(64)
     result
         .unwrap(codec.write_long_header(
         mut out,
@@ -226,7 +227,7 @@ fn check_unnumbered() {
         || at != 27 {
         fail("Retry token and integrity tag")
     }
-    let mut out: Bytes = list.new()
+    let mut out: Bytes = list.with_capacity(64)
     result.unwrap(codec.write_retry_prefix(mut out, b"\xaa", b"\xbb", b"tt"))
     if out != b"\xf0\x00\x00\x00\x01\x01\xaa\x01\xbbtt" {
         fail("Retry prefix encoding")
@@ -251,18 +252,34 @@ fn read_frame(
     mut r: codec.FrameReader,
     input: Bytes,
 ) -> Result[Option[codec.Frame], codec.CodecError] {
-    let mut ranges: List[codec.AckRange] = list.new()
+    let mut ranges: List[codec.AckRange] = list.with_capacity(list.len(input))
     codec.next_frame(mut r, mut ranges, input)
 }
 
-/// next_frame, with ranges holding the ranges of this frame alone.
+/// next_frame, with ranges holding the ranges of this frame alone. A list without room for
+/// them is asked for exactly the missing room, and the same frame is then read again.
 fn read_ranges(
     mut r: codec.FrameReader,
     mut ranges: List[codec.AckRange],
     input: Bytes,
 ) -> Result[Option[codec.Frame], codec.CodecError] {
     list.clear(mut ranges)
-    codec.next_frame(mut r, mut ranges, input)
+    let at = r
+    let left = codec.frame_position(r)
+    let Error(RangeRoom(n)) = codec.next_frame(mut r, mut ranges, input) else {
+        r = at
+        list.clear(mut ranges)
+        return codec.next_frame(mut r, mut ranges, input)
+    }
+    if list.len(ranges) != 0 || n <= list.capacity(ranges) || codec.frame_position(r) != left {
+        fail("a refused ACK moved its reader")
+    }
+    list.reserve(mut ranges, n)
+    let read = codec.next_frame(mut r, mut ranges, input)
+    if let Ok(_) = read {
+        assert(list.len(ranges) == n)
+    }
+    read
 }
 
 /// Writes a frame as next_frame gave it, with an Ack frame's ranges beside it.
@@ -276,6 +293,72 @@ fn write_any(
         return codec.write_ack_ranges(mut out, a.delay, ranges, a.ecn, codec.MAX_VARINT)
     }
     codec.write_frame(mut out, f, input)
+}
+
+const WRITERS: u64 = 17
+
+fn write_case(k: u64, mut out: Bytes) -> Result[(), codec.CodecError] {
+    let n = codec.Number(truncated: 0x1234, size: 2)
+    let cid = b"\xaa\xbb\xcc\xdd"
+    let data = b"0123456789abcdef"
+    let ranges: List[
+        codec.AckRange,
+    ] = [codec.AckRange(smallest: 90, largest: 100), codec.AckRange(smallest: 2, largest: 70)]
+    let ecn = Some(codec.EcnCounts(ect0: 1, ect1: 70, ce: 0x4000))
+    match k {
+        0 => codec.write_varint(mut out, 37),
+        1 => codec.write_varint(mut out, 15293),
+        2 => codec.write_varint(mut out, 494878333),
+        3 => codec.write_varint(mut out, codec.MAX_VARINT),
+        4 => codec.write_long_header(mut out, Initial, cid, cid, data, n, 1200),
+        5 => codec.write_long_header(mut out, Handshake, cid, b"", b"", n, 20),
+        6 => codec.write_short_header(mut out, cid, true, true, n),
+        7 => codec.write_retry_prefix(mut out, cid, cid, data),
+        8 => codec.write_negotiation(mut out, cid, cid, [1, 0x6b3343cf]),
+        9 => codec.write_ack_ranges(mut out, 300, ranges, ecn, codec.MAX_VARINT),
+        10 => codec.write_new_cid(mut out, 3, 1, cid, data),
+        11 => codec.write_frame(mut out, Padding(9), b""),
+        12 => codec.write_frame(mut out, Crypto(offset: 70, data: span(1, 9)), data),
+        13 => codec.write_frame(
+            mut out,
+            Stream(stream: 4, offset: 99, fin: true, explicit_len: true, data: span(0, 16)),
+            data,
+        ),
+        14 => codec.write_frame(
+            mut out,
+            TransportClose(code: 7, frame_type: 6, reason: span(0, 5)),
+            data,
+        ),
+        15 => codec.write_frame(mut out, PathResponse(span(2, 8)), data),
+        _ => codec.write_frame(mut out, Datagram(explicit_len: true, data: span(0, 16)), data),
+    }
+}
+
+/// bug: a writer that runs out of room grows the packet, or leaves half a frame in it.
+/// oracle: the same bytes written with room to spare; a refusal keeps bytes and capacity.
+@test
+fn writers_keep_to_their_room() {
+    for k in 0u64 .. WRITERS {
+        let mut whole: Bytes = list.with_capacity(256)
+        result.unwrap(write_case(k, mut whole))
+        let len = list.len(whole)
+        for room in 0u64 .. len + 1 {
+            let mut out: Bytes = list.with_capacity(256)
+            let before = list.capacity(out) - room
+            list.fill(mut out, before, 7)
+            let answer = write_case(k, mut out)
+            assert(list.capacity(out) == before + room)
+            if room < len {
+                let Error(Bounds) = answer else {
+                    fail("a writer past its room")
+                }
+                assert(list.len(out) == before)
+            } else {
+                result.unwrap(answer)
+                assert(list.slice(out, before, before + len) == whole)
+            }
+        }
+    }
 }
 
 fn expect_frame(wire: Bytes, expected: codec.Frame) {
@@ -293,7 +376,7 @@ fn expect_ack(wire: Bytes, expected: codec.Frame, ranges: List[codec.AckRange]) 
         || result.unwrap(read_ranges(mut r, mut read, wire)) != None {
         fail("decoded frame fields or length")
     }
-    let mut out: Bytes = list.new()
+    let mut out: Bytes = list.with_capacity(list.len(wire))
     result.unwrap(write_any(mut out, expected, ranges, wire))
     if out != wire {
         fail("frame encoding differs from hand-derived bytes")
@@ -302,14 +385,15 @@ fn expect_ack(wire: Bytes, expected: codec.Frame, ranges: List[codec.AckRange]) 
         return
     }
     for room in 0u64 .. list.len(wire) {
-        let mut short: Bytes = [7]
+        let mut short: Bytes = list.with_capacity(1 + list.len(wire))
+        list.push(mut short, 7)
         let refused = codec.write_ack_ranges(mut short, a.delay, ranges, a.ecn, room)
         let Error(Bounds) = refused else {
             fail("an ACK longer than its room")
         }
         assert(short == b"\x07")
     }
-    let mut exact: Bytes = list.new()
+    let mut exact: Bytes = list.with_capacity(list.len(wire))
     result.unwrap(codec.write_ack_ranges(mut exact, a.delay, ranges, a.ecn, list.len(wire)))
     assert(exact == wire)
 }
@@ -500,7 +584,8 @@ fn frame_refusals() -> Result[(), ()] {
     if let Error(ProtocolViolation(0)) = codec.frames(b"", span(0, 0), OneRtt, 1200) {} else {
         fail("empty authenticated packet")
     }
-    let mut out = b"x"
+    let mut out: Bytes = list.with_capacity(16)
+    list.push(mut out, 120)
     if let Error(
         VarintOverflow,
     ) = codec.write_frame(mut out, MaxData(0x4000000000000000), b"") {} else {
@@ -540,7 +625,7 @@ fn quic_wire_gen() -> std.prop.Gen[Bytes] {
         mut arms,
         std.prop.make(
             fn(mut src: std.prop.Source) -> Bytes {
-                let mut out: Bytes = list.new()
+                let mut out: Bytes = list.with_capacity(128)
                 let ftype: u64 = match std.prop.below(mut src, 12) {
                     0 => 0x00u64,
                     1 => 0x01u64,
@@ -573,7 +658,7 @@ fn quic_wire_gen() -> std.prop.Gen[Bytes] {
         mut arms,
         std.prop.make(
             fn(mut src: std.prop.Source) -> Bytes {
-                let mut out: Bytes = list.new()
+                let mut out: Bytes = list.with_capacity(256)
                 let first: u8 = match std.prop.below(mut src, 6) {
                     0 => 0xc0u8 | int.narrow(std.prop.below(mut src, 4)),
                     1 => 0xd0u8 | int.narrow(std.prop.below(mut src, 4)),

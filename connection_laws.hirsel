@@ -483,7 +483,7 @@ fn listening_dialer_is_a_client() -> Result[(), ()] {
     let initial = result.unwrap(codec.read_header(wire, mut at, first_at + first_len, 0))
     let mut versions: List[u32] = list.with_capacity(1)
     list.push(mut versions, 0x1a2a3a4a)
-    let mut vn: Bytes = list.new()
+    let mut vn: Bytes = list.with_capacity(64)
     result
         .unwrap(codec.write_negotiation(
         mut vn,

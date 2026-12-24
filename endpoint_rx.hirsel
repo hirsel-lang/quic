@@ -2,7 +2,7 @@ fn span(input: Bytes, r: codec.Span) -> Bytes {
     clone(list.slice(input, r.at, r.at + r.len))
 }
 
-fn route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] {
+fn route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] noalloc {
     // RFC 8999 allows longer CIDs in Version Negotiation. No local route can match.
     if h.destination.len > 20 {
         return None
@@ -19,14 +19,14 @@ fn route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Option[u64] {
     None
 }
 
-fn serves(e: Endpoint, i: u64) -> bool {
+fn serves(e: Endpoint, i: u64) -> bool noalloc {
     match e.connections[i] {
         Some(c) => is_server(c),
         None => false,
     }
 }
 
-fn can_queue_reply(e: Endpoint) -> bool {
+fn can_queue_reply(e: Endpoint) -> bool noalloc {
     list.len(e.stateless) < order.max(1u64, int.widen(e.config.limits.connections))
 }
 
@@ -581,7 +581,7 @@ fn admit(
     }
 }
 
-fn header_drop(err: codec.CodecError) -> DropReason {
+fn header_drop(err: codec.CodecError) -> DropReason noalloc {
     match err {
         DatagramTooShort => DatagramTooShort,
         SmallUnsupportedVersion => SmallUnsupportedVersion,

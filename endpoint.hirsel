@@ -50,7 +50,7 @@ fn heap_before(a: HeapEntry, b: HeapEntry) -> bool noalloc {
     a.at < b.at || (a.at == b.at && a.slot < b.slot)
 }
 
-fn heap_swap(mut h: DeadlineHeap, i: u64, j: u64) {
+fn heap_swap(mut h: DeadlineHeap, i: u64, j: u64) noalloc {
     let a = h.entries[i]
     let b = h.entries[j]
     h.entries[i] = b
@@ -59,7 +59,7 @@ fn heap_swap(mut h: DeadlineHeap, i: u64, j: u64) {
     h.pos[a.slot] = j
 }
 
-fn heap_sift_up(mut h: DeadlineHeap, start: u64) -> u64 {
+fn heap_sift_up(mut h: DeadlineHeap, start: u64) -> u64 noalloc {
     let mut i = start
     while i > 0 {
         let parent = (i - 1) / 2
@@ -72,7 +72,7 @@ fn heap_sift_up(mut h: DeadlineHeap, start: u64) -> u64 {
     i
 }
 
-fn heap_sift_down(mut h: DeadlineHeap, start: u64) {
+fn heap_sift_down(mut h: DeadlineHeap, start: u64) noalloc {
     let mut i = start
     let n = list.len(h.entries)
     while true {
@@ -93,7 +93,7 @@ fn heap_sift_down(mut h: DeadlineHeap, start: u64) {
     }
 }
 
-fn heap_remove(mut h: DeadlineHeap, slot: u64) {
+fn heap_remove(mut h: DeadlineHeap, slot: u64) noalloc {
     if slot >= list.len(h.pos) {
         return
     }
@@ -398,7 +398,7 @@ pub fn stream_visits(e: Endpoint, c: ConnectionHandle) -> u64 noalloc {
     0
 }
 
-fn enqueue_ready(mut e: Endpoint, slot: u64) {
+fn enqueue_ready(mut e: Endpoint, slot: u64) noalloc {
     if slot >= list.len(e.connections) || e.in_ready[slot] {
         return
     }
@@ -417,7 +417,7 @@ fn enqueue_ready(mut e: Endpoint, slot: u64) {
     e.ready_len += 1
 }
 
-fn enqueue_ready_front(mut e: Endpoint, slot: u64) {
+fn enqueue_ready_front(mut e: Endpoint, slot: u64) noalloc {
     if slot >= list.len(e.connections) || e.in_ready[slot] {
         return
     }
@@ -436,7 +436,7 @@ fn enqueue_ready_front(mut e: Endpoint, slot: u64) {
     e.ready_len += 1
 }
 
-fn pop_ready(mut e: Endpoint) -> Option[u64] {
+fn pop_ready(mut e: Endpoint) -> Option[u64] noalloc {
     let slot = e.ready_head
     if slot == NO_SLOT {
         return None
@@ -455,7 +455,7 @@ fn pop_ready(mut e: Endpoint) -> Option[u64] {
     Some(slot)
 }
 
-fn ready_remove(mut e: Endpoint, slot: u64) {
+fn ready_remove(mut e: Endpoint, slot: u64) noalloc {
     if slot >= list.len(e.in_ready) || !e.in_ready[slot] {
         return
     }
@@ -481,7 +481,7 @@ fn has_ready_work(e: Endpoint) -> bool noalloc {
     e.ready_len > 0 || list.len(e.stateless) > 0
 }
 
-fn timeout_deadline(c: Connection) -> Option[u64] {
+fn timeout_deadline(c: Connection) -> Option[u64] noalloc {
     let mut first = c.deadline
     if c.streams.writers_due {
         return Some(0)
@@ -493,7 +493,7 @@ fn timeout_deadline(c: Connection) -> Option[u64] {
     earliest(first, paths_deadline(c))
 }
 
-fn wake_deadline(c: Connection) -> Option[u64] {
+fn wake_deadline(c: Connection) -> Option[u64] noalloc {
     if amplification_blocked(c) {
         return paths_wake(c)
     }
@@ -1223,7 +1223,7 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
     expire_records(mut e, now)
 }
 
-fn expired(connection: Option[Box[Connection]], now: u64) -> bool {
+fn expired(connection: Option[Box[Connection]], now: u64) -> bool noalloc {
     if let Some(c) = connection {
         if let Some(deadline) = c.deadline {
             return now >= deadline
