@@ -50,6 +50,14 @@ def both_sides(cell, keys=None):
         return [], []
 
 
+def both_sides_decrypted(cell, key_log):
+    # tshark's AppArmor profile keeps it out of hidden directories, so the key log is copied.
+    with tempfile.NamedTemporaryFile(dir='/tmp', suffix='.pcap') as keys:
+        keys.write(text_of(cell / 'server' / key_log).encode())
+        keys.flush()
+        return both_sides(cell, keys.name)
+
+
 def text_of(path):
     try:
         return path.read_text(errors='replace')
@@ -57,9 +65,9 @@ def text_of(path):
         return ''
 
 
-def only_error_is_idle_timeout(cell):
+def only_error_is(cell, error):
     log = text_of(cell / 'client' / 'client.log').split('\n')
-    return [line for line in log if line and line != 'connected'] == ['closed early: idle timeout']
+    return [line for line in log if line and line != 'connected'] == [f'closed early: {error}']
 
 
 def rebinds(cell):
@@ -70,7 +78,7 @@ def rebinds(cell):
 def server_stopped_answering_initials(cell):
     """True when the client's last handshake idled out although its Initial packets reached the
     server intact: the server lost its ServerHello, then sent only Handshake packets."""
-    if not only_error_is_idle_timeout(cell):
+    if not only_error_is(cell, 'idle timeout'):
         return False
     left, right = both_sides(cell)
     offered = [d for d in left if d.destination == PORT and d.types == [INITIAL] and CRYPTO in d.frames]
@@ -102,13 +110,9 @@ def server_stopped_answering_initials(cell):
 def server_lost_its_only_path_check(cell):
     """True when the transfer idled out because the server's one PATH_CHALLENGE to the client's
     new address was dropped, and it went back to an address that no longer reaches the client."""
-    if not only_error_is_idle_timeout(cell):
+    if not only_error_is(cell, 'idle timeout'):
         return False
-    # tshark's AppArmor profile keeps it out of hidden directories, so the key log is copied.
-    with tempfile.NamedTemporaryFile(dir='/tmp', suffix='.pcap') as keys:
-        keys.write(text_of(cell / 'server' / 'keys.log').encode())
-        keys.flush()
-        left, right = both_sides(cell, keys.name)
+    left, right = both_sides_decrypted(cell, 'keys.log')
     arrived = [d for d in right if d.destination == PORT]
     moves = rebinds(cell)
     if not arrived or arrived[-1].sender not in [address for _, address in moves]:
@@ -134,6 +138,40 @@ def server_lost_its_only_path_check(cell):
         return False
     # The simulator rebinds every 5 s until the client exits, which our 30 s idle timeout decides.
     return moves[-1][0] - sent[-1].time > 25
+
+
+# RFC 9000 §8.2.4 has a server wait about this long for the answer to a PATH_CHALLENGE.
+PATH_VALIDATION_TIME = 3
+
+
+def server_dropped_the_unchecked_path(cell, key_log):
+    """True when the server's one PATH_CHALLENGE to the client's new address was dropped, and the
+    server then forgot the connection without a CONNECTION_CLOSE and answered with a reset."""
+    if not only_error_is(cell, 'stateless reset'):
+        return False
+    left, right = both_sides_decrypted(cell, key_log)
+    arrived = [d for d in right if d.destination == PORT]
+    moves = rebinds(cell)
+    if not arrived or arrived[-1].sender not in [address for _, address in moves]:
+        return False
+    current = arrived[-1].sender
+    answers = [d for d in right if d.source == PORT]
+    checks = [d for d in answers if d.receiver == current and PATH_CHALLENGE in d.frames]
+    delivered = {d.payload for d in left if d.source == PORT}
+    if len(checks) != 1 or checks[0].payload in delivered:
+        return False
+    # A stateless reset has no frames to read. Every datagram before it must be readable, or one
+    # of them could be the CONNECTION_CLOSE or a second challenge.
+    alive = [d for d in answers if d.frames]
+    resets = answers[len(alive):]
+    if any(not d.frames for d in answers[:len(alive)]) or any(d.frames & CLOSES for d in alive):
+        return False
+    if any(not d.frames or d.frames & CLOSES for d in left + arrived if d.destination == PORT):
+        return False
+    if not any(d.receiver == current and d.time > checks[0].time for d in alive) or not resets:
+        return False
+    return resets[0].receiver == current and resets[0].payload in delivered \
+        and resets[0].time - checks[0].time < PATH_VALIDATION_TIME
 
 
 # A handshake takes two round trips of 30 ms. One still open after this long is stuck, not early.

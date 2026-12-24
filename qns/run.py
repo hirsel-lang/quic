@@ -10,8 +10,9 @@ case, or has a failed one. It needs Docker and tshark >= 4.5 (the workflow insta
 Two kinds of failed cell are reported under their own name and do not fail the run, but only
 when that cell's captures prove them (`capture.py`). Both are counted and shown as warnings, and
 the JSON keeps the runner's own result in `runner_result`.
-- `peer_fault`: a handshake that quinn's server left unanswered, or a `rebind-port` in which its
-  only path check was lost. Both are described below.
+- `peer_fault`: a handshake that quinn's server left unanswered, a `rebind-port` in which its
+  only path check was lost, or a `rebind-port` or `rebind-addr` in which msquic's server lost
+  its only path check. All three are described below.
 - `not_tested`: a `rebind-port` or `rebind-addr` whose first rebind came before the handshake
   was confirmed, where RFC 9000 §9 relies on a stable address. The simulator rebinds 1 s after
   it starts, however late the client is. The cell runs again, at most twice, and the first run
@@ -20,11 +21,12 @@ the JSON keeps the runner's own result in `runner_result`.
 The oracle is the runner's own checks on its pcaps and downloaded files. Cases a peer
 cannot decrypt without a key log come back `unsupported` from the runner; Hirsel never
 exports keys (TLS-8), so those cells rest on the peer's SSLKEYLOGFILE. Cases
-run_endpoint.sh declines (exit 127) are `unsupported` too.
+run_endpoint.sh declines (exit 127) are `unsupported` too. msquic's server logs its keys only
+when asked. We ask for a file the runner does not look for, so those cells stay `unsupported`
+and only `capture.py` reads the keys.
 
-Seven peer faults fail a cell when the simulator drops the wrong packets. Apart from quinn's two
-above they still count as failures, because nothing here proves them from the saved
-traces: without keys, a lost CONNECTION_CLOSE looks like msquic's lost challenge.
+Seven peer faults fail a cell when the simulator drops the wrong packets. Apart from the three
+above they still count as failures, because nothing here proves them from the saved traces.
 - msquic server, `rebind-port` and `rebind-addr`: if its PATH_CHALLENGE to the new address is
   lost, it never sends that address another. It leaves `PathId` unset in its sent-packet records, so loss
   recovery takes the lost challenge for one of the first path and resends to the old address.
@@ -32,9 +34,12 @@ traces: without keys, a lost CONNECTION_CLOSE looks like msquic's lost challenge
   stateless reset. RFC 9000 §8.2.4 recommends waiting three times the larger of the current
   PTO and the new path's initial PTO, about 3 s.
   The reset only answers a packet: when we have acknowledged everything and send nothing
-  more, the case ends in our idle timeout instead.
+  more, the case ends in our idle timeout instead. That silence does not prove the server dropped
+  the connection, so only the reset counts as proof. Without the server's keys a lost challenge
+  looks like any other lost packet, so a cell with no key log stays failed too.
   After a rebind between our Finished and its first ACK, it sends the new address no
-  challenge at all, even with credit for a full datagram, and ends in the same reset.
+  challenge at all, even with credit for a full datagram, and ends in the same reset. That
+  still counts as a failure.
 - quiche client, `handshakeloss`: with its Finished unacknowledged, every other PTO probes
   only 1-RTT, which doubles the wait for the next Finished. RFC 9002 §6.2.1 forbids an
   Application Data PTO before the handshake is confirmed.
@@ -101,6 +106,8 @@ IMAGE = 'hirsel-qns:local'
 CASES = ['handshake', 'transfer', 'retry', 'keyupdate', 'chacha20',
          'rebind-port', 'rebind-addr', 'ecn', 'amplificationlimit', 'blackhole', 'handshakeloss',
          'transferloss', 'handshakecorruption', 'transfercorruption']
+# Where msquic's server writes its keys, in its own log directory.
+MSQUIC_KEYS = 'challenge-keys.log'
 PEERS = ['quinn', 'quiche', 'msquic']
 ROLES = ['server', 'client']
 # The simulator gives up when the server container is not listening within 10 s, which a busy
@@ -136,10 +143,13 @@ def run(args):
 def run_cases(runner, results, name, server, client, cases):
     # The runner's own exit status only says some case did not succeed; the JSON
     # judged below is the verdict.
+    environment = dict(os.environ)
+    if server == 'msquic':
+        environment['SERVER_PARAMS'] = f'-sslkeylogfile:/logs/{MSQUIC_KEYS}'
     with open(results / f'{name}.out', 'w') as out:
         subprocess.run([sys.executable, 'run.py', '-d', '-s', server, '-c', client, '-t', cases,
                         '-l', str(results / f'logs-{name}'), '-j', str(results / f'{name}.json')],
-                       cwd=runner, stdout=out, stderr=subprocess.STDOUT)
+                       cwd=runner, env=environment, stdout=out, stderr=subprocess.STDOUT)
     return (results / f'{name}.json').exists()
 
 
@@ -148,6 +158,9 @@ def classify(server, case, cell):
             and capture.server_stopped_answering_initials(cell):
         return 'peer_fault'
     if server == 'quinn' and case == 'rebind-port' and capture.server_lost_its_only_path_check(cell):
+        return 'peer_fault'
+    if server == 'msquic' and case in ('rebind-port', 'rebind-addr') \
+            and capture.server_dropped_the_unchecked_path(cell, MSQUIC_KEYS):
         return 'peer_fault'
     if case in ('rebind-port', 'rebind-addr') and capture.rebind_before_confirmation(cell):
         return 'not_tested'
