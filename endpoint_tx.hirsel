@@ -771,13 +771,12 @@ pub fn poll(mut e: Endpoint, mut out: Bytes, mut tx: List[Output], now: u64) -> 
     }
     e.closing_cursor = 0
     stage_closes(mut e, now, mut out, mut tx)
-    let mut due = replace(mut e.due_slots, list.new())
+    let mut due = take_kept(mut e.due_slots, DRIVE_BATCH)
     heap_pop_due(mut e.wake_heap, now, mut due)
     for slot in due {
         enqueue_ready(mut e, slot)
     }
-    list.clear(mut due)
-    e.due_slots = take due
+    e.due_slots = Some(take due)
     let mtu: u64 = int.widen(e.config.max_mtu)
     while e.ready_len > 0 {
         if list.len(tx) == list.capacity(tx) {

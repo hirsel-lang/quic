@@ -311,9 +311,10 @@ pub opaque type Connection {
     datagram_due: Option[u64],
     release_due: Option[u64],
     tx_payload: Bytes,
-    rx_ack_ranges: List[codec.AckRange],
-    ack_acked: List[u64],
-    ack_lost: List[u64],
+    /// Lists a call takes and puts back empty or not, so that they keep their storage.
+    rx_ack_ranges: Option[List[codec.AckRange]],
+    ack_acked: Option[List[u64]],
+    ack_lost: Option[List[u64]],
     /// The most paths this end offers at once, path 0 included; zero offers no multipath.
     path_offer: u32,
     nat: NatOffer,
@@ -486,9 +487,9 @@ fn new_connection(
         datagram_due: None,
         release_due: None,
         tx_payload: list.with_capacity(order.max(int.widen(mtu), BASE_MTU)),
-        rx_ack_ranges: list.new(),
-        ack_acked: list.new(),
-        ack_lost: list.new(),
+        rx_ack_ranges: None,
+        ack_acked: None,
+        ack_lost: None,
         path_offer: 0,
         nat: NatOffer(addresses: 0, pending: 0),
         nat_frames: list.new(),
@@ -781,8 +782,7 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
         }
         return false
     }
-    let mut lost = replace(mut c.ack_lost, list.new())
-    list.clear(mut lost)
+    let mut lost = take_kept(mut c.ack_lost, 0)
     let mut queued = false
     match recovery.on_timeout(mut c.recovery, mut lost, now) {
         TimeoutLost(index) => {
@@ -795,7 +795,7 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
                 // The peer sent 1-RTT data. Ask for the missing Finished
                 // without filling the remaining credit with duplicate CRYPTO.
                 c.encrypted.probes = 1
-                c.ack_lost = take lost
+                c.ack_lost = Some(take lost)
                 return true
             }
             let count = probe_count(c)
@@ -838,6 +838,6 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
         },
         TimeoutIdle => (),
     }
-    c.ack_lost = take lost
+    c.ack_lost = Some(take lost)
     queued
 }

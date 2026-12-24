@@ -190,7 +190,7 @@ pub opaque type Endpoint {
     in_ready: List[bool],
     timeout_heap: DeadlineHeap,
     wake_heap: DeadlineHeap,
-    due_slots: List[u64],
+    due_slots: Option[List[u64]],
     /// Connections the AEAD limit closed in `poll`, told to the application at `timeout`.
     limit_closed: List[ConnectionHandle],
     cids: Map[CidKey, u64],
@@ -216,11 +216,11 @@ pub opaque type Endpoint {
     tail: Bytes,
     reset_peers: Map[Addr, List[u64]],
     datagram_room: u64,
-    drive_out: Bytes,
-    drive_tx: List[Output],
-    drive_udp: List[UdpTx],
-    drive_in: Bytes,
-    drive_packets: List[UdpPacket],
+    drive_out: Option[Bytes],
+    drive_tx: Option[List[Output]],
+    drive_udp: Option[List[UdpTx]],
+    drive_in: Option[Bytes],
+    drive_packets: Option[List[UdpPacket]],
     slot_visits: u64
 }
 
@@ -348,7 +348,7 @@ pub fn endpoint(
         in_ready: list.new(),
         timeout_heap: new_heap(),
         wake_heap: new_heap(),
-        due_slots: list.with_capacity(DRIVE_BATCH),
+        due_slots: None,
         limit_closed: list.new(),
         cids: take cids,
         initial_cids: take initial_cids,
@@ -373,11 +373,11 @@ pub fn endpoint(
         tail: list.with_capacity(16),
         reset_peers: map.new(),
         datagram_room: 0,
-        drive_out: b"",
-        drive_tx: list.new(),
-        drive_udp: list.new(),
-        drive_in: b"",
-        drive_packets: list.new(),
+        drive_out: None,
+        drive_tx: None,
+        drive_udp: None,
+        drive_in: None,
+        drive_packets: None,
         slot_visits: 0,
     ))
 }
@@ -1190,12 +1190,11 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
         list.push(mut events, Closed(handle, Transport(code: 0x0f, frame: 0)))
     }
     list.clear(mut e.limit_closed)
-    let mut due = replace(mut e.due_slots, list.new())
+    let mut due = take_kept(mut e.due_slots, DRIVE_BATCH)
     heap_pop_due(mut e.timeout_heap, now, mut due)
     for slot in due {
         e.slot_visits += 1
         let mut wake = false
-        let mut released: List[CidKey] = list.new()
         if let Some(mut c) = e.connections[slot] {
             if c.streams.writers_due {
                 wake_writers(mut c.streams, c.handle, mut events)
@@ -1205,14 +1204,9 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
             if paths_due(mut c, now, mut events) {
                 wake = true
             }
-            released = replace(mut c.streams.cids.released, list.new())
             report_mtu_change(c, mtu_before, int.widen(e.config.max_mtu), mut events)
         }
-        unmap_released(mut e, slot, released)
-        list.clear(mut released)
-        if let Some(mut c) = e.connections[slot] {
-            c.streams.cids.released = take released
-        }
+        unmap_released(mut e, slot)
         if expired(e.connections[slot], now) {
             if let Some(take gone) = replace(mut e.connections[slot], None) {
                 list.push(mut events, Closed(gone.handle, Idle))
@@ -1225,8 +1219,7 @@ pub fn timeout(mut e: Endpoint, mut events: List[Event], now: u64) {
             sync_deadlines(mut e, slot)
         }
     }
-    list.clear(mut due)
-    e.due_slots = take due
+    e.due_slots = Some(take due)
     expire_records(mut e, now)
 }
 

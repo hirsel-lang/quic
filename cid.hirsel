@@ -146,8 +146,16 @@ fn prepare_cids(mut e: Endpoint, slot: u64) {
     top_up_cids(mut e, slot, false)
 }
 
-fn unmap_released(mut e: Endpoint, slot: u64, released: List[CidKey]) {
-    for id in released {
+/// Forget the connection IDs this slot's connection has given up.
+fn unmap_released(mut e: Endpoint, slot: u64) {
+    loop {
+        let mut released: Option[CidKey] = None
+        if let Some(mut c) = e.connections[slot] {
+            released = list.pop(mut c.streams.cids.released)
+        }
+        let Some(id) = released else {
+            return
+        }
         let owned = match map.get(e.cids, id) {
             Some(at) => at == slot,
             None => false,

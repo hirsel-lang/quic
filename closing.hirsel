@@ -601,11 +601,10 @@ fn close_committed(mut e: Endpoint, r: u64, serial: u64) {
 }
 
 fn expire_records(mut e: Endpoint, now: u64) {
-    let mut due = replace(mut e.due_slots, list.new())
+    let mut due = take_kept(mut e.due_slots, DRIVE_BATCH)
     heap_pop_due(mut e.closing_heap, now, mut due)
     for r in due {
         drop_record(mut e, r)
     }
-    list.clear(mut due)
-    e.due_slots = take due
+    e.due_slots = Some(take due)
 }

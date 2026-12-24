@@ -124,6 +124,7 @@ fn copy_chunk(c: Chunk, lo: u64, hi: u64, mut out: Bytes) {
     match c {
         Owned(b) => list.append(mut out, list.slice(b, lo, hi)),
         Held(h) => list.append(mut out, list.slice(payload_bytes(h), lo, hi)),
+        Freed => fail("a freed piece was sent"),
     }
 }
 
@@ -588,7 +589,7 @@ fn free_pieces(mut s: Send, from: u64) -> u64 {
     let mut freed = 0u64
     while s.head < list.len(s.pieces)
         && (s.pieces[s.head].offset + s.pieces[s.head].len <= s.floor || s.floor >= s.written) {
-        s.pieces[s.head].data = Owned(b"")
+        s.pieces[s.head].data = Freed
         freed += s.pieces[s.head].charge
         s.pieces[s.head].charge = 0
         s.head += 1
@@ -596,7 +597,7 @@ fn free_pieces(mut s: Send, from: u64) -> u64 {
     if s.head < list.len(s.pieces) && s.pieces[s.head].offset < s.floor {
         let owned = match s.pieces[s.head].data {
             Owned(_) => true,
-            Held(_) => false,
+            _ => false,
         }
         if owned {
             let acked = s.floor - order.max(s.pieces[s.head].offset, from)
@@ -1267,8 +1268,12 @@ fn return_reply_credit(mut st: Streams, i: u64) {
         s.held += REPLY_CHARGE
     }
     if let Some(mut finished) = st.list[i].recv {
-        finished.pages = list.new()
-        finished.runs = list.new()
+        if list.capacity(finished.pages) > SPARE_ITEMS {
+            finished.pages = list.new()
+        }
+        if list.capacity(finished.runs) > SPARE_ITEMS {
+            finished.runs = list.new()
+        }
     }
     st.held += REPLY_CHARGE
     st.list[i].reply = ReturnedCredit
@@ -1354,7 +1359,9 @@ fn retire_stream(mut st: Streams, id: u64) {
         let moved_id = st.list[i].id
         map.insert(mut st.stream_index, moved_id, i)
     }
-    let _ = list.pop(mut st.list)
+    if let Some(take gone) = list.pop(mut st.list) {
+        keep_lists(mut st.spare_lists, take gone)
+    }
 }
 
 fn retire(mut st: Streams) {

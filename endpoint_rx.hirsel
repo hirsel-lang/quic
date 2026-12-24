@@ -189,7 +189,6 @@ fn receive_existing(
     let mut wake_slot = false
     let mut finished = false
     let mut unlocked = false
-    let mut released: List[CidKey] = list.new()
     if let Some(mut c) = e.connections[i] {
         let before = established(c)
         let mtu_before = c.mtu.size
@@ -218,7 +217,6 @@ fn receive_existing(
         report_mtu_change(c, mtu_before, int.widen(e.config.max_mtu), mut events)
         e.datagram_room = c.streams.datagram_room
         dropped_many(mut e.drops, DatagramBuffer, replace(mut c.streams.datagrams_refused, 0))
-        released = replace(mut c.streams.cids.released, list.new())
         finished = awaiting && established(c)
         unlocked = finished || (keyless && option.is_some(c.encrypted.receive))
         if finished {
@@ -278,11 +276,7 @@ fn receive_existing(
             wake_slot = true
         }
     }
-    unmap_released(mut e, i, released)
-    list.clear(mut released)
-    if let Some(mut c) = e.connections[i] {
-        c.streams.cids.released = take released
-    }
+    unmap_released(mut e, i)
     if newly_established {
         prepare_cids(mut e, i)
     }

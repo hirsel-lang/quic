@@ -43,7 +43,7 @@ type Run {
     end: u64
 }
 
-type Chunk = Owned(Bytes) | Held(PayloadSlice)
+type Chunk = Owned(Bytes) | Held(PayloadSlice) | Freed
 
 /// Queued stream bytes [offset, offset + len). `charge` is what admitting them took from
 /// send_bytes (QUIC-9): released when the piece is freed, never by wire progress.
@@ -223,6 +223,7 @@ type Streams {
     ready: bool,
     side_server: bool,
     list: List[Stream],
+    spare_lists: List[StreamLists],
     stream_index: Map[u64, u64],
     /// A binary heap, the next stream to send first. Streams that have no data left, or are gone,
     /// leave it when they reach the front.
@@ -329,6 +330,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         ready: false,
         side_server: false,
         list: list.new(),
+        spare_lists: list.new(),
         stream_index: map.new(),
         active_send: list.new(),
         control_pending: list.new(),
@@ -592,13 +594,48 @@ fn mark_control_pending(mut st: Streams, i: u64) {
     }
 }
 
-fn new_recv(st: Streams) -> Recv {
+/// The empty lists of a stream that ended, for the next one to fill.
+type StreamLists {
+    pages: List[u32],
+    runs: List[Run],
+    pieces: List[Piece]
+}
+
+/// Lists kept, and how much room a kept one has at most.
+const SPARE_STREAMS: u64 = 16
+
+const SPARE_ITEMS: u64 = 8
+
+/// Keep an ended stream's lists, unless enough are kept or one grew large.
+fn keep_lists(mut spare: List[StreamLists], take gone: Stream) {
+    let Stream(recv: take recv, send: take send, ..) = take gone
+    if list.len(spare) == SPARE_STREAMS {
+        return
+    }
+    let (Some(take r), Some(take s)) = (take recv, take send) else {
+        return
+    }
+    let Recv(pages: take pages, runs: take runs, ..) = take r
+    let Send(pieces: take pieces, ..) = take s
+    if list.capacity(pages) > SPARE_ITEMS
+        || list.capacity(runs) > SPARE_ITEMS
+        || list.capacity(pieces) > SPARE_ITEMS {
+        return
+    }
+    let mut kept = StreamLists(pages: take pages, runs: take runs, pieces: take pieces)
+    list.clear(mut kept.pages)
+    list.clear(mut kept.runs)
+    list.clear(mut kept.pieces)
+    list.push(mut spare, take kept)
+}
+
+fn new_recv(st: Streams, take pages: List[u32], take runs: List[Run]) -> Recv {
     Recv(
         early_data: false,
         base: 0,
-        pages: list.new(),
+        pages: take pages,
         read: 0,
-        runs: list.new(),
+        runs: take runs,
         highest: 0,
         limit: st.stream_window,
         final_size: None,
@@ -608,10 +645,10 @@ fn new_recv(st: Streams) -> Recv {
     )
 }
 
-fn new_send(credit: u64) -> Send {
+fn new_send(credit: u64, take pieces: List[Piece]) -> Send {
     let initial_priority = PriorityKey(urgency_and_then_high: 3u8 << 1, order: 0, then: 0)
     Send(
-        pieces: list.new(),
+        pieces: take pieces,
         head: 0,
         held: 0,
         written: 0,
@@ -658,15 +695,22 @@ fn first_credit(st: Streams, id: u64) -> u64 noalloc {
 
 fn add_stream(mut st: Streams, id: u64) {
     let is_local = local_stream(st, id)
-    let recv: Option[Recv] = if uni(id) && is_local {
-        None
+    let mut recv: Option[Recv] = None
+    let mut send: Option[Send] = None
+    let credit = first_credit(st, id)
+    if uni(id) {
+        if is_local {
+            send = Some(new_send(credit, list.new()))
+        } else {
+            recv = Some(new_recv(st, list.new(), list.new()))
+        }
+    } else if let Some(take kept) = list.pop(mut st.spare_lists) {
+        let StreamLists(pages: take pages, runs: take runs, pieces: take pieces) = take kept
+        recv = Some(new_recv(st, take pages, take runs))
+        send = Some(new_send(credit, take pieces))
     } else {
-        Some(new_recv(st))
-    }
-    let send: Option[Send] = if uni(id) && !is_local {
-        None
-    } else {
-        Some(new_send(first_credit(st, id)))
+        recv = Some(new_recv(st, list.new(), list.new()))
+        send = Some(new_send(credit, list.new()))
     }
     let idx = list.len(st.list)
     list.push(

@@ -1510,8 +1510,7 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
         if at > now || extra_room(c.paths[i]) < BASE_MTU {
             continue
         }
-        let mut lost = replace(mut c.ack_lost, list.new())
-        list.clear(mut lost)
+        let mut lost = take_kept(mut c.ack_lost, 0)
         match recovery.on_timeout(mut c.paths[i].recovery, mut lost, now) {
             TimeoutLost(_) => {
                 let empty: List[u64] = list.new()
@@ -1530,7 +1529,7 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
             },
             TimeoutIdle => (),
         }
-        c.ack_lost = take lost
+        c.ack_lost = Some(take lost)
     }
     queued
 }

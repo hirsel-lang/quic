@@ -316,9 +316,9 @@ fn apply_packet(
     mut tickets: Option[handshake.TicketServer],
     mut events: List[Event],
 ) -> Result[(), ConnectionFailure] {
-    let mut ack_ranges = replace(mut c.rx_ack_ranges, list.new())
-    let mut acked = replace(mut c.ack_acked, list.new())
-    let mut lost = replace(mut c.ack_lost, list.new())
+    let mut ack_ranges = take_kept(mut c.rx_ack_ranges, 0)
+    let mut acked = take_kept(mut c.ack_acked, 0)
+    let mut lost = take_kept(mut c.ack_lost, 0)
     let mut path = ReceivedPath(from: from, room: int.saturating_mul(3, datagram_len))
     let outcome = apply_packet_with(
         mut c,
@@ -337,9 +337,9 @@ fn apply_packet(
         mut tickets,
         mut events,
     )
-    c.rx_ack_ranges = take ack_ranges
-    c.ack_acked = take acked
-    c.ack_lost = take lost
+    c.rx_ack_ranges = Some(take ack_ranges)
+    c.ack_acked = Some(take acked)
+    c.ack_lost = Some(take lost)
     outcome
 }
 

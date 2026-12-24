@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.45
+
+- An endpoint that waits for traffic makes one receive call for each wait. `drive_with_wait` used to probe the socket first, although the receive itself starts with a probe.
+- `drive` and `drive_with_wait` follow the same path and differ only in who chooses the wait.
+- Working lists that go back empty no longer leave an allocated empty list behind, and the lists of up to 16 ended streams serve the next streams. A small request over HTTP/3 costs about 24 fewer allocations.
+
 ## 1.9.44
 
 - A client now lists `psk_dhe_ke` in every ClientHello, also after a HelloRetryRequest, so servers that follow RFC 8446 section 4.2.9 send it a first session ticket. Before, it listed the mode only when it already offered a session, and never got a first one from such a server.

@@ -8,6 +8,18 @@ const DRIVE_BATCH: u64 = 64
 /// so probes above the slot never validate.
 const DRIVE_SLOT: u64 = 1280
 
+/// The kept list, emptied, or a new one when it is missing or has less than `room`.
+fn take_kept[T](mut kept: Option[List[T]], room: u64) -> List[T] {
+    if let Some(take xs) = replace(mut kept, None) {
+        if list.capacity(xs) >= room {
+            let mut out = take xs
+            list.clear(mut out)
+            return out
+        }
+    }
+    list.with_capacity(room)
+}
+
 /// One round: run due timers, poll and hand the whole batch to one udp_send (waiting for
 /// the first send_at still ahead), commit what it took, then one udp_recv batch until the
 /// endpoint's next deadline or `until`, the batch to receive_batch. A truncated
@@ -21,12 +33,11 @@ pub fn drive(
     mut events: List[Event],
     until: u64,
 ) -> Result[(), NetError] waits {
-    drive_round(
+    drive_with_wait(
         mut e,
         clock,
         mut sock,
         mut events,
-        false,
         scoped fn(next: Option[u64]) -> Until {
             At(
                 clock,
@@ -39,9 +50,9 @@ pub fn drive(
     )
 }
 
-/// Choose the receive wait after sends have armed their timers. The callback
-/// must arrange a wake by the given monotonic deadline, if any. Ready work
-/// skips the callback and polls the socket immediately.
+/// Like drive, but `wait_for` chooses the receive wait after sends have armed their timers. It
+/// must arrange a wake by the given monotonic deadline, if any. Ready work skips it and polls
+/// the socket immediately.
 pub fn drive_with_wait(
     mut e: Endpoint,
     clock: Clock,
@@ -49,36 +60,12 @@ pub fn drive_with_wait(
     mut events: List[Event],
     wait_for: scoped fn(Option[u64]) -> Until waits,
 ) -> Result[(), NetError] waits {
-    drive_round(mut e, clock, mut sock, mut events, true, wait_for)
-}
-
-fn drive_round(
-    mut e: Endpoint,
-    clock: Clock,
-    mut sock: UdpSocket,
-    mut events: List[Event],
-    probe: bool,
-    wait_for: scoped fn(Option[u64]) -> Until waits,
-) -> Result[(), NetError] waits {
     let now = host.mono_ns(clock)
     let before = list.len(events)
     timeout(mut e, mut events, now)
-    let mut out = replace(mut e.drive_out, b"")
-    let send_room = DRIVE_BATCH * int.widen(e.config.max_mtu)
-    if list.capacity(out) < send_room {
-        out = list.with_capacity(send_room)
-    }
-    list.clear(mut out)
-    let mut tx = replace(mut e.drive_tx, list.new())
-    if list.capacity(tx) < DRIVE_BATCH + 1 {
-        tx = list.with_capacity(DRIVE_BATCH + 1)
-    }
-    list.clear(mut tx)
-    let mut udp = replace(mut e.drive_udp, list.new())
-    if list.capacity(udp) < DRIVE_BATCH {
-        udp = list.with_capacity(DRIVE_BATCH)
-    }
-    list.clear(mut udp)
+    let mut out = take_kept(mut e.drive_out, DRIVE_BATCH * int.widen(e.config.max_mtu))
+    let mut tx = take_kept(mut e.drive_tx, DRIVE_BATCH + 1)
+    let mut udp = take_kept(mut e.drive_udp, DRIVE_BATCH)
     let _ = poll(mut e, mut out, mut tx, now)
     let mut wait = now
     for o in tx {
@@ -113,37 +100,20 @@ fn drive_round(
     } else {
         committed(mut e, now, 0)
     }
-    e.drive_out = take out
-    e.drive_tx = take tx
-    e.drive_udp = take udp
+    e.drive_out = Some(take out)
+    e.drive_tx = Some(take tx)
+    e.drive_udp = Some(take udp)
     if let Some(err) = failed {
         return Error(err)
     }
-    let mut buf = replace(mut e.drive_in, b"")
-    let room = DRIVE_BATCH * DRIVE_SLOT + int.widen(e.config.max_mtu)
-    if list.capacity(buf) < room {
-        buf = list.with_capacity(room)
-    }
-    list.clear(mut buf)
-    let mut packets = replace(mut e.drive_packets, list.new())
-    if list.capacity(packets) < DRIVE_BATCH {
-        packets = list.with_capacity(DRIVE_BATCH)
-    }
-    list.clear(mut packets)
+    let mut buf = take_kept(mut e.drive_in, DRIVE_BATCH * DRIVE_SLOT + int.widen(e.config.max_mtu))
+    let mut packets = take_kept(mut e.drive_packets, DRIVE_BATCH)
     let ready = has_ready_work(e) || list.len(events) > before
-    let mut received: Result[u64, NetError] = if probe || ready {
+    let received: Result[u64, NetError] = if ready {
         host.udp_try_recv(mut sock, mut buf, mut packets)
     } else {
-        Ok(0u64)
-    }
-    if let Ok(0) = received {
-        if !ready {
-            // Only committed sends have armed their loss deadlines.
-            let next = next_deadline(e)
-            if !probe || next == None || option.unwrap(next) > host.mono_ns(clock) {
-                received = host.udp_recv(mut sock, mut buf, mut packets, wait_for(next))
-            }
-        }
+        // Only committed sends have armed their loss deadlines.
+        host.udp_recv(mut sock, mut buf, mut packets, wait_for(next_deadline(e)))
     }
     match received {
         Ok(_) => (),
@@ -154,8 +124,8 @@ fn drive_round(
     }
     let at = host.mono_ns(clock)
     receive_batch(mut e, at, packets, mut buf, mut events)
-    e.drive_in = take buf
-    e.drive_packets = take packets
+    e.drive_in = Some(take buf)
+    e.drive_packets = Some(take packets)
     if let Some(err) = failed {
         return Error(err)
     }
