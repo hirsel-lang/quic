@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- A full handshake over HTTP/3 allocates 549 blocks on the server, down from 655. Connection ids, reset tokens and numeric transport parameters are written into buffers that are kept or already there.
+- The `vendor` store holds path_keys 1.0.1, which the lock has named since 2.0.0. Offline builds of 2.0.0 fail without it.
+
 ## 2.0.0
 
 - `codec.AckFields` holds an ACK frame's delay and ECN counts. Its `ranges` list is gone: it was always empty, because `next_frame` puts the ranges in the list its caller passes. `codec.write_ack_ranges` writes ACK frames, and `codec.write_frame` refuses them with `InvalidValue`.

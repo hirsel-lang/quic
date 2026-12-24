@@ -95,6 +95,12 @@ fn top_up_cids(mut e: Endpoint, slot: u64, require_confirmed: bool) {
             }
         }
     }
+    if want == 0 {
+        return
+    }
+    let mut id: Bytes = list.with_capacity(20)
+    let mut token: Bytes = list.with_capacity(16)
+    let mut encoded: Bytes = list.with_capacity(47)
     for _ in 0u64 .. want {
         if e.issuer.spent || seq > MAX_NUMBER {
             dropped(mut e.drops, CidExhausted)
@@ -103,9 +109,9 @@ fn top_up_cids(mut e: Endpoint, slot: u64, require_confirmed: bool) {
             }
             return
         }
-        let id = next_local_id(e.issuer, e.config.member)
-        let token = reset_token(e.config.reset_key, id)
-        let mut encoded: Bytes = list.with_capacity(47)
+        write_local_id(e.issuer, e.config.member, mut id)
+        write_reset_token(e.config.reset_key, id, mut token)
+        list.clear(mut encoded)
         if let Error(_) = codec.write_new_cid(mut encoded, seq, 0, id, token) {
             return
         }

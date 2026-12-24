@@ -259,9 +259,9 @@ fn parameter(mut out: Bytes, kind: u64, data: Bytes) -> Result[(), Error] {
 }
 
 fn put_numeric_parameter(mut out: Bytes, kind: u64, n: u64) -> Result[(), Error] {
-    let mut data: Bytes = list.with_capacity(8)
-    put_parameter_varint(mut data, n)?
-    parameter(mut out, kind, data)
+    put_parameter_varint(mut out, kind)?
+    put_parameter_varint(mut out, codec.varint_len(n))?
+    put_parameter_varint(mut out, n)
 }
 
 /// Appends the transport parameters block: the local MTU and reliable stream reset support.

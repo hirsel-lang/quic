@@ -110,26 +110,34 @@ fn cid_issuer(random: Random, len: u8) -> Result[CidIssuer, QuicError] {
 }
 
 fn next_local_id(issuer: CidIssuer, member: u16) -> Bytes {
+    let mut id: Bytes = list.with_capacity(20)
+    write_local_id(issuer, member, mut id)
+    take id
+}
+
+/// Put the next local CID in `id`, which also holds each round's MAC input.
+fn write_local_id(issuer: CidIssuer, member: u16, mut id: Bytes) {
     let n = list.len(issuer.counter)
-    let mut left: Bytes = list.with_capacity(n)
-    let mut right: Bytes = list.with_capacity(n)
-    for byte in issuer.counter {
-        list.push(mut left, byte >> 4)
-        list.push(mut right, byte & 15)
+    let mut left: Inline[u8, 20] = [0; 20]
+    let mut right: Inline[u8, 20] = [0; 20]
+    for i in 0u64 .. n {
+        left[i] = issuer.counter[i] >> 4
+        right[i] = issuer.counter[i] & 15
     }
-    let mut input: Bytes = list.with_capacity(1 + n)
     for round in 0u64 .. 10 {
-        list.clear(mut input)
-        list.push(mut input, int.narrow(round))
-        list.append(mut input, right)
-        let mac = result.unwrap(secret.hmac_sha256(issuer.key, input))
+        list.clear(mut id)
+        list.push(mut id, int.narrow(round))
+        for i in 0u64 .. n {
+            list.push(mut id, right[i])
+        }
+        let mac = result.unwrap(secret.hmac_sha256(issuer.key, id))
         for i in 0u64 .. n {
             let old = right[i]
             right[i] = left[i] ^ (mac[i] & 15)
             left[i] = old
         }
     }
-    let mut id: Bytes = list.with_capacity(n + 2)
+    list.clear(mut id)
     for i in 0u64 .. n {
         list.push(mut id, (left[i] << 4) | right[i])
         if i == 0 {
@@ -137,7 +145,6 @@ fn next_local_id(issuer: CidIssuer, member: u16) -> Bytes {
             list.push(mut id, int.narrow(member & 255))
         }
     }
-    take id
 }
 
 fn check_cid_space(mut e: Endpoint) -> Result[(), QuicError] {
