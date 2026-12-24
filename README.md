@@ -55,6 +55,7 @@ not what is queued. To limit drain time, stream writers normally stop at one
 initial connection window, with room for at least four driver batches within
 `send_bytes`. One shared backing can exceed that target in an empty queue. A short
 write requests a `Writable` event when room returns.
+`quic.write_joined` queues a frame's head and its payload as one write.
 Once the last request byte is read, the packet with the reply FIN also returns the
 peer's bidirectional slot, or the next packet does if that one is full. A handler can
 delay this with `hold_bidi_credit` before completion and `release_bidi_credit` when

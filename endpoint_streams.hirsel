@@ -165,10 +165,18 @@ fn headroom(limit: u64, used: u64) -> u64 noalloc {
     0
 }
 
-/// Queue at most what fits under the stream's credit and send_bytes (QUIC-5); the count says how
-/// much. A short write asks for Writable. The connection's credit is claimed when data leaves.
-fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, QuicError] {
+/// Queue at most what fits of head and then body under the stream's credit and send_bytes
+/// (QUIC-5); the count says how much. A short write asks for Writable. The connection's credit is
+/// claimed when data leaves.
+fn write_in(
+    mut st: Streams,
+    id: u64,
+    head: Bytes,
+    body: Bytes,
+    fin: bool,
+) -> Result[u64, QuicError] {
     let i = writable_send(st, id)?
+    let len = list.len(head) + list.len(body)
     // The copy's storage is n bytes rounded up to 8 (MEM-24), so at most the headroom
     // rounded down to 8 is taken.
     let (credit, memory) = writer_room(st, i, 0)
@@ -178,13 +186,15 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
     let mut waiting = false
     let mut stream_blocked = false
     if let Some(mut s) = st.list[i].send {
-        n = order.min(list.len(data), order.min(credit, memory / 8 * 8))
+        n = order.min(len, order.min(credit, memory / 8 * 8))
         if n > 0 {
             if list.len(s.pieces) == list.capacity(s.pieces) && s.head > 0 {
                 compact_pieces(mut s)
             }
             let mut owned: Bytes = list.with_capacity(n)
-            list.append(mut owned, list.slice(data, 0, n))
+            let first = order.min(n, list.len(head))
+            list.append(mut owned, list.slice(head, 0, first))
+            list.append(mut owned, list.slice(body, 0, n - first))
             charge = round8(n)
             list.push(
                 mut s.pieces,
@@ -194,7 +204,7 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
             s.written += n
             active = true
         }
-        if n < list.len(data) {
+        if n < len {
             waiting = true
             stream_blocked = s.written == s.credit && s.blocked_at != Some(s.credit)
         } else if fin {
@@ -208,7 +218,7 @@ fn write_in(mut st: Streams, id: u64, data: Bytes, fin: bool) -> Result[u64, Qui
         mark_active_send(mut st, i)
     }
     let rest = if waiting {
-        Some(Waiter(id: id, place: 0, want: list.len(data) - n, charge: 0, whole: false))
+        Some(Waiter(id: id, place: 0, want: len - n, charge: 0, whole: false))
     } else {
         None
     }
@@ -226,12 +236,26 @@ pub fn write(
     data: Bytes,
     fin: bool,
 ) -> Result[u64, QuicError] {
+    write_joined(mut e, c, s, data, b"", fin)
+}
+
+/// Queue a copy of head and then body as one write, so a frame's head and its payload take one
+/// allocation and share a packet where they fit. The count covers both. A short count requests
+/// Writable, and FIN is queued only when all of it fits.
+pub fn write_joined(
+    mut e: Endpoint,
+    c: ConnectionHandle,
+    s: StreamId,
+    head: Bytes,
+    body: Bytes,
+    fin: bool,
+) -> Result[u64, QuicError] {
     let i = stream_slot(mut e, c)?
     let StreamId(id) = s
     let mut out: Result[u64, QuicError] = Error(UnknownConnection)
     let mut due = false
     if let Some(mut conn) = e.connections[i] {
-        out = write_in(mut conn.streams, id, data, fin)
+        out = write_in(mut conn.streams, id, head, body, fin)
         due = conn.streams.writers_due
     }
     if due {

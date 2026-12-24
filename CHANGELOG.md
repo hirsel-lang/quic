@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.0
+
+`quic.write_joined` queues a head and a body as one stream write. A frame's head and its payload then take one allocation, and share a packet where they fit.
+
 ## 1.9.45
 
 - An endpoint that waits for traffic makes one receive call for each wait. `drive_with_wait` used to probe the socket first, although the receive itself starts with a probe.
