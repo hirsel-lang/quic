@@ -65,6 +65,18 @@ At most `max_streams_bidi` peer-initiated replies can have FIN outstanding.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
 Each validated path gets its own.
 
+Avoid 16 MiB flow-control and send-buffer limits (`initial_max_data`,
+`initial_max_stream_data`, and `send_bytes`) on TCP-relayed paths with packet
+loss. Because TCP hides loss behind retransmission delay, a large connection
+window lets bulk traffic build multi-second queues in the relay until RPCs time
+out and relay sessions drop. Over a 150 ms relayed path with 0.1% loss across
+three mixed bulk-and-RPC workloads (36 pairs, 99,000 calls per limit), 16 MiB
+limits lost 6 of 36 sessions and failed 28.4% of calls (10 of 36 and 43.3% in
+an earlier run). Smaller limits — 4 MiB connection receive window, 1 MiB stream
+window, and 1 MiB `send_bytes` — lost 0 of 36 sessions and failed 0.77% of
+calls (1.5% in the earlier run). Use those smaller limits when traffic may
+traverse a relay with loss.
+
 For future connections, `quic.set_nat_traversal(mut e, max_remote_addresses,
 pending_frames)` offers the n0 address limit. Zero addresses disables the offer.
 Enable multipath separately. Read `quic.negotiated_extensions(e, handle)` after
