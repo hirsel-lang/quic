@@ -6,8 +6,8 @@ set -e
 /setup.sh
 
 case "$TESTCASE" in
-  handshake|transfer|retry|multiconnect|ecn) ;;
-  # The client cannot yet restrict its offer to ChaCha20 or start a key update.
+  handshake|transfer|retry|multiconnect|ecn|keyupdate|resumption|zerortt) ;;
+  # The client cannot yet restrict its offer to ChaCha20.
   chacha20) [ "$ROLE" = server ] || exit 127 ;;
   *) exit 127 ;;
 esac

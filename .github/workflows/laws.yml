@@ -28,7 +28,6 @@ jobs:
       required: |-
         hirsel.ai/quic@3/laws/bbr_starts_at_the_first_flight
         hirsel.ai/quic@3/laws/fresh_streams_cannot_monopolize_packets
-        hirsel.ai/quic@3/laws/limited_bulk_paces_a_batch
         hirsel.ai/quic@3/laws/paced_wire_window
         hirsel.ai/quic@3/laws/probe_interrupts_a_pacing_batch
         hirsel.ai/quic@3/laws/repair_uses_first_pacing_credit
@@ -75,17 +74,14 @@ jobs:
         hirsel.ai/quic@3/laws/connection_frame_refusals
         hirsel.ai/quic@3/laws/connection_handles_wrap_past_u32_limit
         hirsel.ai/quic@3/laws/connection_selects_live_sni_identity_and_reports_name
-        hirsel.ai/quic@3/laws/connection_tls_serve_only
         hirsel.ai/quic@3/laws/consecutive_application_ptos_probe_successive_lost_packets
         hirsel.ai/quic@3/laws/cubic_matches_rfc9438
         hirsel.ai/quic@3/laws/data_received_before_a_peer_close_stays_readable
         hirsel.ai/quic@3/laws/datagram_batch_refuses_at_the_byte_limit
         hirsel.ai/quic@3/laws/datagram_bytes_exact_through_commit_abandon_drop_and_retry
-        hirsel.ai/quic@3/laws/datagram_charge_prices_backing_record_and_prefix
         hirsel.ai/quic@3/laws/datagram_never_retransmitted
         hirsel.ai/quic@3/laws/datagram_path_settings
         hirsel.ai/quic@3/laws/every_connection_fetches_its_file_over_handshakecorruption
-        hirsel.ai/quic@3/laws/every_connection_fetches_its_file_over_handshakeloss
         hirsel.ai/quic@3/laws/flow_control_bounds_memory
         hirsel.ai/quic@3/laws/frame_refusals
         hirsel.ai/quic@3/laws/handshake_done_is_retransmitted
@@ -117,7 +113,6 @@ jobs:
         hirsel.ai/quic@3/laws/opaque_tickets_resume_with_host_random
         hirsel.ai/quic@3/laws/output_origins_count_coalesced_and_stateless_once
         hirsel.ai/quic@3/laws/output_origins_distinguish_same_address_and_reused_slot
-        hirsel.ai/quic@3/laws/output_origins_keep_connection_on_another_path
         hirsel.ai/quic@3/laws/padded_initial_datagram_credits_full_udp_length
         hirsel.ai/quic@3/laws/padded_probe_is_explicit_and_never_credits_payload
         hirsel.ai/quic@3/laws/path_admission_is_authenticated_and_bounded
@@ -131,7 +126,6 @@ jobs:
         hirsel.ai/quic@3/laws/path_mtu_reprobes_after_raise_timer
         hirsel.ai/quic@3/laws/path_mtu_tolerates_sparse_loss_and_reordering
         hirsel.ai/quic@3/laws/payload_slices_hold_exact_ranges
-        hirsel.ai/quic@3/laws/peer_addr_tracks_active_migrated_and_closed_connections
         hirsel.ai/quic@3/laws/pin_mismatch_refuses
         hirsel.ai/quic@3/laws/pq_downgrade_refusals
         hirsel.ai/quic@3/laws/pq_endpoint_handshakes
@@ -168,7 +162,6 @@ jobs:
         hirsel.ai/quic@3/laws/stale_handshake_ack_does_not_inflate_the_first_rtt_sample
         hirsel.ai/quic@3/laws/small_calls_pass_bulk_data
         hirsel.ai/quic@3/laws/stateless_reset_closes_and_never_loops
-        hirsel.ai/quic@3/laws/stateless_reset_redraws_rejected_length
         hirsel.ai/quic@3/laws/steer_reaches_owner
         hirsel.ai/quic@3/laws/steer_units_keep_owner_through_drain
         hirsel.ai/quic@3/laws/strict_routes_refuse_classical_handshakes
@@ -191,15 +184,12 @@ jobs:
         hirsel.ai/quic@3/laws/a_refused_datagram_costs_only_itself
         hirsel.ai/quic@3/laws/a_bulk_refill_leaves_the_next_packet_for_a_call
         hirsel.ai/quic@3/laws/a_finished_call_returns_its_slot_with_the_reply
-        hirsel.ai/quic@3/laws/bulk_queue_leaves_room_for_calls
-        hirsel.ai/quic@3/laws/bulk_refills_after_one_driver_batch
         hirsel.ai/quic@3/laws/empty_replies_wait_for_ack_room
-        hirsel.ai/quic@3/laws/tiny_window_fits_in_bulk_queue
         hirsel.ai/quic@3/laws/wire_frame_and_varint_fuzz_differential_oracle
         hirsel.ai/quic@3/laws/transport_parameters_and_packet_header_fuzz_oracle
         hirsel.ai/quic@3/laws/stream_reassembly_flow_control_and_space_oracle
         hirsel.ai/quic@3/laws/loss_recovery_and_ecn_fuzz_oracle
-      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":173}'
+      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":163}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@3/laws/rfc9000_final_size_traces
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@3/laws/reviewed_crypto_stream

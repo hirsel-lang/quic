@@ -8,7 +8,23 @@ fn field(doc: std.json.Json, key: String) -> Option[View[std.json.Json]] in doc 
     std.json.find(members, key)
 }
 
-fn verdict(input: String) -> Option[(bool, String)] {
+/// The pinned runner writes one row for each client/server pair. Each invocation
+/// requests exactly one pair, so extra rows cannot stand in for missing cases.
+fn endpoint(doc: std.json.Json, key: String) -> Option[String] {
+    let Some(Arr(names)) = field(doc, key) else {
+        return None
+    }
+    let mut found: Option[String] = None
+    for name in names {
+        if let Some(_) = found {
+            return None
+        }
+        found = Some(string.from(std.json.as_text(name)?))
+    }
+    take found
+}
+
+fn verdict(input: String, stem: String, expected: List[String]) -> Option[(bool, String)] {
     region r {
         let Ok(doc) = std.json.parse(r, input) else {
             return None
@@ -16,18 +32,40 @@ fn verdict(input: String) -> Option[(bool, String)] {
         let Some(Arr(rows)) = field(doc, "results") else {
             return None
         }
+        let client = endpoint(doc, "clients")?
+        let server = endpoint(doc, "servers")?
+        let pair = if client == "hirsel" {
+            "\(server)-client"
+        } else if server == "hirsel" {
+            "\(client)-server"
+        } else {
+            return None
+        }
+        if pair != stem || list.is_empty(expected) {
+            return None
+        }
+        let mut pending: Map[String, bool] = map.new()
+        for name in expected {
+            map.insert(mut pending, clone(name), true)
+        }
         let mut succeeded = 0u64
         let mut failed = 0u64
         let mut unsupported = 0u64
         let mut peer_fault = 0u64
         let mut not_tested = 0u64
         let mut cells = string.new()
+        let mut seen = false
         for row in rows {
+            if seen {
+                return None
+            }
+            seen = true
             let Arr(cases) = row else {
                 return None
             }
             for item in cases {
                 let name = std.json.as_text(field(item, "name")?)?
+                let _ = map.remove(mut pending, name)?
                 let result = std.json.as_text(field(item, "result")?)?
                 if result == "succeeded" {
                     succeeded += 1
@@ -42,7 +80,9 @@ fn verdict(input: String) -> Option[(bool, String)] {
                 }
                 string.push(mut cells, " \(name)=\(result)")
             }
-            break
+        }
+        if succeeded + failed + unsupported + peer_fault + not_tested != list.len(expected) {
+            return None
         }
         Some((
             failed == 0
@@ -53,27 +93,25 @@ fn verdict(input: String) -> Option[(bool, String)] {
 }
 
 pub fn main(d: Dir, out: Stdout, argv: Args) -> Result[(), Exit] waits {
-    let mut passed = args.len(argv) > 0
-    for i in 0u64 .. args.len(argv) {
-        let stem = option.unwrap(args.get(argv, i))
-        let mut input = string.new()
-        if let Error(_) = std.file.read_string_bounded(d, mut input, "\(stem).json", 16777216) {
-            result
-                .unwrap(stdout.write_line(
-                out, "\(stem) MISSING: the runner wrote no readable result",
-            ))
-            passed = false
-        } else if let Some((ok, text)) = verdict(input) {
-            result.unwrap(stdout.write_line(out, "\(stem) \(text)"))
-            passed = passed && ok
-        } else {
-            result.unwrap(stdout.write_line(out, "\(stem) malformed result"))
-            passed = false
+    if args.len(argv) < 2 {
+        return Error(Exit(status: 1))
+    }
+    let stem = option.unwrap(args.get(argv, 0))
+    let mut expected: List[String] = list.new()
+    for i in 1u64 .. args.len(argv) {
+        list.push(mut expected, string.from(option.unwrap(args.get(argv, i))))
+    }
+    let mut input = string.new()
+    if let Error(_) = std.file.read_string_bounded(d, mut input, "\(stem).json", 16777216) {
+        result.unwrap(stdout.write_line(out, "\(stem) MISSING: no readable result"))
+    } else if let Some((ok, text)) = verdict(input, stem, expected) {
+        result.unwrap(stdout.write_line(out, "\(stem) \(text)"))
+        if ok {
+            return Ok(())
         }
-    }
-    if passed {
-        Ok(())
     } else {
-        Error(Exit(status: 1))
+        result
+            .unwrap(stdout.write_line(out, "\(stem) malformed result or wrong peer, role or cases"))
     }
+    Error(Exit(status: 1))
 }

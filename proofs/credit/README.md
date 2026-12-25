@@ -9,7 +9,7 @@ On every reachable connection, whatever arrives, is read, reset or retired, in a
 * **Return** (`credit_returns`, `stream_credit_returns`): less than one share is held back. A share is an eighth of the window, or at most two packets for a window under 16 KiB. On a path where the window is the limit, this is what the peer loses.
 * **No deadlock** (`blocked_means_unread`): a peer without connection credit waits only for bytes nobody has read. No read byte is held back from it.
 * **Sent credit stays** (`sent_credit_stays`, `never_refused`): no step lowers the connection's limit, and `stream_eq` shows the same for a stream. A peer that keeps to any limit it was ever given is not refused, however late or out of order that update arrived.
-* **No faults** (`arithmetic_never_faults`): below 2^62 bytes, the most a frame can grant, nothing overflows on the connection.
+* **No faults** (`arithmetic_never_faults`): when arrivals and the advancing read offset plus its window fit the QUIC varint range, arithmetic succeeds and both accepted bytes and the resulting absolute limit are at most 2^62 − 1.
 
 ## Broken arithmetic
 

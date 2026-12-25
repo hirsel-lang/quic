@@ -35,6 +35,8 @@ jobs:
           --dir /www --dir /downloads --dir /hq --dir /logs/qlog -o qns/endpoint
       - name: Build the native result checker
         run: hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
+      - name: Reject incomplete QNS matrices
+        run: python3 qns/run.py check-verdict
       - uses: actions/upload-artifact@v4
         with:
           name: qns-context
@@ -100,3 +102,27 @@ jobs:
             ${{ runner.temp }}/qns/results/*.out
             ${{ runner.temp }}/qns/results/logs-*
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verdict-${{ matrix.peer }}-${{ matrix.role }}
+          path: ${{ runner.temp }}/qns/results/${{ matrix.peer }}-${{ matrix.role }}.json
+          if-no-files-found: error
+
+  summary:
+    needs: runner
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: qns-context
+          path: ${{ runner.temp }}/context
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verdict-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/qns/results
+      - name: Require all six peer and role combinations
+        run: |
+          install -m 755 "$RUNNER_TEMP/context/verdict-tool" qns/verdict-tool
+          python3 qns/run.py summary --scratch "$RUNNER_TEMP/qns"

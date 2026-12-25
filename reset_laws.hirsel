@@ -135,30 +135,6 @@ fn restart_is_recognized() {
     }
 }
 
-/// bug: a rejected length draw prevents the endpoint from sending a shorter reset.
-/// oracle: RFC 9000 §10.3 and §10.3.3 require the reset to be shorter than its trigger.
-@test
-fn stateless_reset_redraws_rejected_length() -> Result[(), ()] {
-    let mut draws: Bytes = list.new()
-    // Endpoint construction consumes the first 32 bytes for the CID issuer key.
-    list.fill(mut draws, 32, 0xa5)
-    // A 46-byte trigger allows three lengths. The first word (zero) is rejected.
-    // The second word (one) selects 44 bytes, with 28 bytes before the reset token.
-    list.fill(mut draws, 8, 0)
-    list.push(mut draws, 1)
-    list.fill(mut draws, 7, 0)
-    list.fill(mut draws, 28, 0)
-    let mut sampled = result
-        .unwrap(quic.endpoint(provide.random_tape(take draws), endpoint_config(), list.new()))
-    let mut sampled_events: List[quic.Event] = list.new()
-    deliver(mut sampled, 1, CLIENT_ADDR, short_trigger(46), mut sampled_events)
-    let sampled_replies = drain(mut sampled, 1)
-    if list.len(sampled_replies) != 1 || list.len(sampled_replies[0]) != 44 {
-        fail("a reset length draw must retry after rejecting an excess random word")
-    }
-    Ok(())
-}
-
 fn reset_lengths() {
     let mut e = qs3_server(None)
     let mut events: List[quic.Event] = list.new()

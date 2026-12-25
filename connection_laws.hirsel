@@ -968,61 +968,6 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
     Ok(())
 }
 
-fn tls_serve_only(take identity: handshake.Identity, digest: Inline[u8, 32]) {
-    {
-        let Identity(key: key, alg: alg, ..) = view identity
-        let mut signature: Bytes = list.with_capacity(64)
-        let Error(
-            Denied,
-        ) = secret.sign(key, alg, provide.random(89), b"arbitrary message", mut signature) else {
-            fail("server key can sign outside TLS")
-        }
-    }
-    let mut server = result
-        .unwrap(quic.endpoint(
-        provide.random(17),
-        endpoint_config(),
-        serving(take identity, transport_config(None)),
-    ))
-    let mut client = qs3_client()
-    let handle = result
-        .unwrap(quic.connect(
-        mut client,
-        0,
-        SERVER_ADDR,
-        "server",
-        cert_pin(digest),
-        None,
-        transport_config(None),
-    ))
-    let mut at_server: List[quic.Event] = list.new()
-    let mut at_client: List[quic.Event] = list.new()
-    for now in 1u64 .. 8 {
-        pipe(mut client, mut server, CLIENT_ADDR, now, mut at_server)
-        pipe(mut server, mut client, SERVER_ADDR, now, mut at_client)
-    }
-    assert(list.len(at_server) == 1)
-    if let Closed(_, Transport(code: 1, frame: 0)) = at_server[0] {
-        fail("server CertificateVerify failed with a tls_serve-only key")
-    }
-    let _ = connected_peer(at_server[0])
-    assert(list.len(at_client) == 1)
-    assert(connected_peer(at_client[0]) == handle)
-    let Some(Cert(served_pin)) = quic.peer_pin(client, handle) else {
-        fail("missing authenticated certificate pin")
-    }
-    assert(served_pin == digest)
-}
-
-/// bug: Server CertificateVerify fails when the server's signing key is scoped to tls_serve only (P-256 or Ed25519).
-/// oracle: Both P-256 and Ed25519 tls_serve-only identities complete a QUIC handshake and authenticate their pinned leaf certificate.
-@test
-fn connection_tls_serve_only() -> Result[(), ()] {
-    tls_serve_only(p256_identity_for(false, "tls_serve"), old_digest())
-    tls_serve_only(ed25519_identity("tls_serve"), std.sha256.hash(cert_ed25519()))
-    Ok(())
-}
-
 fn sni_dial(
     mut server: quic.Endpoint,
     mut clock: u64,

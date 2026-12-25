@@ -8,6 +8,8 @@
 //   endpoint client TESTCASE IP PORT NAME PIN NAME...
 //     fetches each name into /downloads over one connection, or one connection per name
 //     for `multiconnect`, pinning the server's leaf by its SHA-256 (QUIC-3).
+//     `resumption` and `zerortt` fetch the first name separately to obtain a ticket.
+//     `keyupdate` changes the sending key once the peer acknowledges the first phase.
 // Directory grants, in order: /www, /downloads, /hq, /logs/qlog (the runner's QLOGDIR,
 // where <role>.sqlog collects each connection's qlog events).
 const SECOND: u64 = 1000000000
@@ -567,6 +569,19 @@ fn serve(
     )
     let mut e = result
         .unwrap(quic.endpoint(r, endpoint_config(r, testcase == "retry"), take profiles))
+    if testcase == "resumption" || testcase == "zerortt" {
+        result.unwrap(quic.enable_tickets(mut e, clock, quic.handshake.ticket_defaults()))
+        let key = result.unwrap(secret.ticket_key(r))
+        let mut keys: List[quic.handshake.TicketKey] = list.new()
+        list.push(
+            mut keys,
+            quic.handshake.TicketKey(
+                protector: result.unwrap(quic.handshake.ticket_protector(key)),
+                issued_at: host.wall_ms(clock),
+            ),
+        )
+        result.unwrap(quic.set_ticket_keys(mut e, take keys))
+    }
     result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
     let mut trace = open_trace(qlog, "server", host.mono_ns(clock))
     let mut socket = bind(n, out, 443)
@@ -668,6 +683,21 @@ fn serve(
     Ok(())
 }
 
+fn start_requests(mut e: quic.Endpoint, c: quic.ConnectionHandle, mut exchanges: List[Exchange]) {
+    for i in 0u64 .. list.len(exchanges) {
+        if exchanges[i].s == None {
+            match quic.open(mut e, c, true) {
+                Ok(s) => {
+                    exchanges[i].s = Some(s)
+                    exchanges[i].writing = true
+                },
+                Error(_) => break,
+            }
+        }
+    }
+    write_pending(mut e, mut exchanges)
+}
+
 fn fetch(
     mut e: quic.Endpoint,
     mut socket: UdpSocket,
@@ -679,9 +709,15 @@ fn fetch(
     take server: String,
     pin: String,
     names: List[String],
-) -> Result[(), Exit] waits {
+    testcase: String,
+    take ticket: Option[quic.handshake.ClientSession],
+) -> Result[Option[quic.handshake.ClientSession], Exit] waits {
+    let resuming = option.is_some(ticket)
+    let early = testcase == "zerortt" && resuming
+    let update = testcase == "keyupdate"
+    let mut updated = false
     let c = result
-        .unwrap(quic.connect(
+        .unwrap(quic.connect_with_policy(
         mut e,
         host.mono_ns(clock),
         to,
@@ -689,6 +725,10 @@ fn fetch(
         pins(pin),
         None,
         transport(false),
+        None,
+        take ticket,
+        early,
+        quic.handshake.compatibility(),
     ))
     let _ = group(mut trace, c)
     let mut exchanges: List[Exchange] = list.with_capacity(list.len(names))
@@ -711,6 +751,14 @@ fn fetch(
             ),
         )
     }
+    // Queue the resumed requests before drive sends the first flight.
+    if early {
+        start_requests(mut e, c, mut exchanges)
+        if list.is_empty(exchanges) || exchanges[0].s == None {
+            say(out, "no early stream credit")
+            return Error(Exit(status: 1))
+        }
+    }
     let mut connected = false
     let mut left = list.len(names)
     let mut events: List[quic.Event] = list.new()
@@ -724,7 +772,19 @@ fn fetch(
         drain_qlog(mut trace, mut e, c)
         for event in events {
             match event {
-                Connected(..) => {
+                Connected(c: rc, ..) => {
+                    if rc != c {
+                        continue
+                    }
+                    if resuming {
+                        let Some(evidence) = quic.peer_evidence(e, c) else {
+                            return Error(Exit(status: 1))
+                        }
+                        if !evidence.resumed || evidence.early_data != early {
+                            say(out, "unexpected resumption or early data status")
+                            return Error(Exit(status: 1))
+                        }
+                    }
                     say(out, "connected")
                     connected = true
                 },
@@ -756,7 +816,11 @@ fn fetch(
                         }
                     }
                 },
-                Closed(_, reason) => {
+                EarlyDataRejected(rc) if rc == c => {
+                    say(out, "early data rejected")
+                    return Error(Exit(status: 1))
+                },
+                Closed(rc, reason) if rc == c => {
                     say(out, "closed early: \(closed_reason(reason))")
                     return Error(Exit(status: 1))
                 },
@@ -765,24 +829,21 @@ fn fetch(
         }
         list.clear(mut events)
         if connected {
-            for i in 0u64 .. list.len(exchanges) {
-                if exchanges[i].s == None {
-                    match quic.open(mut e, c, true) {
-                        Ok(s) => {
-                            exchanges[i].s = Some(s)
-                            exchanges[i].writing = true
-                        },
-                        Error(_) => break,
-                    }
-                }
+            if update && !updated && left > 0 {
+                updated = result.unwrap(quic.try_key_update(mut e, c))
             }
-            write_pending(mut e, mut exchanges)
+            start_requests(mut e, c, mut exchanges)
         }
     }
+    if update && !updated {
+        say(out, "transfer finished without a key update")
+        return Error(Exit(status: 1))
+    }
+    let saved = quic.take_session_ticket(mut e, c)
     quic.close(mut e, c, 0, b"")
     let _ = quic.drive(mut e, clock, mut socket, mut events, host.mono_ns(clock))
     drain_qlog(mut trace, mut e, c)
-    Ok(())
+    Ok(take saved)
 }
 
 fn client(
@@ -815,11 +876,65 @@ fn client(
         for name in names {
             let mut one: List[String] = list.with_capacity(1)
             list.push(mut one, string.from(name))
-            fetch(mut e, mut socket, clock, out, downloads, mut trace, to, clone(server), pin, one)?
+            let _ = fetch(
+                mut e,
+                mut socket,
+                clock,
+                out,
+                downloads,
+                mut trace,
+                to,
+                clone(server),
+                pin,
+                one,
+                testcase,
+                None,
+            )?
         }
         return Ok(())
     }
-    fetch(mut e, mut socket, clock, out, downloads, mut trace, to, take server, pin, names)
+    let resume = testcase == "resumption" || testcase == "zerortt"
+    let mut saved: Option[quic.handshake.ClientSession] = None
+    if resume {
+        if list.len(names) < 2 {
+            return Error(Exit(status: 1))
+        }
+        let mut first: List[String] = list.new()
+        list.push(mut first, list.remove(mut names, 0))
+        saved = fetch(
+            mut e,
+            mut socket,
+            clock,
+            out,
+            downloads,
+            mut trace,
+            to,
+            clone(server),
+            pin,
+            first,
+            testcase,
+            None,
+        )?
+        if !option.is_some(saved) {
+            say(out, "server issued no session ticket")
+            return Error(Exit(status: 1))
+        }
+    }
+    let _ = fetch(
+        mut e,
+        mut socket,
+        clock,
+        out,
+        downloads,
+        mut trace,
+        to,
+        take server,
+        pin,
+        names,
+        testcase,
+        take saved,
+    )?
+    Ok(())
 }
 
 pub fn main(

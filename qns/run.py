@@ -4,8 +4,9 @@ against quinn, quiche and msquic, in both roles.
 
 `run` builds the image from that context and runs the runner (a clone outside the repo at
 RUNNER_COMMIT) on this host against one peer, with Hirsel in each requested role. Each
-run writes `<peer>-<role>.json`; the run fails when a JSON is missing, has no succeeded
-case, or has a failed one. It needs Docker and tshark >= 4.5 (the workflow installs them).
+run writes `<peer>-<role>.json`. Every requested pair must report each requested case
+once, with at least one success and no failures. Summary checks the full matrix.
+The runner needs Docker and tshark >= 4.5 (the workflow installs them).
 
 Two kinds of failed cell are reported under their own name and do not fail the run, but only
 when that cell's captures prove them (`capture.py`). Both are counted and shown as warnings, and
@@ -96,6 +97,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import capture
 
@@ -105,7 +107,7 @@ IMAGE = 'hirsel-qns:local'
 # runner's handshakeloss and handshakecorruption tests start; it has no test of its own.
 CASES = ['handshake', 'transfer', 'retry', 'keyupdate', 'chacha20',
          'rebind-port', 'rebind-addr', 'ecn', 'amplificationlimit', 'blackhole', 'handshakeloss',
-         'transferloss', 'handshakecorruption', 'transfercorruption']
+         'transferloss', 'handshakecorruption', 'transfercorruption', 'resumption', 'zerortt']
 # Where msquic's server writes its keys, in its own log directory.
 MSQUIC_KEYS = 'challenge-keys.log'
 PEERS = ['quinn', 'quiche', 'msquic']
@@ -137,12 +139,14 @@ def run(args):
         name = f'{args.peer}-{role}'
         if run_cases(runner, results, name, server, client, args.cases):
             judge(runner, results, name, server, client)
-    return summarize(results, [f'{args.peer}-{role}' for role in args.roles.split(',')])
+    return summarize(results, [args.peer], args.roles.split(','), args.cases.split(','))
 
 
 def run_cases(runner, results, name, server, client, cases):
     # The runner's own exit status only says some case did not succeed; the JSON
     # judged below is the verdict.
+    # A runner crash must not inherit a previous run's verdict in a reused scratch dir.
+    (results / f'{name}.json').unlink(missing_ok=True)
     environment = dict(os.environ)
     if server == 'msquic':
         environment['SERVER_PARAMS'] = f'-sslkeylogfile:/logs/{MSQUIC_KEYS}'
@@ -172,6 +176,8 @@ def judge(runner, results, name, server, client):
     table = json.loads(path.read_text())
     cell = lambda run, case: results / f'logs-{run}' / f'{server}_{client}' / case
     notes = []
+    if len(table.get('results', [])) != 1:
+        return  # The native verdict rejects missing or extra rows.
     for item in table['results'][0]:
         case = item['name']
         if item['result'] != 'failed':
@@ -183,7 +189,13 @@ def judge(runner, results, name, server, client):
             if not run_cases(runner, results, again, server, client, case):
                 result = 'failed'
                 break
-            result = json.loads((results / f'{again}.json').read_text())['results'][0][0]['result']
+            retry = json.loads((results / f'{again}.json').read_text())
+            rows = retry.get('results', [])
+            if (retry.get('servers') != [server] or retry.get('clients') != [client]
+                    or len(rows) != 1 or len(rows[0]) != 1 or rows[0][0].get('name') != case):
+                result = 'failed'
+                break
+            result = rows[0][0]['result']
             if result == 'failed':
                 result = classify(server, case, cell(again, case))
             elif result != 'succeeded':
@@ -200,10 +212,42 @@ def judge(runner, results, name, server, client):
             summary.writelines(f'- {name} {note}\n' for note in notes)
 
 
-def summarize(results, expected=None):
-    stems = expected or sorted(p.stem for p in results.glob('*.json') if '-again' not in p.stem)
-    return subprocess.run([Path(__file__).with_name('verdict-tool').resolve(), *stems],
-                          cwd=results.parent).returncode
+def summarize(results, peers=PEERS, roles=ROLES, cases=CASES):
+    tool = Path(__file__).with_name('verdict-tool').resolve()
+    failed = False
+    for peer in peers:
+        for role in roles:
+            if subprocess.run([tool, f'{peer}-{role}', *cases], cwd=results.parent).returncode:
+                failed = True
+    return int(failed)
+
+
+def check_verdict():
+    """Exercise the built checker and the same full-matrix summary used in CI."""
+    with tempfile.TemporaryDirectory() as scratch:
+        results = Path(scratch) / 'results'
+        results.mkdir()
+        for peer in PEERS:
+            for role in ROLES:
+                server, client = ('hirsel', peer) if role == 'server' else (peer, 'hirsel')
+                record = {'servers': [server], 'clients': [client],
+                          'results': [[{'name': case, 'result': 'succeeded'} for case in CASES]]}
+                path = results / f'{peer}-{role}.json'
+                path.write_text(json.dumps(record))
+        if summarize(results):
+            raise SystemExit('complete matrix failed')
+        path.unlink()
+        if not summarize(results):
+            raise SystemExit('missing peer/role passed')
+        row = record['results'][0]
+        for label, rows in [('missing case', [row[:-1]]), ('duplicate', [row[:-1] + row[:1]]),
+                            ('extra pair', [row, row]), ('empty', [])]:
+            path.write_text(json.dumps(dict(record, results=rows)))
+            if not summarize(results, [peer], [role]):
+                raise SystemExit(f'{label} passed')
+        path.write_text(json.dumps(dict(record, servers=[client], clients=[server])))
+        if not summarize(results, [peer], [role]):
+            raise SystemExit('wrong role passed')
 
 
 def main():
@@ -215,9 +259,12 @@ def main():
     r.add_argument('--roles', default=','.join(ROLES))
     r.add_argument('--cases', default=','.join(CASES))
     s = sub.add_parser('summary')
+    sub.add_parser('check-verdict')
     for p in (r, s):
         p.add_argument('--scratch', type=Path, required=True)
     args = parser.parse_args()
+    if args.command == 'check-verdict':
+        return check_verdict()
     args.scratch = args.scratch.resolve()
     args.scratch.mkdir(parents=True, exist_ok=True)
     return {'run': run, 'summary': lambda a: summarize(a.scratch / 'results')}[args.command](args)

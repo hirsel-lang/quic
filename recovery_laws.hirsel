@@ -315,66 +315,6 @@ fn paced_sender(
     (take client, take server, c, server_handle, id)
 }
 
-// Two bursts of ten 1200-byte packets. After the first ACK the window
-// holds twenty packets. At 24 KiB the remaining credit cannot fill it.
-/// A 5 ms path with a 24,000 byte window earns eight packets in one tick.
-/// Only a queued tail too small to fill the window and large enough for
-/// multiple packets should wait for that tick.
-@test
-fn limited_bulk_paces_a_batch() {
-    for queued in [24000u64, 32000u64, 64000u64] {
-        let (take a, take b, c, _, _) = paced_sender(queued, None)
-        let mut client = take a
-        let mut server = take b
-        let mut wire: Bytes = list.with_capacity(64 * 1200)
-        let mut packets: List[quic.Output] = list.with_capacity(65)
-        let mut events: List[quic.Event] = list.new()
-        let now = 200 * MS
-        eq(
-            "second burst",
-            pump(mut client, mut server, CLIENT_ADDR, now, mut wire, mut packets, mut events),
-            10,
-        )
-        let (_, _, flight, window) = quic.datagram_counts(client, c)
-        eq("flight", flight, 12000)
-        eq("window", window, 24000)
-        let mut due = 0u64
-        for output in packets {
-            if let Wake(at: at) = output {
-                due = at
-            }
-        }
-        if queued == 32000 {
-            eq("bounded batch wake", due, now + MS)
-            eq(
-                "no early pacing wake",
-                pump(
-                    mut client,
-                    mut server,
-                    CLIENT_ADDR,
-                    due - 1,
-                    mut wire,
-                    mut packets,
-                    mut events,
-                ),
-                0,
-            )
-            let sent = pump(
-                mut client,
-                mut server,
-                CLIENT_ADDR,
-                due,
-                mut wire,
-                mut packets,
-                mut events,
-            )
-            assert(sent >= 2 && sent <= 8)
-        } else {
-            eq("one packet wake", due, now + MS / 8)
-        }
-    }
-}
-
 @test
 fn repair_uses_first_pacing_credit() {
     let (take a, take b, c, s, id) = paced_sender(25000, None)

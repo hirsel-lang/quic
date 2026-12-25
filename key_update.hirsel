@@ -51,6 +51,28 @@ fn seal_reserved(keys: Option[path_keys.PathKeys]) -> bool noalloc {
     }
 }
 
+/// Start a key update on the next 1-RTT transmission (RFC 9001 §6.1).
+/// Returns false until the handshake is confirmed, this phase has been
+/// acknowledged and the peer has answered any previous update.
+pub fn try_key_update(mut e: Endpoint, id: ConnectionHandle) -> Result[bool, QuicError] {
+    let Some(i) = slot_at_mut(mut e, id) else {
+        return Error(UnknownConnection)
+    }
+    if let Some(mut c) = e.connections[i] {
+        if open_life(c) {
+            if let Some(mut keys) = c.keys {
+                return match path_keys.initiate(mut keys) {
+                    Ok(()) => Ok(true),
+                    Error(Blocked) => Ok(false),
+                    Error(_) => Error(Handshake(LocalFailure)),
+                }
+            }
+            return Ok(false)
+        }
+    }
+    Error(UnknownConnection)
+}
+
 /// Before 1-RTT packets are staged: update the send key of every path at `update_at` when
 /// allowed, and close with AEAD_LIMIT_REACHED (0x0f) when no update leaves room (§6.6).
 fn key_maintenance(mut c: Connection, now: u64) {

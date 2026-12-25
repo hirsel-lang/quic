@@ -183,7 +183,8 @@ fn in_flight_across_update() {
         hand(mut server, 2 * MS, CLIENT_ADDR, old[i], mut at_server)
     }
     run_at(mut client, mut server, 3 * MS, mut at_server, mut at_client)
-    quic.set_aead_limits(mut client, c, 0, NEVER, false)
+    assert(result.unwrap(quic.try_key_update(mut client, c)))
+    assert(!result.unwrap(quic.try_key_update(mut client, c)))
     let fresh = result.unwrap(quic.open(mut client, c, true))
     let _ = result.unwrap(quic.write(mut client, c, fresh, pattern(100, 9), false))
     let t = 4 * MS

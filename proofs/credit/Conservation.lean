@@ -614,8 +614,9 @@ theorem stream_credit_returns {x : Stream} (hx : x ∈ c.streams) (going : x.fin
   unfold Due at this
   omega
 
-/-- Below 2^62 bytes, the most a frame can grant, no arithmetic on credit overflows. -/
-theorem arithmetic_never_faults {n read : UInt64} (window : w.toNat ≤ 2 ^ 62)
+/-- Intermediate sums have machine-word headroom even if the next limit
+would be too large to encode. -/
+theorem arithmetic_headroom {n read : UInt64} (window : w.toNat ≤ 2 ^ 62)
     (more : c.arrived.toNat + n.toNat < 2 ^ 62) (some_read : read.toNat ≤ c.arrived.toNat + n.toNat) :
     ∃ o, use_credit c.limit c.arrived n = .ok o ∧
       ∀ used, o = some used → ∃ l, connection_limit w c.limit used read = .ok l := by
@@ -627,6 +628,27 @@ theorem arithmetic_never_faults {n read : UInt64} (window : w.toNat ≤ 2 ^ 62)
   simp only at law
   obtain ⟨l, lok, _⟩ := connection_law w c.limit used read (by omega) (by omega) (by omega)
   exact ⟨l, lok⟩
+
+/-- QUIC-2: a receive and its credit update fit RFC 9000 §16. The absolute limit
+includes the window beyond the read offset. Only intermediate sums may be wider. -/
+theorem arithmetic_never_faults {n read : UInt64}
+    (more : c.arrived.toNat + n.toNat ≤ 2 ^ 62 - 1)
+    (some_read : read.toNat ≤ c.arrived.toNat + n.toNat)
+    (forward : c.read.toNat ≤ read.toNat)
+    (window : read.toNat + w.toNat ≤ 2 ^ 62 - 1) :
+    ∃ o, use_credit c.limit c.arrived n = .ok o ∧
+      ∀ used, o = some used → used.toNat ≤ 2 ^ 62 - 1 ∧
+        ∃ l, connection_limit w c.limit used read = .ok l ∧
+          (l.getD c.limit).toNat ≤ 2 ^ 62 - 1 := by
+  have bound := (reachable_inv h).bound
+  obtain ⟨o, ok, grant⟩ := arithmetic_headroom h (n := n) (read := read)
+    (by omega) (by omega) some_read
+  refine ⟨o, ok, ?_⟩
+  rintro used rfl
+  have := (use_eq ok).1
+  obtain ⟨l, lok⟩ := grant used rfl
+  have := (connection_eq lok).2.2
+  exact ⟨by omega, l, lok, by omega⟩
 
 end
 

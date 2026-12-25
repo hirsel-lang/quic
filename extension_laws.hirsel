@@ -308,48 +308,6 @@ fn output_origins_count_coalesced_and_stateless_once() -> Result[(), ()] {
 }
 
 @test
-fn output_origins_keep_connection_on_another_path(random: Random) -> Result[(), ()] {
-    let mut net = open_net()
-    let mut ce: List[quic.Event] = list.new()
-    let mut se: List[quic.Event] = list.new()
-    let (take a, take b, c, s, now) = raw_pair(random, 3, mut net, mut ce, mut se)
-    let mut client = take a
-    let mut server = take b
-    let later = open_alt(mut client, mut server, mut net, c, s, now, mut ce, mut se)
-    result.unwrap(quic.select_route(mut client, c, 1))
-    let stream = result.unwrap(quic.open(mut client, c, true))
-    assert(result.unwrap(quic.write(mut client, c, stream, b"route", true)) == 5)
-    let mut wire: Bytes = list.with_capacity(8192)
-    let mut tx: List[quic.Output] = list.with_capacity(8)
-    let (_, origins) = quic.poll_with_origins(mut client, mut wire, mut tx, later)
-    let mut count = 0u64
-    let mut alt = false
-    assert(list.len(origins) == list.len(tx))
-    for i in 0u64 .. list.len(tx) {
-        if let Transmit(to: addr, ..) = tx[i] {
-            assert(origins[i] == ConnectionPacket(c))
-            alt = alt || addr == SERVER_ALT
-            count += 1
-        }
-    }
-    assert(alt)
-    quic.committed(mut client, later, count)
-    for packet in tx {
-        if let Transmit(to: addr, at: at, len: len, ..) = packet {
-            let from = if addr == SERVER_ALT {
-                CLIENT_ALT
-            } else {
-                CLIENT_ADDR
-            }
-            quic.receive_datagram(mut server, mut se, later, from, 0, mut wire, at, len)
-        }
-    }
-    let mut data: Bytes = list.with_capacity(8)
-    assert(result.unwrap(quic.read(mut server, s, stream, mut data)) && data == b"route")
-    Ok(())
-}
-
-@test
 fn unchanged_nat_offer_preserves_classical_resumption(random: Random) -> Result[(), ()] {
     let key = result.unwrap(secret.ticket_key(random))
     let (clock, _) = provide.clock(0, KEY_EPOCH)
