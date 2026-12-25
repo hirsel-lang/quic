@@ -935,14 +935,27 @@ fn commit_packet(
     p: StagedPacket,
     staged_frames: List[SentFrame],
 ) -> bool {
-    if to == c.peer {
+    let mut alternate = p.challenge && probing_preferred(c, to)
+    if let Some(i) = p.path_reply {
+        if let Some(reply) = c.path_replies[i] {
+            alternate = reply.preferred && probing_preferred(c, to)
+        }
+        c.path_replies[i] = None
+    }
+    if alternate {
+        if let Some(mut probe) = c.probe {
+            if let Some(mut target) = probe.preferred {
+                target.room -= order.min(target.room, p.size)
+                if p.challenge {
+                    target.pending = false
+                }
+            }
+        }
+    } else if to == c.peer {
         c.path_sent = int.saturating_add(c.path_sent, p.size)
         if p.challenge {
             list.clear(mut c.application.challenge_out)
         }
-    }
-    if let Some(i) = p.path_reply {
-        c.path_replies[i] = None
     }
     match kind {
         Initial => commit_space(mut c.initial, p),
@@ -986,7 +999,10 @@ fn commit_packet(
         Server => true,
         Client => false,
     }
-    let on_path = to == c.peer && c.validated && mtu_epoch == recovery.mtu_epoch(c.recovery)
+    let on_path = !alternate
+        && to == c.peer
+        && c.validated
+        && mtu_epoch == recovery.mtu_epoch(c.recovery)
     if p.eliciting || (kind == Initial && !server) {
         // B.4: a padded Initial counts in flight even when it only acknowledges. A
         // packet that is neither is never retransmitted nor counted, so it is not

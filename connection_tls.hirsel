@@ -211,6 +211,7 @@ fn apply_profile(
     )
     p.original_destination = Some(clone(c.original_id))
     p.retry_source = clone(c.retry_source)
+    p.preferred_address = clone(c.preferred_offer)
     if list.len(c.reset) == 16 {
         p.stateless_reset_token = Some(clone(c.reset))
     }
@@ -307,6 +308,19 @@ fn advance_tls(
                 int.saturating_mul(params.max_ack_delay_ms, 1000000),
             )
             c.peer_reset = clone(params.stateless_reset_token)
+            if let Some(offer) = params.preferred_address {
+                let end = list.len(offer)
+                if list.is_empty(c.peer_id) || preferred_cid(offer) == c.peer_id {
+                    return Error(Tls(TransportParameterError))
+                }
+                new_connection_id(
+                    mut c,
+                    1,
+                    0,
+                    preferred_cid(offer),
+                    list.slice(offer, end - 16, end),
+                )?
+            }
             negotiate_paths(mut c, params, now)?
             let server = match c.side {
                 Server => true,

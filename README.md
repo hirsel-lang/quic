@@ -110,6 +110,14 @@ has been reused. `StatelessPacket` and `WakeTimer` have no connection.
 A coalesced datagram counts once. Call `quic.committed` with the actual sent
 datagram prefix, excluding timers. Staging alone proves no transmission.
 
+To offer a second server address, bind both UDP sockets and call
+`quic.set_preferred_address` before accepting connections. Pass the original
+socket and the optional second socket to `quic.drive_listeners`. In a custom
+event loop, use `quic.receive_preferred` for the second socket and
+`quic.preferred_sources` after polling to select the socket for each datagram.
+Clients automatically probe a same-family offer after handshake confirmation.
+Stream traffic continues on the original path until validation succeeds.
+
 To enable address validation on reconnect, set a lifetime with
 `quic.set_address_token_life` on the server. Address tokens are disabled by
 default. The client can retrieve a token with `quic.take_address_token` and

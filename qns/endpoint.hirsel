@@ -585,6 +585,12 @@ fn serve(
     result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
     let mut trace = open_trace(qlog, "server", host.mono_ns(clock))
     let mut socket = bind(n, out, 443)
+    let mut preferred: Option[UdpSocket] = None
+    if testcase == "connectionmigration" {
+        let address = Addr(ip: V4(193, 167, 100, 100), port: 4443)
+        preferred = Some(bind(n, out, address.port))
+        result.unwrap(quic.set_preferred_address(mut e, address))
+    }
     say(out, "listening 443")
     let mut exchanges: List[Exchange] = list.new()
     let mut events: List[quic.Event] = list.new()
@@ -592,7 +598,14 @@ fn serve(
     while true {
         if let Error(
             _,
-        ) = quic.drive(mut e, clock, mut socket, mut events, host.mono_ns(clock) + SECOND) {
+        ) = quic.drive_listeners(
+            mut e,
+            clock,
+            mut socket,
+            mut preferred,
+            mut events,
+            host.mono_ns(clock) + SECOND,
+        ) {
             say(out, "udp error")
         }
         for event in events {

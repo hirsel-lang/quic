@@ -8,7 +8,7 @@ set -e
 case "$TESTCASE" in
   handshake|transfer|retry|multiconnect|ecn|keyupdate|resumption|zerortt) ;;
   # The client cannot yet restrict its offer to ChaCha20.
-  chacha20) [ "$ROLE" = server ] || exit 127 ;;
+  chacha20|connectionmigration) [ "$ROLE" = server ] || exit 127 ;;
   *) exit 127 ;;
 esac
 

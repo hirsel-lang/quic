@@ -281,7 +281,7 @@ fn route_hold(mut c: Connection) noalloc {
         c.streams.observer.gap = true
     }
     let probing = match c.probe {
-        Some(_) => true,
+        Some(p) => option.is_none(p.preferred),
         None => false,
     }
     c.application.hold_data = probing || c.route != 0 || c.path0_closed

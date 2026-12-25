@@ -1,0 +1,248 @@
+/// Advertise a second listening socket on new connections. Feed datagrams from
+/// that socket to receive_preferred and use preferred_sources after each poll.
+pub fn set_preferred_address(mut e: Endpoint, address: Addr) -> Result[(), QuicError] {
+    if address.port == 0
+        || address.ip == std.net.UNSPECIFIED_V4
+        || address.ip == std.net.UNSPECIFIED_V6
+        || list.is_empty(e.profiles)
+        || e.live != 0 {
+        return Error(Config)
+    }
+    e.preferred_address = Some(address)
+    Ok(())
+}
+
+/// Preview sequence one. Only add_connection consumes either issuer value.
+fn preferred_offer(e: Endpoint, address: Addr) -> Option[Bytes] {
+    let mut issuer = CidIssuer(
+        key: secret.share(e.issuer.key),
+        counter: clone(e.issuer.counter),
+        spent: e.issuer.spent,
+    )
+    consume_cid(mut issuer)
+    if issuer.spent {
+        return None
+    }
+    let id = next_local_id(issuer, e.config.member)
+    let token = reset_token(e.config.reset_key, id)
+    if list.len(token) != 16 {
+        return None
+    }
+    let mut wire: Bytes = list.with_capacity(41 + list.len(id))
+    if let Some(ip) = std.net.v4_bits(address.ip) {
+        list.put_word_be(mut wire, ip)
+        list.put_word_be(mut wire, address.port)
+        list.fill(mut wire, 18, 0)
+    } else {
+        let (hi, lo) = option.unwrap(std.net.v6_bits(address.ip))
+        list.fill(mut wire, 6, 0)
+        list.put_word_be(mut wire, hi)
+        list.put_word_be(mut wire, lo)
+        list.put_word_be(mut wire, address.port)
+    }
+    list.push(mut wire, int.narrow(list.len(id)))
+    list.append(mut wire, id)
+    list.append(mut wire, token)
+    Some(take wire)
+}
+
+fn preferred_cid(offer: Bytes) -> View[Bytes] in offer noalloc {
+    list.slice(offer, 25, list.len(offer) - 16)
+}
+
+fn preferred_peer(c: Connection) -> Option[Addr] noalloc {
+    let Some(params) = c.params else {
+        return None
+    }
+    let Some(offer) = params.preferred_address else {
+        return None
+    }
+    let address = if option.is_some(std.net.v4_bits(c.peer.ip)) {
+        Addr(ip: std.net.from_v4_bits(list.word_be(offer, 0)), port: list.word_be(offer, 4))
+    } else {
+        Addr(
+            ip: std.net.from_v6_bits(list.word_be(offer, 6), list.word_be(offer, 14)),
+            port: list.word_be(offer, 22),
+        )
+    }
+    if address == c.peer
+        || address.port == 0
+        || address.ip == std.net.UNSPECIFIED_V4
+        || address.ip == std.net.UNSPECIFIED_V6 {
+        return None
+    }
+    Some(address)
+}
+
+type PreferredProbe {
+    to: Addr,
+    id: Bytes,
+    seq: Option[u64],
+    pending: bool,
+    answered: bool,
+    non_probing: bool,
+    room: u64,
+}
+
+fn probing_preferred(c: Connection, from: Addr) -> bool noalloc {
+    if let Some(p) = c.probe {
+        if let Some(target) = p.preferred {
+            return target.to == from
+        }
+    }
+    false
+}
+
+fn start_preferred(mut c: Connection, to: Addr, now: u64, random: Random) {
+    let mut probe = new_probe(c, now, c.peer, random)
+    let room = if is_server(c) {
+        0u64
+    } else {
+        MAX_NUMBER
+    }
+    probe
+        .preferred = Some(PreferredProbe(
+        to: to,
+        id: b"",
+        seq: None,
+        pending: true,
+        answered: false,
+        non_probing: false,
+        room: room,
+    ))
+    c.probe = Some(take probe)
+}
+
+fn preferred_index(cids: Cids, seq: Option[u64]) -> Option[u64] noalloc {
+    for i in 0u64 .. list.len(cids.peer) {
+        if Some(cids.peer[i].seq) == seq {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn preferred_received(
+    mut c: Connection,
+    now: u64,
+    from: Addr,
+    arrived: u64,
+    newest: bool,
+    was_confirmed: bool,
+    random: Random,
+) -> Result[(), ConnectionFailure] {
+    if !confirmed(c) || !open_life(c) || c.path0_closed {
+        return Ok(())
+    }
+    let server = is_server(c)
+    if !server && !was_confirmed {
+        if let Some(to) = preferred_peer(c) {
+            start_preferred(mut c, to, now, random)
+        }
+    }
+    if c.rx_preferred && !c.using_preferred && option.is_none(c.probe) {
+        start_preferred(mut c, from, now, random)
+    }
+    let mut promote: Option[(Addr, Option[u64])] = None
+    if let Some(mut p) = c.probe {
+        if let Some(mut target) = p.preferred {
+            if let Some(seq) = target.seq {
+                if seq < c.streams.cids.retire_prior {
+                    target.seq = None
+                    list.clear(mut target.id)
+                }
+            }
+            if target.seq == None {
+                if let Some(i) = next_peer_index(c.streams.cids, None) {
+                    let cid = c.streams.cids.peer[i]
+                    target.seq = Some(cid.seq)
+                    write_peer_id(mut target.id, cid)
+                }
+            }
+            if c.rx_preferred && target.to == from {
+                target.room = int.saturating_add(target.room, int.saturating_mul(3, arrived))
+                if newest && !c.probing_only {
+                    target.non_probing = true
+                }
+            }
+            if target.answered && (!server || target.non_probing) && now < p.deadline {
+                promote = Some((target.to, target.seq))
+            }
+        }
+    }
+    let Some((to, seq)) = promote else {
+        return Ok(())
+    }
+    if !list.is_empty(c.peer_id) {
+        let Some(index) = preferred_index(c.streams.cids, seq) else {
+            return Ok(())
+        }
+        use_peer_cid(mut c, index)?
+    }
+    let old = c.peer
+    stop_observing(mut c.streams.observer, 0)
+    reset_mtu(mut c, BASE_MTU)
+    recovery.new_path(mut c.recovery)
+    c.peer = to
+    c.using_preferred = server
+    c.path_received = 0
+    c.path_sent = 0
+    settle_path(mut c)
+    if !server {
+        qlog_push(mut c, PathMigrated(at: now, from: old, to: to, new_path: true))
+        c.application.ping_owed = true
+    }
+    Ok(())
+}
+
+fn abandon_preferred(mut c: Connection, now: u64, to: Addr, seq: Option[u64]) {
+    if let Some(i) = preferred_index(c.streams.cids, seq) {
+        let cid = list.swap_remove(mut c.streams.cids.peer, i)
+        let _ = owe_retire(mut c.streams.cids, cid.seq)
+    }
+    for i in 0u64 .. list.len(c.path_replies) {
+        let drop = match c.path_replies[i] {
+            Some(r) => r.preferred,
+            None => false,
+        }
+        if drop {
+            c.path_replies[i] = None
+        }
+    }
+    let peer = c.peer
+    qlog_push(mut c, PathAbandoned(at: now, from: to, to: peer))
+    c.probe = None
+}
+
+/// One source socket per staged datagram, in committed-prefix order, excluding Wake.
+pub fn preferred_sources(e: Endpoint) -> List[bool] {
+    let mut sources: List[bool] = list.with_capacity(list.len(e.staged))
+    for entry in e.staged {
+        let mut preferred = false
+        match entry {
+            Packet(joined: true, ..) => continue,
+            Packet(slot: slot, packet: packet, ..) => {
+                if let Some(c) = e.connections[slot] {
+                    preferred = c.using_preferred
+                    if let Some(i) = packet.path_reply {
+                        if let Some(reply) = c.path_replies[i] {
+                            preferred = is_server(c) && reply.preferred
+                        }
+                    } else if packet.challenge && is_server(c) {
+                        if let Some(p) = c.probe {
+                            preferred = preferred || option.is_some(p.preferred)
+                        }
+                    }
+                }
+            },
+            CloseReply(record: i, ..) => {
+                if let Some(record) = e.closing[i] {
+                    preferred = record.preferred
+                }
+            },
+            StatelessReply => (),
+        }
+        list.push(mut sources, preferred)
+    }
+    take sources
+}

@@ -167,6 +167,7 @@ pub opaque type Endpoint {
     random: Random,
     issuer: CidIssuer,
     config: EndpointConfig,
+    preferred_address: Option[Addr],
     address_token_life: Option[u64],
     /// Keep-alive interval in nanoseconds given to new connections, zero when off.
     keep_alive: u64,
@@ -330,6 +331,7 @@ pub fn endpoint(
         random: r,
         issuer: take issuer,
         config: take c,
+        preferred_address: None,
         address_token_life: None,
         keep_alive: 0,
         keep_tickets: true,
@@ -641,7 +643,13 @@ fn add_connection(mut e: Endpoint, take c: Connection) -> u64 {
     map.reserve(mut e.cids, 1)
     let key = cid_key(c.local_id)
     map.insert(mut e.cids, key, slot)
-    first_cid(mut c.streams.cids, key)
+    handshake_cid(mut c.streams.cids, key)
+    if let Some(offer) = c.preferred_offer {
+        let preferred = cid_key(preferred_cid(offer))
+        consume_cid(mut e.issuer)
+        map.insert(mut e.cids, preferred, slot)
+        handshake_cid(mut c.streams.cids, preferred)
+    }
     if slot == list.len(e.connections) {
         list.push(mut e.connections, Some(box.new(take c)))
         list.push(mut e.ready_prev, NO_SLOT)

@@ -1,10 +1,10 @@
-/// RFC 9000 §8.2 and §9.3: the server moved to a peer's new address and waits for the
-/// PATH_RESPONSE that echoes `challenge`. `prior` is the last validated address.
+/// The last validated address stays in use during preferred-address validation.
 type PathProbe {
     challenge: Bytes,
     prior: Addr,
     resend_at: u64,
-    deadline: u64
+    deadline: u64,
+    preferred: Option[PreferredProbe]
 }
 
 /// §8.2.4: validation is abandoned after the larger of three PTOs and 6 × kInitialRtt
@@ -27,15 +27,19 @@ fn probing_frame(f: codec.Frame) -> bool {
     }
 }
 
-/// A server moves only once the handshake is confirmed, and only on 1-RTT packets; a
-/// client keeps its path (QUIC-1's migration row), so anything else from another address
-/// is dropped.
-fn may_migrate(c: Connection, kind: codec.PacketKind) -> bool noalloc {
-    let server = match c.side {
-        Server => true,
-        Client => false,
-    }
-    server && kind == OneRtt && confirmed(c)
+fn may_migrate(c: Connection, kind: codec.PacketKind, from: Addr) -> bool noalloc {
+    kind == OneRtt && confirmed(c) && (is_server(c) || probing_preferred(c, from))
+}
+
+fn new_probe(c: Connection, now: u64, prior: Addr, random: Random) -> PathProbe {
+    let pto = recovery.pto(c.recovery)
+    PathProbe(
+        challenge: random_id(random, 8),
+        prior: prior,
+        resend_at: deadline_after(now, pto),
+        deadline: deadline_after(now, order.max(int.saturating_mul(3, pto), SIX_INITIAL_RTT)),
+        preferred: None,
+    )
 }
 
 /// §9.3: the peer's highest-numbered non-probing packet came from `from`. Send to it from
@@ -68,17 +72,10 @@ fn migrate(mut c: Connection, now: u64, from: Addr, arrived: u64, random: Random
     c.validated = false
     c.path_received = arrived
     c.path_sent = 0
-    let challenge = random_id(random, 8)
-    push_path_frame(mut c.application.challenge_out, 0x1a, challenge)
+    let probe = new_probe(c, now, prior, random)
+    push_path_frame(mut c.application.challenge_out, 0x1a, probe.challenge)
     c.application.hold_data = true
-    let pto = recovery.pto(c.recovery)
-    c
-        .probe = Some(PathProbe(
-        challenge: take challenge,
-        prior: prior,
-        resend_at: deadline_after(now, pto),
-        deadline: deadline_after(now, order.max(int.saturating_mul(3, pto), SIX_INITIAL_RTT)),
-    ))
+    c.probe = Some(take probe)
 }
 
 fn settle_path(mut c: Connection) noalloc {
@@ -91,13 +88,20 @@ fn settle_path(mut c: Connection) noalloc {
 /// §8.2.3: a PATH_RESPONSE echoing the outstanding challenge validates the path, on
 /// whichever path it arrives. Any other is ignored.
 fn path_response(mut c: Connection, data: Bytes) noalloc {
-    let matched = match c.probe {
-        Some(p) => p.challenge == data,
-        None => false,
+    if let Some(mut p) = c.probe {
+        if p.challenge != data {
+            return
+        }
+        if let Some(mut target) = p.preferred {
+            target.answered = true
+            target.pending = false
+            p.resend_at = p.deadline
+            return
+        }
+    } else {
+        return
     }
-    if matched {
-        settle_path(mut c)
-    }
+    settle_path(mut c)
 }
 
 /// Credit for responses shares one budget across all challenges in a datagram.
@@ -109,6 +113,7 @@ type ReceivedPath {
 type PathReply {
     to: Addr,
     data: Bytes,
+    preferred: bool,
     room: u64
 }
 
@@ -135,7 +140,10 @@ fn path_challenge(mut c: Connection, mut path: ReceivedPath, data: Bytes) {
             Some(_) => false,
         }
         if available {
-            c.path_replies[i] = Some(PathReply(to: path.from, data: clone(data), room: room))
+            let preferred = c.rx_preferred || (!is_server(c) && path.from != c.peer)
+            c.path_replies[
+                i
+            ] = Some(PathReply(to: path.from, data: clone(data), preferred: preferred, room: room))
             path.room -= room
             return
         }
@@ -146,7 +154,28 @@ fn path_reply_size(c: Connection) -> u64 noalloc {
     short_header_size(list.len(c.peer_id)) + PATH_FRAME_SIZE + PACKET_TAG_BYTES
 }
 
+fn path_destination_id(c: Connection, alternate: bool) -> View[Bytes] in c noalloc {
+    if alternate {
+        if let Some(p) = c.probe {
+            if let Some(target) = p.preferred {
+                return target.id
+            }
+        }
+    }
+    c.peer_id
+}
+
 fn path_reply_room(c: Connection, reply: PathReply, current_room: u64) -> u64 noalloc {
+    if reply.preferred && !c.using_preferred {
+        if let Some(p) = c.probe {
+            if let Some(target) = p.preferred {
+                if target.to != reply.to || (target.seq == None && !list.is_empty(c.peer_id)) {
+                    return 0
+                }
+                return order.min(target.room, reply.room)
+            }
+        }
+    }
     if reply.to == c.peer {
         return current_room
     }
@@ -184,16 +213,42 @@ fn stage_path_replies(
     if let None = c.application.send {
         return (sent, current_room, false)
     }
-    let minimum = path_reply_size(c)
-    for i in 0u64 .. list.len(c.path_replies) {
-        let queued: Option[PathReply] = clone(c.path_replies[i])
+    let mut budget = MAX_NUMBER
+    let mut challenge: Option[PathReply] = None
+    if let Some(p) = c.probe {
+        if let Some(target) = p.preferred {
+            budget = target.room
+            if target.pending
+                && budget >= BASE_MTU
+                && (target.seq != None || list.is_empty(c.peer_id)) {
+                challenge = Some(PathReply(
+                    to: target.to,
+                    data: clone(p.challenge),
+                    preferred: true,
+                    room: BASE_MTU,
+                ))
+            }
+        }
+    }
+    for j in 0u64 .. list.len(c.path_replies) + 1 {
+        let queued: Option[PathReply] = if j == 0 {
+            replace(mut challenge, None)
+        } else {
+            clone(c.path_replies[j - 1])
+        }
         let Some(take reply) = take queued else {
             continue
         }
-        let allowed = path_reply_room(c, reply, current_room)
+        let alternate = reply.preferred && probing_preferred(c, reply.to)
+        let mut allowed = path_reply_room(c, reply, current_room)
+        let id = path_destination_id(c, alternate)
+        let minimum = short_header_size(list.len(id)) + PATH_FRAME_SIZE + PACKET_TAG_BYTES
+        if alternate {
+            allowed = order.min(allowed, budget)
+        }
         if allowed < minimum {
-            if reply.to != c.peer {
-                c.path_replies[i] = None
+            if j != 0 && !alternate && reply.to != c.peer {
+                c.path_replies[j - 1] = None
             }
             continue
         }
@@ -210,7 +265,12 @@ fn stage_path_replies(
             return (sent, current_room, false)
         }
         list.clear(mut c.tx_payload)
-        push_path_frame(mut c.tx_payload, 0x1b, reply.data)
+        let frame: u8 = if j == 0 {
+            0x1a
+        } else {
+            0x1b
+        }
+        push_path_frame(mut c.tx_payload, frame, reply.data)
         let at = c.application.crypto_committed
         let Some(
             number,
@@ -218,7 +278,7 @@ fn stage_path_replies(
             mut c.application,
             mut c.keys,
             OneRtt,
-            c.peer_id,
+            id,
             c.local_id,
             c.tx_payload,
             size,
@@ -235,8 +295,12 @@ fn stage_path_replies(
             ack: false,
             done: false,
             eliciting: true,
-            challenge: false,
-            path_reply: Some(i),
+            challenge: j == 0,
+            path_reply: if j == 0 {
+                None
+            } else {
+                Some(j - 1)
+            },
             mtu_probe: false,
             measure: false,
             stream: false,
@@ -257,7 +321,9 @@ fn stage_path_replies(
             ),
         )
         list.push(mut tx, Transmit(to: reply.to, at: start, len: size, ecn: ecn, send_at: now))
-        if reply.to == c.peer {
+        if alternate {
+            budget -= size
+        } else if reply.to == c.peer {
             current_room -= order.min(current_room, size)
         }
         sent += size
@@ -270,13 +336,25 @@ fn stage_path_replies(
 fn path_maintenance(mut c: Connection, now: u64) {
     let pto = recovery.pto(c.recovery)
     let mut give_up: Option[Addr] = None
+    let mut abandoned: Option[(Addr, Option[u64])] = None
     if let Some(mut p) = c.probe {
         if now >= p.deadline {
-            give_up = Some(p.prior)
+            if let Some(target) = p.preferred {
+                abandoned = Some((target.to, target.seq))
+            } else {
+                give_up = Some(p.prior)
+            }
         } else if now >= p.resend_at && list.len(c.application.challenge_out) == 0 {
-            push_path_frame(mut c.application.challenge_out, 0x1a, p.challenge)
+            if let Some(mut target) = p.preferred {
+                target.pending = true
+            } else {
+                push_path_frame(mut c.application.challenge_out, 0x1a, p.challenge)
+            }
             p.resend_at = deadline_after(now, pto)
         }
+    }
+    if let Some((to, seq)) = abandoned {
+        abandon_preferred(mut c, now, to, seq)
     }
     if let Some(prior) = give_up {
         reset_mtu(mut c, c.mtu.size)

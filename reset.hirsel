@@ -37,8 +37,10 @@ fn forget_reset_peer(mut e: Endpoint, peer: Addr) {
     }
     let mut kept: List[u64] = list.with_capacity(list.len(slots))
     for slot in slots {
-        if let Some(_) = e.connections[slot] {
-            list.push(mut kept, slot)
+        if let Some(c) = e.connections[slot] {
+            if c.peer == peer {
+                list.push(mut kept, slot)
+            }
         }
     }
     if list.len(kept) != 0 {

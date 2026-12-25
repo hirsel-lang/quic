@@ -33,17 +33,37 @@ pub fn drive(
     mut events: List[Event],
     until: u64,
 ) -> Result[(), NetError] waits {
-    drive_with_wait(
+    let mut spare: Option[UdpSocket] = None
+    drive_listeners(mut e, clock, mut sock, mut spare, mut events, until)
+}
+
+/// When the listener advertises a preferred address, poll both sockets and send
+/// each consecutive prefix from the socket selected by path validation.
+pub fn drive_listeners(
+    mut e: Endpoint,
+    clock: Clock,
+    mut sock: UdpSocket,
+    mut preferred: Option[UdpSocket],
+    mut events: List[Event],
+    until: u64,
+) -> Result[(), NetError] waits {
+    let limit = if option.is_some(preferred) {
+        order.min(until, deadline_after(host.mono_ns(clock), 1000000))
+    } else {
+        until
+    }
+    drive_sockets(
         mut e,
         clock,
         mut sock,
+        mut preferred,
         mut events,
         scoped fn(next: Option[u64]) -> Until {
             At(
                 clock,
                 match next {
-                    Some(at) => order.min(at, until),
-                    None => until,
+                    Some(at) => order.min(at, limit),
+                    None => limit,
                 },
             )
         },
@@ -60,6 +80,33 @@ pub fn drive_with_wait(
     mut events: List[Event],
     wait_for: scoped fn(Option[u64]) -> Until waits,
 ) -> Result[(), NetError] waits {
+    let mut spare: Option[UdpSocket] = None
+    drive_sockets(mut e, clock, mut sock, mut spare, mut events, wait_for)
+}
+
+fn send_batch(
+    mut sock: UdpSocket,
+    out: Bytes,
+    mut udp: List[UdpTx],
+) -> Result[u64, NetError] waits {
+    let mut sent = host.udp_send(mut sock, out, udp, Never)
+    if let Error(err) = sent {
+        if refuses_datagram(err) && list.len(udp) > 1 {
+            list.truncate(mut udp, 1)
+            sent = host.udp_send(mut sock, out, udp, Never)
+        }
+    }
+    sent
+}
+
+fn drive_sockets(
+    mut e: Endpoint,
+    clock: Clock,
+    mut sock: UdpSocket,
+    mut preferred: Option[UdpSocket],
+    mut events: List[Event],
+    wait_for: scoped fn(Option[u64]) -> Until waits,
+) -> Result[(), NetError] waits {
     let now = host.mono_ns(clock)
     let before = list.len(events)
     timeout(mut e, mut events, now)
@@ -67,9 +114,18 @@ pub fn drive_with_wait(
     let mut tx = take_kept(mut e.drive_tx, DRIVE_BATCH + 1)
     let mut udp = take_kept(mut e.drive_udp, DRIVE_BATCH)
     let _ = poll(mut e, mut out, mut tx, now)
+    let sources: List[bool] = if option.is_some(preferred) {
+        preferred_sources(e)
+    } else {
+        list.new()
+    }
+    let alternate = !list.is_empty(sources) && sources[0]
     let mut wait = now
     for o in tx {
         if let Transmit(to: to, at: at, len: len, ecn: ecn, send_at: send_at) = o {
+            if !list.is_empty(sources) && sources[list.len(udp)] != alternate {
+                break
+            }
             list.push(mut udp, UdpTx(to, at: at, len: len, ecn: ecn, dscp: 0))
             if wait == now && send_at > now {
                 wait = send_at
@@ -81,13 +137,14 @@ pub fn drive_with_wait(
         if wait > now {
             host.sleep_until(clock, wait)
         }
-        let mut sent = host.udp_send(mut sock, out, udp, Never)
-        if let Error(err) = sent {
-            // The refusal may be for any datagram offered, so the first is tried alone.
-            if refuses_datagram(err) && list.len(udp) > 1 {
-                list.truncate(mut udp, 1)
-                sent = host.udp_send(mut sock, out, udp, Never)
+        let sent = if alternate {
+            if let Some(mut other) = preferred {
+                send_batch(mut other, out, mut udp)
+            } else {
+                fail("missing preferred socket")
             }
+        } else {
+            send_batch(mut sock, out, mut udp)
         }
         match sent {
             Ok(k) => committed(mut e, host.mono_ns(clock), k),
@@ -108,7 +165,16 @@ pub fn drive_with_wait(
     }
     let mut buf = take_kept(mut e.drive_in, DRIVE_BATCH * DRIVE_SLOT + int.widen(e.config.max_mtu))
     let mut packets = take_kept(mut e.drive_packets, DRIVE_BATCH)
-    let ready = has_ready_work(e) || list.len(events) > before
+    let mut ready = has_ready_work(e) || list.len(events) > before
+    if let Some(mut other) = preferred {
+        let n = host.udp_try_recv(mut other, mut buf, mut packets)?
+        if n != 0 {
+            receive_batch(mut e, true, host.mono_ns(clock), packets, mut buf, mut events)
+            list.clear(mut packets)
+            list.clear(mut buf)
+            ready = true
+        }
+    }
     let received: Result[u64, NetError] = if ready {
         host.udp_try_recv(mut sock, mut buf, mut packets)
     } else {
@@ -123,7 +189,7 @@ pub fn drive_with_wait(
         },
     }
     let at = host.mono_ns(clock)
-    receive_batch(mut e, at, packets, mut buf, mut events)
+    receive_batch(mut e, false, at, packets, mut buf, mut events)
     e.drive_in = Some(take buf)
     e.drive_packets = Some(take packets)
     if let Some(err) = failed {
@@ -147,6 +213,7 @@ fn refuses_datagram(err: NetError) -> bool noalloc {
 /// a per-datagram scan would give.
 fn receive_batch(
     mut e: Endpoint,
+    preferred: bool,
     at: u64,
     packets: List[UdpPacket],
     mut buf: Bytes,
@@ -158,7 +225,7 @@ fn receive_batch(
         if truncated {
             drop_truncated(mut e)
         } else {
-            receive_in(mut e, at, peer, ecn, mut buf, start, len, mut events)
+            receive_in(mut e, preferred, at, peer, ecn, mut buf, start, len, mut events)
         }
     }
 }

@@ -66,12 +66,13 @@ fn no_cids() -> Cids {
     )
 }
 
-fn first_cid(mut cids: Cids, id: CidKey) {
+fn handshake_cid(mut cids: Cids, id: CidKey) {
+    let seq = cids.next_seq
     list.push(
         mut cids.issued,
-        IssuedCid(seq: 0, id: id, frame: [0; 47], frame_len: 0, pending: false),
+        IssuedCid(seq: seq, id: id, frame: [0; 47], frame_len: 0, pending: false),
     )
-    cids.next_seq = 1
+    cids.next_seq += 1
 }
 
 /// Issue local CIDs up to the peer's active_connection_id_limit (capped at the local target).
@@ -281,29 +282,47 @@ fn pack_peer_cid(seq: u64, id: Bytes, token: Bytes) -> PeerCid {
     PeerCid(seq: seq, id: key.octets, id_len: key.len, token: tok_buf)
 }
 
-/// Move to the peer's lowest-numbered unused CID and retire the one in use; false when
-/// the peer has issued none to move to. A client keeps the new CID's reset token.
-fn switch_peer_cid(mut c: Connection) -> Result[bool, ConnectionFailure] {
-    let n = list.len(c.streams.cids.peer)
-    if n == 0 {
-        return Ok(false)
-    }
-    let mut best = 0u64
-    for i in 1u64 .. n {
-        if c.streams.cids.peer[i].seq < c.streams.cids.peer[best].seq {
-            best = i
+fn next_peer_index(cids: Cids, reserved: Option[u64]) -> Option[u64] noalloc {
+    let mut best: Option[u64] = None
+    let mut lowest = MAX_NUMBER
+    for i in 0u64 .. list.len(cids.peer) {
+        let seq = cids.peer[i].seq
+        if Some(seq) != reserved && seq <= lowest {
+            lowest = seq
+            best = Some(i)
         }
     }
-    list.swap(mut c.streams.cids.peer, best, n - 1)
-    let Some(next) = list.pop(mut c.streams.cids.peer) else {
+    best
+}
+
+fn write_peer_id(mut id: Bytes, p: PeerCid) {
+    list.clear(mut id)
+    for i in 0u64 .. int.widen(p.id_len) {
+        list.push(mut id, p.id[i])
+    }
+}
+
+fn switch_peer_cid(mut c: Connection) -> Result[bool, ConnectionFailure] {
+    let mut reserved: Option[u64] = None
+    if let Some(p) = c.probe {
+        if let Some(target) = p.preferred {
+            reserved = target.seq
+        }
+    }
+    let Some(best) = next_peer_index(c.streams.cids, reserved) else {
         return Ok(false)
     }
+    use_peer_cid(mut c, best)?
+    Ok(true)
+}
+
+fn use_peer_cid(mut c: Connection, index: u64) -> Result[(), ConnectionFailure] {
     owe_retire(mut c.streams.cids, c.streams.cids.peer_seq)?
+    let next = list.swap_remove(mut c.streams.cids.peer, index)
     c.streams.cids.peer_seq = next.seq
-    list.clear(mut c.peer_id)
-    let id_len: u64 = int.widen(next.id_len)
-    for i in 0u64 .. id_len {
-        list.push(mut c.peer_id, next.id[i])
+    write_peer_id(mut c.peer_id, next)
+    if !is_server(c) && option.is_none(c.peer_reset) {
+        c.peer_reset = Some(list.with_capacity(16))
     }
     if let Some(mut tok) = c.peer_reset {
         list.clear(mut tok)
@@ -311,7 +330,7 @@ fn switch_peer_cid(mut c: Connection) -> Result[bool, ConnectionFailure] {
             list.push(mut tok, next.token[i])
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// RFC 9000 §19.15. A repeat is ignored if it matches and a PROTOCOL_VIOLATION if not; a

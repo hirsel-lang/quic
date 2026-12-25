@@ -325,6 +325,11 @@ fn apply_packet(
     let mut acked = take_kept(mut c.ack_acked, 0)
     let mut lost = take_kept(mut c.ack_lost, 0)
     let mut path = ReceivedPath(from: from, room: int.saturating_mul(3, datagram_len))
+    let was_confirmed = confirmed(c)
+    let newest = match c.application.largest {
+        Some(largest) => opened.number > largest,
+        None => true,
+    }
     let outcome = apply_packet_with(
         mut c,
         now,
@@ -345,7 +350,13 @@ fn apply_packet(
     c.rx_ack_ranges = Some(take ack_ranges)
     c.ack_acked = Some(take acked)
     c.ack_lost = Some(take lost)
-    outcome
+    outcome?
+    if kind == OneRtt
+        && c.rx_path == 0
+        && (!was_confirmed || c.rx_preferred || option.is_some(c.probe)) {
+        preferred_received(mut c, now, from, datagram_len, newest, was_confirmed, random)?
+    }
+    Ok(())
 }
 
 fn apply_packet_with(

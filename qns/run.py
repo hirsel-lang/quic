@@ -107,7 +107,8 @@ IMAGE = 'hirsel-qns:local'
 # runner's handshakeloss and handshakecorruption tests start; it has no test of its own.
 CASES = ['handshake', 'transfer', 'retry', 'keyupdate', 'chacha20',
          'rebind-port', 'rebind-addr', 'ecn', 'amplificationlimit', 'blackhole', 'handshakeloss',
-         'transferloss', 'handshakecorruption', 'transfercorruption', 'resumption', 'zerortt']
+         'transferloss', 'handshakecorruption', 'transfercorruption', 'resumption', 'zerortt',
+         'connectionmigration']
 # Where msquic's server writes its keys, in its own log directory.
 MSQUIC_KEYS = 'challenge-keys.log'
 PEERS = ['quinn', 'quiche', 'msquic']

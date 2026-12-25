@@ -122,7 +122,8 @@ fn receive_known(
         )
     }
     let moved = from != c.peer
-    if moved && !may_migrate(c, h.kind) {
+    let active_socket = c.rx_preferred == c.using_preferred
+    if moved && !may_migrate(c, h.kind, from) {
         return Error(WrongPath)
     }
     if !c.validated && !moved && credit > 0 {
@@ -164,7 +165,13 @@ fn receive_known(
         Some(l) => number > l,
         None => true,
     }
-    if moved && newest && !c.probing_only && !c.path0_closed && open_life(c) {
+    if moved
+        && is_server(c)
+        && active_socket
+        && newest
+        && !c.probing_only
+        && !c.path0_closed
+        && open_life(c) {
         migrate(mut c, now, from, datagram_len, random)
         credit = 0
     }
@@ -174,6 +181,7 @@ fn receive_known(
 fn receive_existing(
     mut e: Endpoint,
     i: u64,
+    preferred: bool,
     now: u64,
     from: Addr,
     ecn: u8,
@@ -185,11 +193,20 @@ fn receive_existing(
 ) {
     let mut failed: Option[DropReason] = None
     let mut reset_peer: Option[Addr] = None
+    let mut old_reset_peer: Option[Addr] = None
     let mut newly_established = false
     let mut wake_slot = false
     let mut finished = false
     let mut unlocked = false
     if let Some(mut c) = e.connections[i] {
+        if (preferred && (option.is_none(c.preferred_offer) || h.kind != OneRtt || !confirmed(c)))
+            || (!preferred && c.using_preferred) {
+            dropped(mut e.drops, WrongPath)
+            return
+        }
+        c.rx_preferred = preferred
+        let previous = c.peer
+        let had_token = option.is_some(c.peer_reset)
         let before = established(c)
         let mtu_before = c.mtu.size
         let awaiting = match c.side {
@@ -239,8 +256,11 @@ fn receive_existing(
         }
         if !before && established(c) {
             newly_established = true
-            if let Some(_) = c.peer_reset {
-                reset_peer = Some(c.peer)
+        }
+        if option.is_some(c.peer_reset) && (previous != c.peer || !had_token) {
+            reset_peer = Some(c.peer)
+            if had_token {
+                old_reset_peer = Some(previous)
             }
         }
         if let Error(reason) = outcome {
@@ -279,6 +299,9 @@ fn receive_existing(
     unmap_released(mut e, i)
     if newly_established {
         prepare_cids(mut e, i)
+    }
+    if let Some(peer) = old_reset_peer {
+        forget_reset_peer(mut e, peer)
     }
     if let Some(peer) = reset_peer {
         note_reset_peer(mut e, peer, i)
@@ -372,6 +395,7 @@ fn replay_held(mut e: Endpoint, i: u64, now: u64, mut events: List[Event]) {
         receive_existing(
             mut e,
             i,
+            false,
             now,
             p.from,
             p.ecn,
@@ -548,6 +572,9 @@ fn admit(
                 return
             }
             c.reset = reset_token(e.config.reset_key, c.local_id)
+            if let Some(address) = e.preferred_address {
+                c.preferred_offer = preferred_offer(e, address)
+            }
             c.handle = handle
             c.keep_alive = e.keep_alive
             start_qlog(mut c, e.qlog)
@@ -607,6 +634,7 @@ fn all_zero(buf: Bytes, at: u64, end: u64) -> bool noalloc {
 
 fn dispatch(
     mut e: Endpoint,
+    preferred: bool,
     now: u64,
     from: Addr,
     ecn: u8,
@@ -629,6 +657,7 @@ fn dispatch(
             receive_existing(
                 mut e,
                 i,
+                preferred,
                 now,
                 from,
                 ecn,
@@ -644,6 +673,8 @@ fn dispatch(
                 return
             }
             closing_received(mut e, r, now, from, mut credit)
+        } else if preferred {
+            dropped(mut e.drops, WrongPath)
         } else if h.kind == Initial {
             if small && list.len(e.profiles) > 0 {
                 dropped(mut e.drops, SmallInitial)
@@ -677,7 +708,21 @@ pub fn receive_datagram(
     len: u64,
 ) {
     e.datagram_room = datagram_room(e, events)
-    receive_in(mut e, now, from, ecn, mut buf, at, len, mut events)
+    receive_in(mut e, false, now, from, ecn, mut buf, at, len, mut events)
+}
+
+pub fn receive_preferred(
+    mut e: Endpoint,
+    mut events: List[Event],
+    now: u64,
+    from: Addr,
+    ecn: u8,
+    mut buf: Bytes,
+    at: u64,
+    len: u64,
+) {
+    e.datagram_room = datagram_room(e, events)
+    receive_in(mut e, true, now, from, ecn, mut buf, at, len, mut events)
 }
 
 /// Counts one datagram the host read truncated as `Truncated` and drops it. A host that
@@ -690,6 +735,7 @@ pub fn drop_truncated(mut e: Endpoint) {
 /// admitted datagram takes its length from it, so a batch scans `events` once.
 fn receive_in(
     mut e: Endpoint,
+    preferred: bool,
     now: u64,
     from: Addr,
     ecn: u8,
@@ -719,7 +765,11 @@ fn receive_in(
     if first.kind == OneRtt {
         list.append(mut e.tail, list.slice(buf, end - 16, end))
     }
-    dispatch(mut e, now, from, ecn, len, mut credit, first, mut buf, mut events)
+    if preferred && first.kind != OneRtt {
+        dropped(mut e.drops, WrongPath)
+        return
+    }
+    dispatch(mut e, preferred, now, from, ecn, len, mut credit, first, mut buf, mut events)
     while next < end {
         if all_zero(buf, next, end) {
             break
@@ -732,7 +782,20 @@ fn receive_in(
             e.config.cid.cid_len,
             first.destination,
         ) {
-            Ok(h) => dispatch(mut e, now, from, ecn, len, mut credit, h, mut buf, mut events),
+            Ok(
+                h,
+            ) => dispatch(
+                mut e,
+                preferred,
+                now,
+                from,
+                ecn,
+                len,
+                mut credit,
+                h,
+                mut buf,
+                mut events,
+            ),
             Error(err) => dropped(mut e.drops, header_drop(err)),
         }
         if next <= start {

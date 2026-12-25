@@ -130,6 +130,7 @@ jobs:
         hirsel.ai/quic@3/laws/pq_downgrade_refusals
         hirsel.ai/quic@3/laws/pq_endpoint_handshakes
         hirsel.ai/quic@3/laws/pq_retry_and_transcript_tamper
+        hirsel.ai/quic@3/laws/preferred_address_transfer
         hirsel.ai/quic@3/laws/preferred_address_transport_parameter
         hirsel.ai/quic@3/laws/pto_copies_do_not_prove_distinct_progress
         hirsel.ai/quic@3/laws/quic_header_and_frame_totality_property

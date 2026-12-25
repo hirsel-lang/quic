@@ -195,6 +195,213 @@ fn capture_to(mut sender: quic.Endpoint, now: u64) -> List[(Addr, Bytes)] {
     take out
 }
 
+/// RFC 9000 §9.6. Hold the server's validation flight while a download begins.
+/// Release it either during validation or after the client has abandoned the path.
+@test
+fn preferred_address_transfer() -> Result[(), ()] {
+    for late in [false, true] {
+        preferred_transfer(SERVER_ADDR, std.net.localhost(4443), CLIENT_ADDR, late)
+        preferred_transfer(
+            std.net.localhost_v6(443),
+            Addr(ip: V6(0xfd00, 0, 0, 0, 0, 0, 0, 2), port: 4443),
+            std.net.localhost_v6(24101),
+            late,
+        )
+    }
+    Ok(())
+}
+
+fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) {
+    let mut server = stream_server(stream_transport(65536, 65536, 65536))
+    result.unwrap(quic.set_preferred_address(mut server, preferred))
+    let mut client = qs3_client()
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        original,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        stream_transport(65536, 65536, 65536),
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut held: List[Bytes] = list.new()
+    let mut first: Bytes = b""
+    let mut next: Bytes = b""
+    let mut stream: Option[quic.StreamId] = None
+    let mut sending: Option[quic.ConnectionHandle] = None
+    let mut body: Bytes = list.with_capacity(8192)
+    let payload = pattern(8192, 53)
+    let mut finished = false
+    let mut probes = 0u64
+    let mut sent_tail = false
+    let mut acked_tail = false
+    let release = if late {
+        40u64
+    } else {
+        20u64
+    }
+    let expected = if late {
+        original
+    } else {
+        preferred
+    }
+    for step in 1u64 .. 100 {
+        let now = (
+            step * 4
+                + if late && step >= 40 {
+                    2400u64
+                } else {
+                    0u64
+                }
+        )
+            * MS
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut at_server, now)
+        for (to, d) in capture_to(mut client, now) {
+            assert(to == original || to == preferred)
+            if step >= 50 {
+                assert(to == expected)
+                acked_tail = true
+            }
+            if to == preferred {
+                let id = list.slice(d, 1, 9)
+                if list.is_empty(next) {
+                    assert(!list.is_empty(first) && id != first && list.len(d) == 1200)
+                    next = clone(id)
+                }
+                assert(id == next)
+                if step <= release {
+                    probes += 1
+                }
+                let mut wire = clone(d)
+                quic.receive_preferred(
+                    mut server,
+                    mut at_server,
+                    now,
+                    local,
+                    0,
+                    mut wire,
+                    0,
+                    list.len(d),
+                )
+            } else {
+                hand(mut server, now, local, d, mut at_server)
+            }
+        }
+        for event in at_server {
+            if let Readable(c: s, s: id, ..) = event {
+                let mut request: Bytes = list.with_capacity(32)
+                assert(result.unwrap(quic.read(mut server, s, id, mut request)))
+                assert(request == b"GET /file\r\n" && stream == Some(id))
+                sending = Some(s)
+            }
+            if let Closed(..) = event {
+                fail("server closed during preferred-address transfer")
+            }
+        }
+        list.clear(mut at_server)
+        if step == release {
+            assert(probes > 0 && !list.is_empty(held))
+            assert(body == list.slice(payload, 0, 2048))
+            assert(quic.peer_addr(client, c) == Some(original) && quic.peer_cid(client, c) == first)
+            let wrong_path = quic.drop_count(client, WrongPath)
+            for i in 0u64 .. list.len(held) {
+                hand(mut client, now, preferred, held[i], mut at_client)
+                if i == 0 {
+                    assert(quic.peer_addr(client, c) == Some(original))
+                }
+            }
+            if late {
+                assert(quic.drop_count(client, WrongPath) == wrong_path + list.len(held))
+            } else {
+                assert(quic.peer_addr(client, c) == Some(preferred))
+            }
+        }
+        if step == 10 || step == 50 {
+            let s = option.unwrap(sending)
+            let id = option.unwrap(stream)
+            let start = if step == 10 {
+                0u64
+            } else {
+                2048u64
+            }
+            let end = if step == 10 {
+                2048u64
+            } else {
+                8192u64
+            }
+            assert(
+                result
+                    .unwrap(quic.write(
+                    mut server,
+                    s,
+                    id,
+                    list.slice(payload, start, end),
+                    step == 50,
+                ))
+                    == end - start,
+            )
+        }
+        let mut wire: Bytes = list.with_capacity(64 * 1200)
+        let mut outputs: List[quic.Output] = list.with_capacity(65)
+        let _ = quic.poll(mut server, mut wire, mut outputs, now)
+        let sources = quic.preferred_sources(server)
+        quic.committed(mut server, now, list.len(sources))
+        let mut i = 0u64
+        for output in outputs {
+            if let Transmit(to: to, at: at, len: len, ..) = output {
+                assert(to == local)
+                let from = if sources[i] {
+                    preferred
+                } else {
+                    original
+                }
+                i += 1
+                if step >= 50 {
+                    assert(from == expected)
+                    sent_tail = true
+                }
+                let d = list.slice(wire, at, at + len)
+                if from == preferred && step < release {
+                    list.push(mut held, clone(d))
+                } else {
+                    hand(mut client, now, from, d, mut at_client)
+                }
+            }
+        }
+        for event in at_client {
+            match event {
+                Connected(..) => {
+                    first = quic.peer_cid(client, c)
+                    let id = result.unwrap(quic.open(mut client, c, true))
+                    stream = Some(id)
+                    assert(
+                        result.unwrap(quic.write(mut client, c, id, b"GET /file\r\n", true)) == 11,
+                    )
+                },
+                Readable(s: id, ..) if !finished => {
+                    assert(stream == Some(id))
+                    finished = result.unwrap(quic.read(mut client, c, id, mut body))
+                },
+                Closed(..) => fail("client closed during preferred-address transfer"),
+                _ => (),
+            }
+        }
+        list.clear(mut at_client)
+    }
+    assert(finished && body == payload && sent_tail && acked_tail)
+    assert(!quic.unacknowledged(server, option.unwrap(sending)))
+    assert(quic.peer_addr(client, c) == Some(expected))
+    if late {
+        assert(probes > 1 && quic.peer_cid(client, c) == first)
+    } else {
+        assert(quic.peer_cid(client, c) == next)
+    }
+}
+
 fn server_path(e: quic.Endpoint, s: quic.ConnectionHandle) -> (Addr, bool, u64, u64, u64) {
     match quic.path_state(e, s) {
         Some(state) => state,

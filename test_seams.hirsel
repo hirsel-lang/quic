@@ -206,7 +206,7 @@ pub fn receive_packets(
     mut buf: Bytes,
     mut events: List[Event],
 ) {
-    receive_batch(mut e, at, packets, mut buf, mut events)
+    receive_batch(mut e, false, at, packets, mut buf, mut events)
 }
 
 /// Decoder-corpus seam: one CRYPTO stream's reassembly on its own, as a packet number
