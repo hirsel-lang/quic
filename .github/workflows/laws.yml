@@ -53,6 +53,7 @@ jobs:
         hirsel.ai/quic@3/laws/reviewed_crypto_stream
         hirsel.ai/quic@3/laws/rfc9001_client_initial_parses
         hirsel.ai/quic@3/laws/abandoned_path_zero_ends_its_mtu_search
+        hirsel.ai/quic@3/laws/ack_ecn_validation_and_congestion_reaction
         hirsel.ai/quic@3/laws/ack_multi_range_scales_linearly
         hirsel.ai/quic@3/laws/active_probe_replies_to_its_source
         hirsel.ai/quic@3/laws/active_stream_ignores_idle_streams
@@ -74,8 +75,7 @@ jobs:
         hirsel.ai/quic@3/laws/connection_frame_refusals
         hirsel.ai/quic@3/laws/connection_handles_wrap_past_u32_limit
         hirsel.ai/quic@3/laws/connection_selects_live_sni_identity_and_reports_name
-        hirsel.ai/quic@3/laws/connection_tls_serve_only_ed25519
-        hirsel.ai/quic@3/laws/connection_tls_serve_only_p256
+        hirsel.ai/quic@3/laws/connection_tls_serve_only
         hirsel.ai/quic@3/laws/consecutive_application_ptos_probe_successive_lost_packets
         hirsel.ai/quic@3/laws/cubic_matches_rfc9438
         hirsel.ai/quic@3/laws/data_received_before_a_peer_close_stays_readable
@@ -136,6 +136,7 @@ jobs:
         hirsel.ai/quic@3/laws/pq_downgrade_refusals
         hirsel.ai/quic@3/laws/pq_endpoint_handshakes
         hirsel.ai/quic@3/laws/pq_retry_and_transcript_tamper
+        hirsel.ai/quic@3/laws/preferred_address_transport_parameter
         hirsel.ai/quic@3/laws/pto_copies_do_not_prove_distinct_progress
         hirsel.ai/quic@3/laws/quic_header_and_frame_totality_property
         hirsel.ai/quic@3/laws/raw_bridge_groups_bind_peer_and_protocol

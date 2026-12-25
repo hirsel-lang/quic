@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.2
+
+- Stream TX maintains an O(1) `(send_piece_idx, send_piece_off)` cursor advancing with `next`, binary-searches `pieces` for retransmissions, and coalesces small consecutive owned writes into the tail piece.
+- `committed` and `stage_closes` advance `stateless` and `closing_owed` in place via cursors and compaction without cloning `Bytes` or O(N) `list.remove`.
+- `remove_run` mutates ascending disjoint run lists in place without unconditional heap allocation, and `release_inflight` applies idle hysteresis before shrinking in-flight buffers.
+- `waiting_writers` uses an indexed min-heap (`WriterHeap`) and `fin_waiters` uses a power-of-two ring buffer (`FinQueue`).
+- `admit` and `send_retry` pass slice views into token and header checks, cloning `dcid` only when admitting a new connection.
+- Added laws for `preferred_address` transport parameters and in-process `ACK_ECN` validation/congestion reaction, tightened long-header varint minimality checks in the wire totality law, consolidated `connection_tls_serve_only`, and gated `proofs/` (TLA+ and Lean) in CI.
+
 ## 3.0.1
 
 - `wake_writers` reads initial stream credit and packet room without borrowing the whole stream table while a stream's send state is held `mut`.

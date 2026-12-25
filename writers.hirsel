@@ -9,9 +9,128 @@
 type Waiter: key {
     id: u64,
     place: u64,
+    seq: u64,
     want: u64,
     charge: u64,
     whole: bool
+}
+
+/// Indexed binary min-heap of waiting writers ordered by `(place, seq)`, keyed by stream `id`.
+type WriterHeap {
+    entries: List[Waiter],
+    pos: Map[u64, u64],
+    next_seq: u64,
+    max_place: u64
+}
+
+fn new_writer_heap() -> WriterHeap {
+    WriterHeap(entries: list.new(), pos: map.new(), next_seq: 0, max_place: 0)
+}
+
+fn writer_before(a: Waiter, b: Waiter) -> bool noalloc {
+    a.place < b.place || (a.place == b.place && a.seq < b.seq)
+}
+
+fn writer_heap_swap(mut h: WriterHeap, i: u64, j: u64) {
+    let a = h.entries[i]
+    let b = h.entries[j]
+    h.entries[i] = b
+    h.entries[j] = a
+    map.insert(mut h.pos, b.id, i)
+    map.insert(mut h.pos, a.id, j)
+}
+
+fn writer_heap_sift_up(mut h: WriterHeap, start: u64) -> u64 {
+    let mut i = start
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if !writer_before(h.entries[i], h.entries[parent]) {
+            break
+        }
+        writer_heap_swap(mut h, i, parent)
+        i = parent
+    }
+    i
+}
+
+fn writer_heap_sift_down(mut h: WriterHeap, start: u64) {
+    let mut i = start
+    let n = list.len(h.entries)
+    while true {
+        let left = 2 * i + 1
+        if left >= n {
+            break
+        }
+        let mut best = left
+        let right = left + 1
+        if right < n && writer_before(h.entries[right], h.entries[left]) {
+            best = right
+        }
+        if !writer_before(h.entries[best], h.entries[i]) {
+            break
+        }
+        writer_heap_swap(mut h, i, best)
+        i = best
+    }
+}
+
+fn writer_heap_push(mut h: WriterHeap, w: Waiter) {
+    let idx = list.len(h.entries)
+    list.push(mut h.entries, w)
+    map.insert(mut h.pos, w.id, idx)
+    h.max_place = order.max(h.max_place, w.place)
+    let _ = writer_heap_sift_up(mut h, idx)
+}
+
+fn writer_heap_pop_min(mut h: WriterHeap) -> Option[Waiter] {
+    let n = list.len(h.entries)
+    if n == 0 {
+        return None
+    }
+    let top = h.entries[0]
+    let _ = map.remove(mut h.pos, top.id)
+    let last = n - 1
+    if last == 0 {
+        let _ = list.pop(mut h.entries)
+        h.max_place = 0
+        return Some(top)
+    }
+    let moved = h.entries[last]
+    h.entries[0] = moved
+    map.insert(mut h.pos, moved.id, 0)
+    let _ = list.pop(mut h.entries)
+    writer_heap_sift_down(mut h, 0)
+    Some(top)
+}
+
+fn writer_heap_upsert(mut h: WriterHeap, w: Waiter, advance_seq: bool) {
+    let mut found = NO_POS
+    if let Some(p) = map.get(h.pos, w.id) {
+        found = p
+    }
+    if found != NO_POS {
+        let p = found
+        let old = h.entries[p]
+        let mut next = w
+        next.seq = if advance_seq {
+            let s = h.next_seq
+            h.next_seq += 1
+            s
+        } else {
+            old.seq
+        }
+        h.entries[p] = next
+        h.max_place = order.max(h.max_place, next.place)
+        let after = writer_heap_sift_up(mut h, p)
+        if after == p {
+            writer_heap_sift_down(mut h, p)
+        }
+        return
+    }
+    let mut next = w
+    next.seq = h.next_seq
+    h.next_seq += 1
+    writer_heap_push(mut h, next)
 }
 
 /// Room only this stream may take, until the first wake after the caller has written again. The
@@ -124,15 +243,15 @@ fn end_turn(mut st: Streams, i: u64, n: u64, charge: u64, rest: Option[Waiter]) 
     st.grants_used = true
     let id = st.list[i].id
     // Nobody waits, so nobody is owed a turn.
-    let mut place = if list.is_empty(st.waiting_writers) && list.is_empty(st.grants) {
+    let mut place = if list.is_empty(st.waiting_writers.entries) && list.is_empty(st.grants) {
         st.line_place
     } else {
         // Turns differ by a few bytes. A stream that used one up and wants more stands behind all the
         // others, or those bytes would one day cost it a whole round.
         let mut behind = 0u64
-        let waiting = list.len(st.waiting_writers)
+        let waiting = list.len(st.waiting_writers.entries)
         if rest != None && n > 0 && waiting > 0 && grant_at(st, id) != None {
-            behind = st.waiting_writers[waiting - 1].place
+            behind = st.waiting_writers.max_place
         }
         serve(mut st, id, n, behind)
     }
@@ -159,26 +278,15 @@ fn end_turn(mut st: Streams, i: u64, n: u64, charge: u64, rest: Option[Waiter]) 
         s.in_waiting_writers = true
         short = s.written < s.credit
     }
-    let mut at = list.len(st.waiting_writers)
     if !joins {
-        let mut k = 0u64
-        while k < list.len(st.waiting_writers) && st.waiting_writers[k].id != id {
-            k += 1
-        }
-        // Asking again must not cost a stream the time it has waited.
-        place = order.min(place, st.waiting_writers[k].place + n)
-        let _ = list.remove(mut st.waiting_writers, k)
-        at = k
-    }
-    if joins || n > 0 {
-        at = list.len(st.waiting_writers)
-        while at > 0 && st.waiting_writers[at - 1].place > place {
-            at -= 1
+        if let Some(k) = map.get(st.waiting_writers.pos, id) {
+            // Asking again must not cost a stream the time it has waited.
+            place = order.min(place, st.waiting_writers.entries[k].place + n)
         }
     }
     let mut w = waiter
     w.place = place
-    list.insert(mut st.waiting_writers, at, w)
+    writer_heap_upsert(mut st.waiting_writers, w, joins || n > 0)
     if short && !waiter.whole {
         st.line_waits = true
     }
@@ -222,7 +330,7 @@ fn turn_for(
 /// With nothing in flight no acknowledgement will come to end a turn nobody uses, so the next
 /// timeout passes it on.
 fn expire_unused(mut st: Streams) noalloc {
-    if st.held == 0 && !list.is_empty(st.waiting_writers) && !list.is_empty(st.grants) {
+    if st.held == 0 && !list.is_empty(st.waiting_writers.entries) && !list.is_empty(st.grants) {
         st.writers_due = true
         st.grants_used = true
     }
@@ -236,9 +344,10 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
         st.granted_memory = 0
         st.grants_used = false
     }
-    let n = list.len(st.waiting_writers)
+    let n = list.len(st.waiting_writers.entries)
     if n == 0 {
         st.line_waits = false
+        st.waiting_writers.max_place = 0
         list.clear(mut st.served)
         return
     }
@@ -266,11 +375,13 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
     } else {
         0
     }
-    let mut kept = 0u64
-    let mut k = 0u64
-    while k < n && !st.line_waits {
+    let mut kept: List[Waiter] = replace(mut st.kept_writers, list.new())
+    list.clear(mut kept)
+    while !st.line_waits {
+        let Some(w) = writer_heap_pop_min(mut st.waiting_writers) else {
+            break
+        }
         st.stream_visits += 1
-        let w = st.waiting_writers[k]
         let mut stays = false
         let mut turn: Option[Grant] = None
         if let Some(i) = find(st, w.id) {
@@ -329,19 +440,14 @@ fn wake_writers(mut st: Streams, handle: ConnectionHandle, mut events: List[Even
             list.push(mut events, Writable(handle, StreamId(w.id)))
         }
         if stays {
-            st.waiting_writers[kept] = w
-            kept += 1
+            list.push(mut kept, w)
         }
-        k += 1
     }
-    if kept < k {
-        while k < n {
-            st.waiting_writers[kept] = st.waiting_writers[k]
-            kept += 1
-            k += 1
-        }
-        list.truncate(mut st.waiting_writers, kept)
+    for w in kept {
+        writer_heap_push(mut st.waiting_writers, w)
     }
+    list.clear(mut kept)
+    st.kept_writers = take kept
     expire_unused(mut st)
     let start = start_place(st)
     let mut j = 0u64

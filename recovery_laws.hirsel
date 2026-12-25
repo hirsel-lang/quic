@@ -1459,3 +1459,213 @@ fn ack_multi_range_scales_linearly() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn send_ect(mut r: recovery.Recovery, now: u64, number: u64, size: u64, ect: bool) {
+    recovery.on_sent(mut r, now, recovery.APPLICATION, number, size, true, true, ect, false, None)
+}
+
+fn ack_with_ecn(
+    mut r: recovery.Recovery,
+    now: u64,
+    smallest: u64,
+    largest: u64,
+    ecn: Option[codec.EcnCounts],
+) -> Acked {
+    let mut ranges: List[codec.AckRange] = list.new()
+    list.push(mut ranges, codec.AckRange(smallest: smallest, largest: largest))
+    let mut acked: List[u64] = list.new()
+    let mut lost: List[u64] = list.new()
+    recovery.on_ack(mut r, mut acked, mut lost, now, recovery.APPLICATION, ranges, 0, ecn)
+    Acked(acked: take acked, lost: take lost)
+}
+
+fn ecn_code(e: recovery.Ecn) -> u64 {
+    match e {
+        Testing => 0,
+        Capable => 1,
+        Failed => 2,
+    }
+}
+
+fn ecn_pipe(
+    mut from: quic.Endpoint,
+    mut to: quic.Endpoint,
+    src_addr: Addr,
+    now: u64,
+    override_ecn: Option[u8],
+    mut events: List[quic.Event],
+) -> List[u8] {
+    let mut out: Bytes = list.with_capacity(64 * 1400)
+    let mut tx: List[quic.Output] = list.with_capacity(65)
+    let _ = quic.poll(mut from, mut out, mut tx, now)
+    let mut marks: List[u8] = list.new()
+    let mut sent = 0u64
+    let mut applied = false
+    for o in tx {
+        if let Transmit(at: at, len: len, ecn: ecn, ..) = o {
+            list.push(mut marks, ecn)
+            let delivered_ecn = match override_ecn {
+                Some(forced) if !applied => {
+                    applied = true
+                    forced
+                },
+                _ => ecn,
+            }
+            let mut pkt: Bytes = clone(list.slice(out, at, at + len))
+            quic.receive_datagram(mut to, mut events, now, src_addr, delivered_ecn, mut pkt, 0, len)
+            sent += 1
+        }
+    }
+    if sent > 0 {
+        quic.committed(mut from, now, sent)
+    }
+    take marks
+}
+
+/// bug: ACK_ECN validation fails to confirm ECT(0), overlooks non-zero ECT(1) or rolled-back
+/// ECN counts, misses CE congestion reduction, or fails to echo/react to IP ECN codepoints
+/// across connection_rx and recovery.
+/// oracle: RFC 9000 §13.4.1–§13.4.2.1 and RFC 9002 Appendix B.7 evaluated by hand on
+/// recovery.on_ack (Testing -> Capable -> CE halving -> Failed on ect1/rollback/under-report/
+/// missing counts) and end-to-end across in-process quic.Endpoint with ECT(0), CE, and ECT(1).
+@test
+fn ack_ecn_validation_and_congestion_reaction() -> Result[(), ()] {
+    // 1. Direct recovery state machine: ECT(0) validation, CE reaction, and ect1 != 0 failure.
+    let mut r = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r, 0)
+    eq("initial ECN state is Testing", ecn_code(recovery.ecn_state(r)), 0)
+    eq("initial ECN mark is ECT(0)", int.widen(recovery.ecn_mark(r)), 2)
+    send_ect(mut r, 0, 0, 1200, true)
+    let _ = ack_with_ecn(mut r, 50 * MS, 0, 0, Some(codec.EcnCounts(ect0: 1, ect1: 0, ce: 0)))
+    eq("validated ECN state is Capable", ecn_code(recovery.ecn_state(r)), 1)
+    eq("validated ECN mark stays ECT(0)", int.widen(recovery.ecn_mark(r)), 2)
+    eq("ECT(0) slow start cwnd", recovery.window(r), 13200)
+    // CE increment triggers a NewReno congestion event (cwnd = 13200 / 2 = 6600) while keeping Capable.
+    send_ect(mut r, 100 * MS, 1, 1200, true)
+    let _ = ack_with_ecn(mut r, 150 * MS, 1, 1, Some(codec.EcnCounts(ect0: 1, ect1: 0, ce: 1)))
+    eq("CE keeps ECN state Capable", ecn_code(recovery.ecn_state(r)), 1)
+    eq("CE congestion cwnd", recovery.window(r), 6600)
+    some("CE congestion ssthresh", recovery.ssthresh(r), 6600)
+    // Non-zero ECT(1) fails ECN validation and suppresses CE reaction.
+    send_ect(mut r, 200 * MS, 2, 1200, true)
+    let _ = ack_with_ecn(mut r, 250 * MS, 2, 2, Some(codec.EcnCounts(ect0: 2, ect1: 1, ce: 2)))
+    eq("ect1 != 0 fails ECN", ecn_code(recovery.ecn_state(r)), 2)
+    eq("failed ECN stops marking", int.widen(recovery.ecn_mark(r)), 0)
+    // Packet 2 was sent after recovery_start (150ms), so normal CA growth occurs (+218), not CE halving.
+    eq("ect1 failure did not trigger CE halving", recovery.window(r), 6818)
+    // Once Failed, later ACK_ECN with higher CE cannot re-enable ECN or halve cwnd.
+    send_ect(mut r, 300 * MS, 3, 1200, false)
+    let _ = ack_with_ecn(mut r, 350 * MS, 3, 3, Some(codec.EcnCounts(ect0: 2, ect1: 0, ce: 5)))
+    eq("Failed ECN stays Failed", ecn_code(recovery.ecn_state(r)), 2)
+    if recovery.window(r) < 6818 {
+        fail("failed ECN reacted to subsequent CE counts")
+    }
+
+    // 2. Count rollback fails ECN validation.
+    let mut r_roll = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r_roll, 0)
+    send_ect(mut r_roll, 0, 0, 1200, true)
+    send_ect(mut r_roll, 0, 1, 1200, true)
+    let _ = ack_with_ecn(mut r_roll, 50 * MS, 0, 1, Some(codec.EcnCounts(ect0: 2, ect1: 0, ce: 0)))
+    eq("rollback precondition Capable", ecn_code(recovery.ecn_state(r_roll)), 1)
+    send_ect(mut r_roll, 100 * MS, 2, 1200, true)
+    let _ = ack_with_ecn(mut r_roll, 150 * MS, 2, 2, Some(codec.EcnCounts(ect0: 1, ect1: 0, ce: 0)))
+    eq("rollback fails ECN", ecn_code(recovery.ecn_state(r_roll)), 2)
+    eq("rollback stops ECN marking", int.widen(recovery.ecn_mark(r_roll)), 0)
+
+    // 3. Under-reported count increment (reported delta < newly acked ECT packets) fails validation.
+    let mut r_under = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r_under, 0)
+    send_ect(mut r_under, 0, 0, 1200, true)
+    let _ = ack_with_ecn(mut r_under, 50 * MS, 0, 0, Some(codec.EcnCounts(ect0: 1, ect1: 0, ce: 0)))
+    eq("under-report precondition Capable", ecn_code(recovery.ecn_state(r_under)), 1)
+    send_ect(mut r_under, 100 * MS, 1, 1200, true)
+    send_ect(mut r_under, 100 * MS, 2, 1200, true)
+    let _ = ack_with_ecn(
+        mut r_under,
+        150 * MS,
+        1,
+        2,
+        Some(codec.EcnCounts(ect0: 2, ect1: 0, ce: 0)),
+    )
+    eq("under-report fails ECN", ecn_code(recovery.ecn_state(r_under)), 2)
+
+    // 4. Plain ACK (no ECN counts) for an ECT(0)-marked packet fails ECN validation.
+    let mut r_missing = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r_missing, 0)
+    send_ect(mut r_missing, 0, 0, 1200, true)
+    let _ = ack_with_ecn(mut r_missing, 50 * MS, 0, 0, None)
+    eq("missing ECN counts fails ECN", ecn_code(recovery.ecn_state(r_missing)), 2)
+
+    // 5. In-process quic.Endpoint ECN round-trip: ECT(0) -> CE reaction -> ECT(1) disables marking.
+    let mut server = stream_server(stream_transport(256 * KIB, 256 * KIB, 64 * KIB))
+    let mut client = result.unwrap(quic.endpoint(provide.random(72), endpoint_config(), list.new()))
+    let mut client_cfg = stream_transport(256 * KIB, 256 * KIB, 64 * KIB)
+    client_cfg.flow.congestion_controller = NewReno
+    let ch = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        take client_cfg,
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut now = 10 * MS
+    for _ in 0u64 .. 8u64 {
+        let _ = ecn_pipe(mut client, mut server, CLIENT_ADDR, now, None, mut at_server)
+        now += 10 * MS
+        let _ = ecn_pipe(mut server, mut client, SERVER_ADDR, now, None, mut at_client)
+        now += 10 * MS
+    }
+    let _ = connected_peer(at_client[0])
+    let s_id = result.unwrap(quic.open(mut client, ch, true))
+    let payload: Bytes = pattern(2400, 11)
+    assert(result.unwrap(quic.write(mut client, ch, s_id, clone(payload), false)) == 2400)
+    let marks_ect0 = ecn_pipe(mut client, mut server, CLIENT_ADDR, now, None, mut at_server)
+    assert(!list.is_empty(marks_ect0))
+    for m in marks_ect0 {
+        eq("client sends ECT(0) before CE", int.widen(m), 2)
+    }
+    now += 20 * MS
+    let _ = ecn_pipe(mut server, mut client, SERVER_ADDR, now, None, mut at_client)
+    let Some((_, _, _, cwnd_before_ce, _)) = quic.path_state(client, ch) else {
+        fail("missing client path state before CE")
+    }
+    assert(cwnd_before_ce >= 12000)
+    // Inject a CE mark (3) on a client -> server 1-RTT packet; server sends ACK_ECN with ce >= 1.
+    now += 20 * MS
+    assert(result.unwrap(quic.write(mut client, ch, s_id, clone(payload), false)) == 2400)
+    let marks_ce = ecn_pipe(mut client, mut server, CLIENT_ADDR, now, Some(3u8), mut at_server)
+    assert(!list.is_empty(marks_ce))
+    now += 20 * MS
+    let _ = ecn_pipe(mut server, mut client, SERVER_ADDR, now, None, mut at_client)
+    let Some((_, _, _, cwnd_after_ce, _)) = quic.path_state(client, ch) else {
+        fail("missing client path state after CE")
+    }
+    if cwnd_after_ce >= cwnd_before_ce {
+        fail("in-process CE mark did not reduce sender congestion window")
+    }
+    // Sender must remain ECN-capable (still marks ECT(0) = 2) until ECT(1) arrives.
+    now += 20 * MS
+    assert(result.unwrap(quic.write(mut client, ch, s_id, clone(payload), false)) == 2400)
+    let marks_ect1 = ecn_pipe(mut client, mut server, CLIENT_ADDR, now, Some(1u8), mut at_server)
+    assert(!list.is_empty(marks_ect1))
+    for m in marks_ect1 {
+        eq("client still marks ECT(0) after CE", int.widen(m), 2)
+    }
+    now += 20 * MS
+    let _ = ecn_pipe(mut server, mut client, SERVER_ADDR, now, None, mut at_client)
+    // After receiving ACK_ECN with ect1 >= 1, client ECN validation fails and stops marking (ecn == 0).
+    now += 20 * MS
+    assert(result.unwrap(quic.write(mut client, ch, s_id, clone(payload), true)) == 2400)
+    let marks_after_fail = ecn_pipe(mut client, mut server, CLIENT_ADDR, now, None, mut at_server)
+    assert(!list.is_empty(marks_after_fail))
+    for m in marks_after_fail {
+        eq("client stopped ECN marking after ect1 != 0", int.widen(m), 0)
+    }
+    Ok(())
+}

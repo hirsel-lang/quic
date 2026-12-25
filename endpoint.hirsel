@@ -201,6 +201,7 @@ pub opaque type Endpoint {
     closing_initial: Map[(Addr, CidKey), u64],
     closing_heap: DeadlineHeap,
     closing_owed: List[(u64, u64)],
+    closing_head: u64,
     closing_cursor: u64,
     closing_serial: u64,
     unread: Map[ConnectionHandle, Unread],
@@ -209,6 +210,7 @@ pub opaque type Endpoint {
     unconfirmed: u64,
     live: u64,
     stateless: List[Stateless],
+    stateless_head: u64,
     staged: List[Staged],
     staged_frames: List[SentFrame],
     drops: Map[DropReason, u64],
@@ -358,6 +360,7 @@ pub fn endpoint(
         closing_initial: take closing_initial,
         closing_heap: new_heap(),
         closing_owed: list.new(),
+        closing_head: 0,
         closing_cursor: 0,
         closing_serial: 0,
         unread: map.new(),
@@ -366,6 +369,7 @@ pub fn endpoint(
         unconfirmed: 0,
         live: 0,
         stateless: list.new(),
+        stateless_head: 0,
         staged: list.with_capacity(DRIVE_BATCH),
         staged_frames: list.with_capacity(DRIVE_BATCH * 4),
         drops: map.new(),
@@ -477,8 +481,61 @@ fn ready_remove(mut e: Endpoint, slot: u64) noalloc {
     e.ready_len -= 1
 }
 
+fn stateless_len(e: Endpoint) -> u64 noalloc {
+    list.len(e.stateless) - e.stateless_head
+}
+
+fn compact_stateless(mut e: Endpoint) noalloc {
+    let head = e.stateless_head
+    if head == 0 {
+        return
+    }
+    let n = list.len(e.stateless)
+    if head >= n {
+        list.clear(mut e.stateless)
+        e.stateless_head = 0
+        return
+    }
+    let remaining = n - head
+    for k in 0u64 .. remaining {
+        list.swap(mut e.stateless, k, head + k)
+    }
+    list.truncate(mut e.stateless, remaining)
+    e.stateless_head = 0
+}
+
+fn push_stateless(mut e: Endpoint, take item: Stateless) {
+    if list.len(e.stateless) == list.capacity(e.stateless)
+        && e.stateless_head > 0
+        && 2 * e.stateless_head >= list.len(e.stateless) {
+        compact_stateless(mut e)
+    }
+    list.push(mut e.stateless, take item)
+}
+
+fn compact_closing_owed(mut e: Endpoint) noalloc {
+    let head = e.closing_head
+    if head == 0 {
+        return
+    }
+    let n = list.len(e.closing_owed)
+    if head >= n {
+        list.clear(mut e.closing_owed)
+        e.closing_head = 0
+        e.closing_cursor = 0
+        return
+    }
+    if head >= 32 && 2 * head >= n {
+        let remaining = n - head
+        list.copy_within(mut e.closing_owed, head, 0, remaining)
+        list.truncate(mut e.closing_owed, remaining)
+        e.closing_cursor = headroom(e.closing_cursor, head)
+        e.closing_head = 0
+    }
+}
+
 fn has_ready_work(e: Endpoint) -> bool noalloc {
-    e.ready_len > 0 || list.len(e.stateless) > 0
+    e.ready_len > 0 || stateless_len(e) > 0
 }
 
 fn timeout_deadline(c: Connection) -> Option[u64] noalloc {

@@ -126,7 +126,7 @@ fn short_unroutable(
     // §10.3: the first two bits are 01 and the rest of the packet is unpredictable.
     reply[0] = 0x40 | (reply[0] & 0x3f)
     list.append(mut reply, token)
-    list.push(mut e.stateless, Stateless(peer: from, wire: take reply))
+    push_stateless(mut e, Stateless(peer: from, wire: take reply))
 }
 
 /// A packet routed to a connection that failed to open may be a reset carrying our

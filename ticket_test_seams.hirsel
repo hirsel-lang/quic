@@ -42,3 +42,7 @@ pub fn ticket_psk_refuses_guest_key_for_law(s: ClientSession) -> bool {
         _ => false,
     }
 }
+
+pub fn remembered_parameters_for_law(p: TransportParameters) -> TransportParameters {
+    remembered_parameters(p)
+}

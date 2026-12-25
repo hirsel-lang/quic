@@ -24,19 +24,21 @@ The last section proves that four broken versions fail the laws the proof uses: 
 
 ## Run it
 
-No workflow runs this proof. Run it after changing `credit.hirsel` or a caller of it. From the package root, set `HL` to a matching Hirsel source checkout, `HIRSEL` to its compiler and `WORK` to an empty directory, all absolute. Lean's version is in `$HL/tools/lean/lean-toolchain`.
+`.github/workflows/proofs.yml` runs this proof alongside the TLA+ specs in `proofs/`. To run it locally after changing `credit.hirsel` or a caller of it, from the package root set `HL` to a matching Hirsel source checkout, `HIRSEL` to its compiler and `WORK` to an empty directory, all absolute. Lean's version is in `$HL/tools/lean/lean-toolchain`.
 
 ```sh
 cp "$HL"/tools/lean/{Hirsel.lean,Store.lean,lean-toolchain} proofs/credit/Conservation.lean "$WORK"
-PYTHONPATH="$HL/core/tools:$HL" python3 -B - "$HL" "$HIRSEL" "$PWD/credit.hirsel" > "$WORK/inputs.json" <<'PY'
+python3 -B - "$PWD/credit.hirsel" > "$WORK/inputs.json" <<'PY'
 import json, sys
-from pathlib import Path
-from contract_exec import library_packages
-
-core = library_packages(Path(sys.argv[1]), Path(sys.argv[2]))[0]
-credit = {"file": sys.argv[3], "modules": ["quic"], "package_path": "credit.hirsel", "signatures": False}
-package = {"package": {"name": "hirsel.ai/quic", "version": "1"}, "sources": [credit], "dependencies": [core["package"]]}
-print(json.dumps({"core": core["package"], "packages": [core, package]}))
+print(json.dumps({
+    "core": {"name": "core", "version": "1"},
+    "packages": [
+        {"package": {"name": "core", "version": "1"}, "sources": [], "dependencies": []},
+        {"package": {"name": "hirsel.ai/quic", "version": "3"}, "sources": [
+            {"file": sys.argv[1], "modules": ["quic"], "package_path": "credit.hirsel", "signatures": False}
+        ], "dependencies": [{"name": "core", "version": "1"}]}
+    ]
+}))
 PY
 cd "$WORK"
 "$HIRSEL" lean extract hirsel.ai/quic@3/quic --inputs inputs.json -o Credit.lean -- \

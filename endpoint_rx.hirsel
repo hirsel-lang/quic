@@ -27,7 +27,7 @@ fn serves(e: Endpoint, i: u64) -> bool noalloc {
 }
 
 fn can_queue_reply(e: Endpoint) -> bool noalloc {
-    list.len(e.stateless) < order.max(1u64, int.widen(e.config.limits.connections))
+    stateless_len(e) < order.max(1u64, int.widen(e.config.limits.connections))
 }
 
 fn negotiation(
@@ -46,7 +46,7 @@ fn negotiation(
             let mut versions: List[u32] = list.with_capacity(1)
             list.push(mut versions, 1)
             if let Ok(()) = codec.write_negotiation(mut response, dest, source, versions) {
-                list.push(mut e.stateless, Stateless(peer: from, wire: take response))
+                push_stateless(mut e, Stateless(peer: from, wire: take response))
             }
         } else {
             dropped(mut e.drops, UnsupportedVersion)
@@ -449,7 +449,7 @@ fn refuse_initial(mut e: Endpoint, mut c: Connection, code: u64) {
         mut wire,
     ) {
         consume_cid(mut e.issuer)
-        list.push(mut e.stateless, Stateless(peer: c.peer, wire: take wire))
+        push_stateless(mut e, Stateless(peer: c.peer, wire: take wire))
     }
 }
 
@@ -470,8 +470,9 @@ fn admit(
         dropped(mut e.drops, UnknownConnection)
         return
     }
-    let dcid = span(wire, h.destination)
-    let verdict = check_token(e, now, from, span(wire, h.token), dcid)
+    let dcid_view = list.slice(wire, h.destination.at, h.destination.at + h.destination.len)
+    let token_view = list.slice(wire, h.token.at, h.token.at + h.token.len)
+    let verdict = check_token(e, now, from, token_view, dcid_view)
     let invalid = match verdict {
         Invalid => true,
         _ => false,
@@ -480,10 +481,10 @@ fn admit(
         NoToken => true,
         _ => false,
     }
-    let (original, retried, validated) = match take verdict {
-        Retried(take odcid) => (take odcid, true, true),
-        AddressValidated => (clone(dcid), false, true),
-        _ => (clone(dcid), false, false),
+    let (retried_odcid, retried, validated) = match take verdict {
+        Retried(take odcid) => (Some(take odcid), true, true),
+        AddressValidated => (None, false, true),
+        _ => (None, false, false),
     }
     if !retried && h.destination.len < 8 {
         dropped(mut e.drops, MalformedHeader)
@@ -502,6 +503,11 @@ fn admit(
             send_retry(mut e, now, from, h, wire)
             return
         }
+    }
+    let dcid = clone(dcid_view)
+    let original = match take retried_odcid {
+        Some(take odcid) => take odcid,
+        None => clone(dcid),
     }
     let mut c = match new_connection(
         ConnectionHandle(0),

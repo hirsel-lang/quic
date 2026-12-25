@@ -104,6 +104,9 @@ type Send {
     /// The storage of an acknowledged small write, for the next one.
     spare: Option[Bytes],
     head: u64,
+    /// Cursor into `pieces` matching `next`: `(list.len(pieces), 0)` when `next == written`.
+    send_piece_idx: u64,
+    send_piece_off: u64,
     held: u64,
     written: u64,
     /// First offset that has not been put into a packet.
@@ -231,7 +234,8 @@ type Streams {
     /// leave it when they reach the front.
     active_send: List[Sendable],
     control_pending: List[u64],
-    waiting_writers: List[Waiter],
+    waiting_writers: WriterHeap,
+    kept_writers: List[Waiter],
     grants: List[Grant],
     served: List[Served],
     /// The place last served.
@@ -261,7 +265,7 @@ type Streams {
     bidi_opened: u64,
     uni_opened: u64,
     reply_room: u64,
-    fin_waiters: List[u64],
+    fin_waiters: FinQueue,
     bidi_limit_pending: bool,
     uni_limit_pending: bool,
     retired_credit: List[u64],
@@ -295,6 +299,7 @@ type Streams {
     inflight: List[SentPacket],
     settled: u64,
     inflight_frames: List[SentFrame],
+    inflight_empty: u64,
     seam: Bytes,
     datagrams: List[QueuedDatagram],
     staged_datagrams: List[QueuedDatagram],
@@ -336,7 +341,8 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         stream_index: map.new(),
         active_send: list.new(),
         control_pending: list.new(),
-        waiting_writers: list.new(),
+        waiting_writers: new_writer_heap(),
+        kept_writers: list.new(),
         grants: list.new(),
         served: list.new(),
         line_place: 0,
@@ -360,7 +366,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         bidi_opened: 0,
         uni_opened: 0,
         reply_room: 0,
-        fin_waiters: list.new(),
+        fin_waiters: new_fin_queue(),
         bidi_limit_pending: false,
         uni_limit_pending: false,
         retired_credit: list.new(),
@@ -389,6 +395,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         inflight: list.new(),
         settled: 0,
         inflight_frames: list.new(),
+        inflight_empty: 0,
         seam: b"",
         datagrams: list.new(),
         staged_datagrams: list.new(),
@@ -661,6 +668,8 @@ fn new_send(credit: u64, take pieces: List[Piece], take spare: Option[Bytes]) ->
         pieces: take pieces,
         spare: take spare,
         head: 0,
+        send_piece_idx: 0,
+        send_piece_off: 0,
         held: 0,
         written: 0,
         next: 0,
@@ -802,25 +811,44 @@ fn trim_runs_below(mut runs: List[Run], at: u64) noalloc {
     }
 }
 
-/// Remove [start, end) from ascending disjoint runs.
+/// Remove [start, end) from ascending disjoint runs, in place.
 fn remove_run(mut runs: List[Run], start: u64, end: u64) {
     if end <= start {
         return
     }
-    let mut out: List[Run] = list.with_capacity(list.len(runs) + 1)
-    for r in runs {
-        if r.end <= start || r.start >= end {
-            list.push(mut out, r)
-        } else {
-            if r.start < start {
-                list.push(mut out, Run(start: r.start, end: start))
-            }
-            if r.end > end {
-                list.push(mut out, Run(start: end, end: r.end))
-            }
-        }
+    let n = list.len(runs)
+    let mut k = 0u64
+    while k < n && runs[k].end <= start {
+        k += 1
     }
-    runs = take out
+    if k == n || runs[k].start >= end {
+        return
+    }
+    if runs[k].start < start && runs[k].end > end {
+        let tail = Run(start: end, end: runs[k].end)
+        runs[k].end = start
+        list.insert(mut runs, k + 1, tail)
+        return
+    }
+    let mut w = k
+    while k < n && runs[k].start < end {
+        let r = runs[k]
+        if r.start < start {
+            runs[w] = Run(start: r.start, end: start)
+            w += 1
+        } else if r.end > end {
+            runs[w] = Run(start: end, end: r.end)
+            w += 1
+        }
+        k += 1
+    }
+    if w < k {
+        let tail = n - k
+        for j in 0u64 .. tail {
+            runs[w + j] = runs[k + j]
+        }
+        list.truncate(mut runs, w + tail)
+    }
 }
 
 /// Drop everything at or above at and clip what straddles it.

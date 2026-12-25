@@ -758,18 +758,18 @@ pub fn poll(mut e: Endpoint, mut out: Bytes, mut tx: List[Output], now: u64) -> 
     list.truncate(mut e.staged, 0)
     list.truncate(mut e.staged_frames, 0)
     let mut stateless_staged = 0u64
-    for reply in e.stateless {
+    for k in e.stateless_head .. list.len(e.stateless) {
         let at = list.len(out)
-        let len = list.len(reply.wire)
+        let len = list.len(e.stateless[k].wire)
         if len > list.capacity(out) - at || list.len(tx) == list.capacity(tx) {
             break
         }
-        list.append(mut out, reply.wire)
-        list.push(mut tx, Transmit(to: reply.peer, at: at, len: len, ecn: 0, send_at: now))
+        list.append(mut out, e.stateless[k].wire)
+        list.push(mut tx, Transmit(to: e.stateless[k].peer, at: at, len: len, ecn: 0, send_at: now))
         list.push(mut e.staged, StatelessReply)
         stateless_staged += 1
     }
-    e.closing_cursor = 0
+    e.closing_cursor = e.closing_head
     stage_closes(mut e, now, mut out, mut tx)
     let mut due = take_kept(mut e.due_slots, DRIVE_BATCH)
     heap_pop_due(mut e.wake_heap, now, mut due)
@@ -825,7 +825,7 @@ pub fn poll(mut e: Endpoint, mut out: Bytes, mut tx: List[Output], now: u64) -> 
     stage_closes(mut e, now, mut out, mut tx)
     let mut at = next_deadline(e)
     if e.ready_len > 0
-        || stateless_staged < list.len(e.stateless)
+        || stateless_staged < stateless_len(e)
         || e.closing_cursor < list.len(e.closing_owed) {
         at = earliest(Some(now), at)
     }
@@ -1139,14 +1139,31 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
         }
     }
     if replies > 0 {
-        let suffix: List[Stateless] = clone(list.slice(e.stateless, replies, list.len(e.stateless)))
-        e.stateless = take suffix
+        let drop_end = order.min(e.stateless_head + replies, list.len(e.stateless))
+        for k in e.stateless_head .. drop_end {
+            let _ = replace(mut e.stateless[k].wire, b"")
+        }
+        e.stateless_head = drop_end
+        if e.stateless_head == list.len(e.stateless) {
+            list.clear(mut e.stateless)
+            e.stateless_head = 0
+        } else if e.stateless_head >= 32 && 2 * e.stateless_head >= list.len(e.stateless) {
+            compact_stateless(mut e)
+        }
     }
     if closes > 0 {
-        let rest: List[
-            (u64, u64),
-        ] = clone(list.slice(e.closing_owed, closes, list.len(e.closing_owed)))
-        e.closing_owed = take rest
+        let mut pop = closes
+        while pop > 0 && e.closing_head < list.len(e.closing_owed) {
+            if e.closing_owed[e.closing_head].0 != NO_SLOT {
+                pop -= 1
+            }
+            e.closing_head += 1
+        }
+        while e.closing_head < list.len(e.closing_owed)
+            && e.closing_owed[e.closing_head].0 == NO_SLOT {
+            e.closing_head += 1
+        }
+        compact_closing_owed(mut e)
     }
     abandon(mut e, limit)
     list.truncate(mut e.staged, 0)

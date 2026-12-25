@@ -521,6 +521,8 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
     if count == 0 {
         return
     }
+    let peak_packets = count - st.settled
+    let peak_frames = list.len(st.inflight_frames) - st.inflight[st.settled].start
     let mut write_pkt = st.settled
     let mut write_frame = st.inflight[st.settled].start
     for i in st.settled .. count {
@@ -548,7 +550,7 @@ fn drop_path_inflight(mut st: Streams, path: u32) {
     if list.is_empty(st.inflight) {
         credit_returned(mut st)
     }
-    release_inflight(mut st)
+    release_inflight(mut st, peak_packets, peak_frames)
 }
 
 /// §3.4: path `i` was abandoned. It sends nothing more, its frames in flight go back on

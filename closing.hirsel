@@ -538,43 +538,45 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
         let mut keep = false
         let mut full = false
         let mut set: Option[u64] = None
-        if let Some(mut record) = e.closing[r] {
-            if record.serial == serial && record.owed {
-                let len = list.len(record.wire)
-                let over = match record.deadline {
-                    Some(d) => now >= d,
-                    None => false,
-                }
-                let allowed = len > 0
-                    && (
-                        record.validated
-                            || int.saturating_add(record.sent, len)
-                                <= int.saturating_mul(3, record.received)
-                    )
-                let room = len <= list.capacity(out) - list.len(out)
-                    && list.len(tx) < list.capacity(tx)
-                if (!allowed || room) && record.deadline == None {
-                    // The period starts at the first send, or where the first is held back:
-                    // a record that never sends still expires.
-                    record.deadline = Some(deadline_after(now, record.period))
-                    set = record.deadline
-                }
-                if over || !allowed {
-                    record.owed = false
-                } else if !room {
-                    full = true
-                } else {
-                    let at = list.len(out)
-                    list.append(mut out, record.wire)
-                    list.push(
-                        mut tx,
-                        Transmit(to: record.peer, at: at, len: len, ecn: 0, send_at: now),
-                    )
-                    list.push(
-                        mut e.staged,
-                        CloseReply(record: r, serial: serial, handle: record.handle),
-                    )
-                    keep = true
+        if r != NO_SLOT {
+            if let Some(mut record) = e.closing[r] {
+                if record.serial == serial && record.owed {
+                    let len = list.len(record.wire)
+                    let over = match record.deadline {
+                        Some(d) => now >= d,
+                        None => false,
+                    }
+                    let allowed = len > 0
+                        && (
+                            record.validated
+                                || int.saturating_add(record.sent, len)
+                                    <= int.saturating_mul(3, record.received)
+                        )
+                    let room = len <= list.capacity(out) - list.len(out)
+                        && list.len(tx) < list.capacity(tx)
+                    if (!allowed || room) && record.deadline == None {
+                        // The period starts at the first send, or where the first is held back:
+                        // a record that never sends still expires.
+                        record.deadline = Some(deadline_after(now, record.period))
+                        set = record.deadline
+                    }
+                    if over || !allowed {
+                        record.owed = false
+                    } else if !room {
+                        full = true
+                    } else {
+                        let at = list.len(out)
+                        list.append(mut out, record.wire)
+                        list.push(
+                            mut tx,
+                            Transmit(to: record.peer, at: at, len: len, ecn: 0, send_at: now),
+                        )
+                        list.push(
+                            mut e.staged,
+                            CloseReply(record: r, serial: serial, handle: record.handle),
+                        )
+                        keep = true
+                    }
                 }
             }
         }
@@ -586,9 +588,18 @@ fn stage_closes(mut e: Endpoint, now: u64, mut out: Bytes, mut tx: List[Output])
         }
         if keep {
             e.closing_cursor += 1
+        } else if e.closing_cursor == e.closing_head {
+            e.closing_head += 1
+            e.closing_cursor += 1
         } else {
-            let _ = list.remove(mut e.closing_owed, e.closing_cursor)
+            e.closing_owed[e.closing_cursor] = (NO_SLOT, 0)
+            e.closing_cursor += 1
         }
+    }
+    if e.closing_head == list.len(e.closing_owed) {
+        list.clear(mut e.closing_owed)
+        e.closing_head = 0
+        e.closing_cursor = 0
     }
 }
 

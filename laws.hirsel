@@ -800,9 +800,34 @@ fn quic_total_law(pkt: Bytes) -> Result[(), String] {
                         return Error(string.from("write_long_header failed on decoded header"))
                     }
                     list.append(mut re, payload)
-                    if (h.first & 0x0cu8) == 0 && list.len(re) == at && re != consumed {
+                    let minimal = if h.kind == Initial {
+                        h.token.at - (7 + h.destination.len + h.source.len)
+                            == codec.varint_len(h.token.len)
+                            && h.body.at - (h.token.at + h.token.len)
+                                == codec.varint_len(h.body.len)
+                    } else {
+                        h.body.at - (7 + h.destination.len + h.source.len)
+                            == codec.varint_len(h.body.len)
+                    }
+                    if list.len(re) > at {
                         return Error(string.from(
-                            "long header did not re-encode to consumed prefix",
+                            "re-encoded long header grew longer than consumed prefix",
+                        ))
+                    }
+                    if minimal {
+                        if list.len(re) != at {
+                            return Error(string.from(
+                                "minimal long header changed length on re-encode",
+                            ))
+                        }
+                        if (h.first & 0x0cu8) == 0 && re != consumed {
+                            return Error(string.from(
+                                "long header did not re-encode to consumed prefix",
+                            ))
+                        }
+                    } else if list.len(re) == at {
+                        return Error(string.from(
+                            "non-minimal long header did not shrink on canonical re-encode",
                         ))
                     }
                 } else if h.kind == OneRtt {

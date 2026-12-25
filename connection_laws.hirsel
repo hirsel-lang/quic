@@ -1014,14 +1014,11 @@ fn tls_serve_only(take identity: handshake.Identity, digest: Inline[u8, 32]) {
     assert(served_pin == digest)
 }
 
+/// bug: Server CertificateVerify fails when the server's signing key is scoped to tls_serve only (P-256 or Ed25519).
+/// oracle: Both P-256 and Ed25519 tls_serve-only identities complete a QUIC handshake and authenticate their pinned leaf certificate.
 @test
-fn connection_tls_serve_only_p256() -> Result[(), ()] {
+fn connection_tls_serve_only() -> Result[(), ()] {
     tls_serve_only(p256_identity_for(false, "tls_serve"), old_digest())
-    Ok(())
-}
-
-@test
-fn connection_tls_serve_only_ed25519() -> Result[(), ()] {
     tls_serve_only(ed25519_identity("tls_serve"), std.sha256.hash(cert_ed25519()))
     Ok(())
 }

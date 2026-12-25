@@ -248,14 +248,21 @@ fn send_retry(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byte
     if !can_queue_reply(e) {
         return
     }
-    let odcid = span(wire, h.destination)
+    let odcid = list.slice(wire, h.destination.at, h.destination.at + h.destination.len)
     let scid = next_local_id(e.issuer, e.config.member)
     let token = seal_token(e.random, e.config.token_key, TOKEN_RETRY, from, scid, odcid, now)
     let Some(key) = retry_key() else {
         return
     }
     let mut out: Bytes = list.with_capacity(7 + 40 + list.len(token) + 16)
-    if let Error(_) = codec.write_retry_prefix(mut out, span(wire, h.source), scid, token) {
+    if let Error(
+        _,
+    ) = codec.write_retry_prefix(
+        mut out,
+        list.slice(wire, h.source.at, h.source.at + h.source.len),
+        scid,
+        token,
+    ) {
         return
     }
     let mut tag: Bytes = list.with_capacity(16)
@@ -273,7 +280,7 @@ fn send_retry(mut e: Endpoint, now: u64, from: Addr, h: codec.Header, wire: Byte
     }
     consume_cid(mut e.issuer)
     list.append(mut out, tag)
-    list.push(mut e.stateless, Stateless(peer: from, wire: take out))
+    push_stateless(mut e, Stateless(peer: from, wire: take out))
 }
 
 /// RFC 9000 §17.2.5.2: a client accepts one Retry, before any packet from the server,

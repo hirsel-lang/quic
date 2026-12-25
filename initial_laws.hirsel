@@ -349,6 +349,127 @@ fn rfc9001_client_initial_parses() -> Result[(), ()] {
     Ok(())
 }
 
+fn make_preferred_address(cid_len: u8, actual_cid_bytes: u64, token_bytes: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(25 + actual_cid_bytes + token_bytes)
+    // IPv4 (4) + port (2) + IPv6 (16) + port (2) = 24 bytes.
+    list.append(mut out, b"\xc0\x00\x02\x01\x11\x51")
+    list.append(
+        mut out,
+        b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x11\x51",
+    )
+    list.push(mut out, cid_len)
+    for k in 0u64 .. actual_cid_bytes {
+        list.push(mut out, int.narrow((0xa0 + k) & 0xff))
+    }
+    for k in 0u64 .. token_bytes {
+        list.push(mut out, int.narrow((0x10 + k) & 0xff))
+    }
+    take out
+}
+
+fn wire_with_preferred_address(include_original: bool, addr: Bytes) -> Bytes {
+    let mut wire: Bytes = list.with_capacity(64 + list.len(addr))
+    list.append(mut wire, b"\x0f\x01\xa1")
+    if include_original {
+        list.append(mut wire, b"\x00\x01\xa2")
+    }
+    list.push(mut wire, 0x0d)
+    codec.append_varint(mut wire, list.len(addr))
+    list.append(mut wire, addr)
+    take wire
+}
+
+/// bug: preferred_address (0x0d) accepts malformed lengths or CID lengths outside 1..=20,
+/// permits a client to send or advertise preferred_address, fails to round-trip valid
+/// server preferred_address encodings, or carries preferred_address into remembered
+/// resumption ticket parameters.
+/// oracle: RFC 9000 §18.2 (IPv4+port 6B, IPv6+port 18B, CID len 1..=20, CID, 16B reset
+/// token; server-only) and §7.4.1 (remembered 0-RTT parameters clear preferred_address).
+@test
+fn preferred_address_transport_parameter() -> Result[(), ()] {
+    let server_ids = handshake.PeerConnectionIds(
+        initial_source: b"\xa1",
+        original_destination: Some(b"\xa2"),
+        retry_source: None,
+    )
+    let client_ids = handshake.PeerConnectionIds(
+        initial_source: b"\xa1",
+        original_destination: None,
+        retry_source: None,
+    )
+    // Valid server encodings at min (cid=1, 42B), typical (cid=8, 49B), and max (cid=20, 61B).
+    for cid in [1u8, 8u8, 20u8] {
+        let addr = make_preferred_address(cid, int.widen(cid), 16)
+        let mut params = handshake.default_parameters(b"\xa1")
+        params.original_destination = Some(b"\xa2")
+        params.initial_max_data = 65536
+        params.preferred_address = Some(clone(addr))
+        let mut wire: Bytes = list.new()
+        result.unwrap(handshake.write_parameters(mut wire, params, Server))
+        let parsed = result.unwrap(handshake.read_parameters(wire, Server, server_ids))
+        if parsed.preferred_address != Some(clone(addr)) {
+            fail("valid server preferred_address did not round-trip")
+        }
+        // RFC 9000 §7.4.1: ticket remembered parameters clear preferred_address and CIDs.
+        let remembered = handshake.remembered_parameters_for_law(parsed)
+        if remembered.preferred_address != None
+            || remembered.original_destination != None
+            || remembered.retry_source != None
+            || remembered.stateless_reset_token != None
+            || !list.is_empty(remembered.initial_source)
+            || remembered.initial_max_data != 65536 {
+            fail("remembered ticket parameters did not clear preferred_address cleanly")
+        }
+    }
+    // Malformed preferred_address encodings must fail both write_parameters and read_parameters.
+    let bad_addrs: Inline[
+        Bytes,
+        6,
+    ] = [
+        make_preferred_address(0, 0, 16),
+        make_preferred_address(1, 0, 16),
+        make_preferred_address(0, 1, 16),
+        make_preferred_address(21, 21, 16),
+        make_preferred_address(8, 7, 16),
+        make_preferred_address(8, 9, 16),
+    ]
+    for bad in bad_addrs {
+        let mut params = handshake.default_parameters(b"\xa1")
+        params.original_destination = Some(b"\xa2")
+        params.preferred_address = Some(clone(bad))
+        let mut out: Bytes = clone(b"\xaa\xbb")
+        if let Error(LocalFailure) = handshake.write_parameters(mut out, params, Server) {} else {
+            fail("write_parameters accepted malformed preferred_address")
+        }
+        if out != b"\xaa\xbb" {
+            fail("failed preferred_address write modified output buffer")
+        }
+        let wire = wire_with_preferred_address(true, bad)
+        if let Error(
+            TransportParameterError,
+        ) = handshake.read_parameters(wire, Server, server_ids) {} else {
+            fail("read_parameters accepted malformed preferred_address")
+        }
+    }
+    // Client-sent preferred_address must be refused on both encode and decode.
+    let valid_addr = make_preferred_address(8, 8, 16)
+    let mut client_params = handshake.default_parameters(b"\xa1")
+    client_params.preferred_address = Some(clone(valid_addr))
+    let mut client_out: Bytes = list.new()
+    if let Error(
+        LocalFailure,
+    ) = handshake.write_parameters(mut client_out, client_params, Client) {} else {
+        fail("write_parameters allowed client preferred_address")
+    }
+    let client_wire = wire_with_preferred_address(false, valid_addr)
+    if let Error(
+        TransportParameterError,
+    ) = handshake.read_parameters(client_wire, Client, client_ids) {} else {
+        fail("read_parameters accepted client-sent preferred_address")
+    }
+    Ok(())
+}
+
 // The reviewed corpus (core/tests/decoder-corpus/quic-tls.json): CRYPTO streams whose
 // first TLS message is read as a ClientHello. Its expected classes, projections and
 // partial steps are a Python reference's of RFC 8446 §4.1.2 over RFC 9001 A.2's hello,

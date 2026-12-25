@@ -21,6 +21,7 @@ fn reset_send(mut s: Send, code: u64, reliable: u64) -> (u64, u64) {
     list.truncate(mut s.pieces, n)
     s.held -= freed
     freed += free_pieces(mut s, s.floor)
+    reset_send_cursor(mut s)
     if let Some(mut r) = s.repair {
         trim_runs_above(mut r.resend, reliable)
     }
@@ -128,19 +129,76 @@ fn copy_chunk(c: Chunk, lo: u64, hi: u64, mut out: Bytes) {
     }
 }
 
-fn copy_stream(s: Send, start: u64, len: u64, mut out: Bytes) {
-    let mut at = start
-    let end = start + len
-    let mut k = s.head
-    while at < end && k < list.len(s.pieces) {
-        let p = s.pieces[k]
-        let p_end = p.offset + p.len
-        if p_end > at {
-            let hi = order.min(end, p_end)
-            copy_chunk(p.data, at - p.offset, hi - p.offset, mut out)
-            at = hi
+fn find_piece(s: Send, offset: u64) -> (u64, u64) noalloc {
+    let n = list.len(s.pieces)
+    if s.head >= n {
+        return (n, 0)
+    }
+    let mut lo = s.head
+    let mut hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let p = s.pieces[mid]
+        if p.offset + p.len <= offset {
+            lo = mid + 1
+        } else {
+            hi = mid
         }
+    }
+    if lo < n {
+        let p = s.pieces[lo]
+        let off = if offset > p.offset {
+            offset - p.offset
+        } else {
+            0
+        }
+        return (lo, off)
+    }
+    (n, 0)
+}
+
+fn reset_send_cursor(mut s: Send) noalloc {
+    let (idx, off) = find_piece(s, s.next)
+    s.send_piece_idx = idx
+    s.send_piece_off = off
+}
+
+fn copy_stream_next(mut s: Send, len: u64, mut out: Bytes) {
+    let mut k = s.send_piece_idx
+    let mut off = s.send_piece_off
+    let mut rem = len
+    let n = list.len(s.pieces)
+    while rem > 0 && k < n {
+        let p = s.pieces[k]
+        let avail = p.len - off
+        let take_n = order.min(rem, avail)
+        copy_chunk(p.data, off, off + take_n, mut out)
+        rem -= take_n
+        off += take_n
+        if off == p.len {
+            k += 1
+            off = 0
+        }
+    }
+    s.send_piece_idx = k
+    s.send_piece_off = off
+}
+
+fn copy_stream_from(s: Send, start: u64, len: u64, mut out: Bytes) {
+    if len == 0 {
+        return
+    }
+    let (mut k, mut off) = find_piece(s, start)
+    let mut rem = len
+    let n = list.len(s.pieces)
+    while rem > 0 && k < n {
+        let p = s.pieces[k]
+        let avail = p.len - off
+        let take_n = order.min(rem, avail)
+        copy_chunk(p.data, off, off + take_n, mut out)
+        rem -= take_n
         k += 1
+        off = 0
     }
 }
 
@@ -168,7 +226,7 @@ fn write_stream_frame(
         }
         if defer {
             st.list[i].reply = WaitingFin
-            list.push(mut st.fin_waiters, id)
+            fin_push(mut st.fin_waiters, id)
             if !more {
                 return true
             }
@@ -252,12 +310,13 @@ fn write_frame_from(
         let _ = codec.write_varint(mut payload, offset)
     }
     let _ = codec.write_varint(mut payload, len)
-    copy_stream(s, offset, len, mut payload)
     if retransmit {
+        copy_stream_from(s, offset, len, mut payload)
         if let Some(mut r) = s.repair {
             trim_runs_below(mut r.resend, offset + len)
         }
     } else {
+        copy_stream_next(mut s, len, mut payload)
         s.next += len
     }
     if fin {
@@ -435,6 +494,7 @@ fn control_frames(
                     add_run(mut r.resend, s.next, s.next + claimed)
                 }
                 s.next += claimed
+                reset_send_cursor(mut s)
             }
             if s.want_writable && s.written == s.credit && s.blocked_at != Some(s.credit) {
                 if control(
@@ -562,21 +622,29 @@ fn fill_data(
 }
 
 fn compact_pieces(mut s: Send) noalloc {
-    if s.head == 0 {
+    let old_head = s.head
+    if old_head == 0 {
         return
     }
     let n = list.len(s.pieces)
-    if s.head >= n {
+    if old_head >= n {
         list.clear(mut s.pieces)
         s.head = 0
+        s.send_piece_idx = 0
+        s.send_piece_off = 0
         return
     }
-    let remaining = n - s.head
+    let remaining = n - old_head
     for k in 0u64 .. remaining {
-        list.swap(mut s.pieces, k, s.head + k)
+        list.swap(mut s.pieces, k, old_head + k)
     }
     list.truncate(mut s.pieces, remaining)
     s.head = 0
+    if s.send_piece_idx >= old_head {
+        s.send_piece_idx -= old_head
+    } else {
+        reset_send_cursor(mut s)
+    }
 }
 
 /// Settle the pieces the acknowledged floor moved over, from `from` to `s.floor`: an owned
@@ -613,8 +681,12 @@ fn free_pieces(mut s: Send, from: u64) -> u64 noalloc {
     if s.head == list.len(s.pieces) {
         list.clear(mut s.pieces)
         s.head = 0
+        s.send_piece_idx = 0
+        s.send_piece_off = 0
     } else if s.head >= 32 && 2 * s.head >= list.len(s.pieces) {
         compact_pieces(mut s)
+    } else if s.send_piece_idx < s.head {
+        reset_send_cursor(mut s)
     }
     s.held -= freed
     freed
@@ -806,10 +878,27 @@ fn close_inflight_gap(mut st: Streams, kept: u64, kept_frames: u64, next: u64) n
     st.settled = front
 }
 
-fn release_inflight(mut st: Streams) {
-    if list.len(st.inflight) > 0 {
+const INFLIGHT_SHRINK_CAP: u64 = 64
+
+const INFLIGHT_SHRINK_IDLE: u64 = 8
+
+fn release_inflight(mut st: Streams, peak_packets: u64, peak_frames: u64) {
+    if list.len(st.inflight) > 0
+        || peak_packets > INFLIGHT_SHRINK_CAP
+        || peak_frames > INFLIGHT_SHRINK_CAP {
+        st.inflight_empty = 0
         return
     }
+    if list.capacity(st.inflight) <= INFLIGHT_SHRINK_CAP
+        && list.capacity(st.inflight_frames) <= INFLIGHT_SHRINK_CAP {
+        st.inflight_empty = 0
+        return
+    }
+    st.inflight_empty += 1
+    if st.inflight_empty < INFLIGHT_SHRINK_IDLE {
+        return
+    }
+    st.inflight_empty = 0
     if list.capacity(st.inflight) > KEPT_PACKETS {
         st.inflight = list.with_capacity(KEPT_PACKETS)
     }
@@ -836,6 +925,8 @@ fn settle_streams(
     if count == 0 {
         return
     }
+    let peak_packets = count - st.settled
+    let peak_frames = list.len(st.inflight_frames) - st.inflight[st.settled].start
     let ack_n = list.len(acked)
     let lost_n = list.len(lost)
     let mut newest = 0u64
@@ -914,7 +1005,7 @@ fn settle_streams(
         }
     }
     close_inflight_gap(mut st, write_pkt, write_frame, next)
-    release_inflight(mut st)
+    release_inflight(mut st, peak_packets, peak_frames)
     if list.is_empty(st.inflight) {
         credit_returned(mut st)
     }
@@ -1143,6 +1234,12 @@ fn requeue_frame(mut st: Streams, f: SentFrame, abandoned: bool) {
                     if let Some(mut r) = s.repair {
                         add_run(mut r.resend, from, end)
                         for run in r.acked {
+                            if run.end <= from {
+                                continue
+                            }
+                            if run.start >= end {
+                                break
+                            }
                             remove_run(mut r.resend, run.start, run.end)
                         }
                     }
@@ -1284,23 +1381,71 @@ fn return_reply_credit(mut st: Streams, i: u64) noalloc {
     grant_peer_credit(mut st, false)
 }
 
+/// Ring buffer of peer-opened bidirectional streams waiting for reply FIN room.
+type FinQueue {
+    items: List[u64],
+    head: u64,
+    len: u64
+}
+
+fn new_fin_queue() -> FinQueue {
+    FinQueue(items: list.new(), head: 0, len: 0)
+}
+
+fn fin_push(mut q: FinQueue, id: u64) {
+    let cap = list.len(q.items)
+    if q.len == cap {
+        let new_cap = if cap == 0 {
+            8u64
+        } else {
+            cap * 2
+        }
+        let mut next: List[u64] = list.with_capacity(new_cap)
+        if cap > 0 {
+            let first = cap - q.head
+            let take_first = order.min(q.len, first)
+            for k in 0u64 .. take_first {
+                list.push(mut next, q.items[q.head + k])
+            }
+            for k in 0u64 .. q.len - take_first {
+                list.push(mut next, q.items[k])
+            }
+        }
+        while list.len(next) < new_cap {
+            list.push(mut next, 0)
+        }
+        q.items = take next
+        q.head = 0
+    }
+    let mask = list.len(q.items) - 1
+    let tail = (q.head + q.len) & mask
+    q.items[tail] = id
+    q.len += 1
+}
+
+fn fin_pop(mut q: FinQueue) -> Option[u64] noalloc {
+    if q.len == 0 {
+        return None
+    }
+    let id = q.items[q.head]
+    q.head = (q.head + 1) & (list.len(q.items) - 1)
+    q.len -= 1
+    if q.len == 0 {
+        q.head = 0
+    }
+    Some(id)
+}
+
 fn release_reply(mut st: Streams, i: u64) {
     match st.list[i].reply {
-        NoReply => return,
-        WaitingFin => {
-            for j in 0u64 .. list.len(st.fin_waiters) {
-                if st.fin_waiters[j] == st.list[i].id {
-                    let _ = list.remove(mut st.fin_waiters, j)
-                    return
-                }
-            }
-            return
-        },
+        NoReply | WaitingFin => return,
         _ => {},
     }
-    while !list.is_empty(st.fin_waiters) {
-        let id = list.remove(mut st.fin_waiters, 0)
+    while let Some(id) = fin_pop(mut st.fin_waiters) {
         if let Some(k) = find(st, id) {
+            if st.list[k].reply != WaitingFin {
+                continue
+            }
             st.list[k].reply = NoReply
             if let Some(mut s) = st.list[k].send {
                 if !s.fin {

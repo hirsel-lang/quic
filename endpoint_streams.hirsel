@@ -165,6 +165,9 @@ fn headroom(limit: u64, used: u64) -> u64 noalloc {
     0
 }
 
+/// Maximum combined size when coalescing small consecutive owned writes into the tail piece.
+const COALESCE_PIECE_MAX: u64 = 1024
+
 /// Queue at most what fits of head and then body under the stream's credit and send_bytes
 /// (QUIC-5); the count says how much. A short write asks for Writable. The connection's credit is
 /// claimed when data leaves.
@@ -188,18 +191,46 @@ fn write_in(
     if let Some(mut s) = st.list[i].send {
         n = order.min(len, order.min(credit, memory / 8 * 8))
         if n > 0 {
-            if list.len(s.pieces) == list.capacity(s.pieces) && s.head > 0 {
-                compact_pieces(mut s)
-            }
-            let mut owned = take_kept(mut s.spare, n)
             let first = order.min(n, list.len(head))
-            list.append(mut owned, list.slice(head, 0, first))
-            list.append(mut owned, list.slice(body, 0, n - first))
-            charge = round8(n)
-            list.push(
-                mut s.pieces,
-                Piece(offset: s.written, len: n, data: Owned(take owned), charge: charge),
-            )
+            let mut coalesced = false
+            let count = list.len(s.pieces)
+            if count > s.head {
+                let last = count - 1
+                let old_len = s.pieces[last].len
+                if s.pieces[last].offset >= s.floor
+                    && old_len + n <= COALESCE_PIECE_MAX
+                    && s.pieces[last].charge == round8(old_len) {
+                    if let Owned(mut buf) = s.pieces[last].data {
+                        list.append(mut buf, list.slice(head, 0, first))
+                        list.append(mut buf, list.slice(body, 0, n - first))
+                        coalesced = true
+                    }
+                    if coalesced {
+                        let new_len = old_len + n
+                        let new_charge = round8(new_len)
+                        charge = new_charge - s.pieces[last].charge
+                        s.pieces[last].len = new_len
+                        s.pieces[last].charge = new_charge
+                        if s.send_piece_idx == count {
+                            s.send_piece_idx = last
+                            s.send_piece_off = old_len
+                        }
+                    }
+                }
+            }
+            if !coalesced {
+                if list.len(s.pieces) == list.capacity(s.pieces) && s.head > 0 {
+                    compact_pieces(mut s)
+                }
+                let mut owned = take_kept(mut s.spare, n)
+                list.append(mut owned, list.slice(head, 0, first))
+                list.append(mut owned, list.slice(body, 0, n - first))
+                charge = round8(n)
+                list.push(
+                    mut s.pieces,
+                    Piece(offset: s.written, len: n, data: Owned(take owned), charge: charge),
+                )
+            }
             s.held += charge
             s.written += n
             active = true
@@ -218,7 +249,7 @@ fn write_in(
         mark_active_send(mut st, i)
     }
     let rest = if waiting {
-        Some(Waiter(id: id, place: 0, want: len - n, charge: 0, whole: false))
+        Some(Waiter(id: id, place: 0, seq: 0, want: len - n, charge: 0, whole: false))
     } else {
         None
     }
@@ -320,7 +351,7 @@ fn write_shared_in(
         mark_active_send(mut st, i)
     }
     let rest = if waiting {
-        Some(Waiter(id: id, place: 0, want: len - n, charge: charge, whole: whole))
+        Some(Waiter(id: id, place: 0, seq: 0, want: len - n, charge: charge, whole: whole))
     } else {
         None
     }
