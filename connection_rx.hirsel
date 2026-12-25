@@ -51,7 +51,8 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
             } else {
                 let new_gap = c.application.largest != None
                     && advances_over_gap(c.application, number)
-                note_in_space(mut c.application, now, number, ack, ecn, c.ack_wait_ns)
+                // RFC 9000 §12.3: 0-RTT shares this space, before it has a 1-RTT key.
+                record_packet(mut c.application, now, number, ack, ecn, c.ack_wait_ns)
                 if let Server = c.side {
                     note_opening_gap(mut c.application, number, ack)
                     // A second gap can be a lost retransmission of the first request.
@@ -97,6 +98,10 @@ fn note_in_space(mut s: Space, now: u64, number: u64, ack: bool, ecn: u8, wait_n
     if let None = s.receive {
         return
     }
+    record_packet(mut s, now, number, ack, ecn, wait_ns)
+}
+
+fn record_packet(mut s: Space, now: u64, number: u64, ack: bool, ecn: u8, wait_ns: u64) {
     let previous = s.largest
     let newest = match previous {
         None => true,

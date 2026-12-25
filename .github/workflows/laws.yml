@@ -174,6 +174,7 @@ jobs:
         hirsel.ai/quic@3/laws/writers_keep_to_their_room
         hirsel.ai/quic@3/laws/waiting_writers_fill_packets
         hirsel.ai/quic@3/laws/zero_rtt_replay_is_issuer_local
+        hirsel.ai/quic@3/laws/accepted_early_data_is_acknowledged_once
         hirsel.ai/quic@3/laws/client_opens_handshake_packets_that_overtook_the_server_hello
         hirsel.ai/quic@3/laws/no_handshake_packet_leaves_before_the_whole_server_hello
         hirsel.ai/quic@3/laws/late_copy_of_the_first_initial_is_not_a_new_attempt
@@ -189,7 +190,7 @@ jobs:
         hirsel.ai/quic@3/laws/transport_parameters_and_packet_header_fuzz_oracle
         hirsel.ai/quic@3/laws/stream_reassembly_flow_control_and_space_oracle
         hirsel.ai/quic@3/laws/loss_recovery_and_ecn_fuzz_oracle
-      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":163}'
+      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":164}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@3/laws/rfc9000_final_size_traces
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@3/laws/reviewed_crypto_stream

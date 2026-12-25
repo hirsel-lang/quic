@@ -6,6 +6,8 @@ const HOURS_24_MS: u64 = 86400000
 
 const EARLY_PAYLOAD: FrozenBytes = b"first request"
 
+const EARLY_REQUEST: u64 = 6000
+
 const LATE_PAYLOAD: FrozenBytes = b"after Finished"
 
 fn ticket_transport(protocol: String) -> quic.TransportConfig {
@@ -486,6 +488,148 @@ fn receive_sim_flight(
         quic.receive_datagram(mut e, mut events, host.mono_ns(clock), peer, ecn, mut wire, at, len)
     }
     n
+}
+
+/// The early stream ranges in `events`: those sent as 0-RTT, or those sent after it.
+fn sent_stream_ranges(events: List[quic.QlogEvent], early: bool) -> List[codec.AckRange] {
+    let mut out: List[codec.AckRange] = list.new()
+    for e in events {
+        if let PacketSent(kind: k, frames: frames, ..) = e {
+            if (k == ZeroRtt) != early {
+                continue
+            }
+            for f in frames {
+                if let Stream(offset: at, len: len, ..) = f {
+                    if len > 0 {
+                        list.push(mut out, codec.AckRange(smallest: at, largest: at + len - 1))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One early request over several packets, each delivered twice and in either order, less
+/// the one at `lost`. Returns how many 0-RTT packets the request took.
+fn early_request_case(random: Random, lost: Option[u64], reversed: bool) -> u64 {
+    let key = result.unwrap(secret.ticket_key(random))
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut server = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+    let saved = initial_ticket(mut server, random, 0)
+    let mut client = ticket_client(random)
+    result.unwrap(quic.set_qlog(mut client, Some(65536)))
+    let c = result
+        .unwrap(quic.connect_resuming(
+        mut client,
+        100 * MS,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        ticket_transport("h3"),
+        None,
+        take saved,
+        true,
+    ))
+    let mut request: Bytes = list.with_capacity(EARLY_REQUEST)
+    for i in 0u64 .. EARLY_REQUEST {
+        list.push(mut request, int.truncate(i))
+    }
+    write_ticket_request(mut client, c, request)
+    let flight = ticket_flight(mut client, 100 * MS)
+    let first = result.unwrap(quic.take_qlog(mut client, c))
+    let early = sent_stream_ranges(first.events, true)
+    let mut spans: List[codec.Span] = list.new()
+    for p in flight.packets {
+        if let Transmit(at: at, len: len, ..) = p {
+            if holds(list.slice(flight.wire, at, at + len), ZeroRtt) {
+                list.push(mut spans, codec.Span(at: at, len: len))
+            } else {
+                let mut wire: Bytes = clone(flight.wire)
+                let mut none: List[quic.Event] = list.new()
+                quic.receive_datagram(
+                    mut server,
+                    mut none,
+                    100 * MS,
+                    CLIENT_ADDR,
+                    0,
+                    mut wire,
+                    at,
+                    len,
+                )
+            }
+        }
+    }
+    let count = list.len(spans)
+    assert(list.len(early) == count)
+    let mut at_server: List[quic.Event] = list.new()
+    let before = quic.drop_count(server, Duplicate)
+    let mut delivered = 0u64
+    for i in 0u64 .. count {
+        let k = if reversed {
+            count - 1 - i
+        } else {
+            i
+        }
+        if lost == Some(k) {
+            continue
+        }
+        delivered += 1
+        for _ in 0u64 .. 2 {
+            let mut wire: Bytes = clone(flight.wire)
+            quic.receive_datagram(
+                mut server,
+                mut at_server,
+                100 * MS,
+                CLIENT_ADDR,
+                0,
+                mut wire,
+                spans[k].at,
+                spans[k].len,
+            )
+        }
+    }
+    assert(quic.drop_count(server, Duplicate) - before == delivered)
+    let mut at_client: List[quic.Event] = list.new()
+    exchange(mut client, mut server, 101, 160, mut at_client, mut at_server)
+    let evidence = option.unwrap(quic.peer_evidence(client, c))
+    assert(evidence.resumed && evidence.early_data)
+    let later = sent_stream_ranges(result.unwrap(quic.take_qlog(mut client, c)).events, false)
+    for again in later {
+        let mut needed = false
+        if let Some(k) = lost {
+            needed = again.smallest >= early[k].smallest && again.largest <= early[k].largest
+        }
+        if !needed {
+            fail("bytes \(again.smallest)..=\(again.largest) arrived as 0-RTT and were sent again")
+        }
+    }
+    assert((lost == None) == list.is_empty(later))
+    let mut got: Bytes = list.with_capacity(EARLY_REQUEST)
+    for event in at_server {
+        if let Readable(c: peer, s: s, ..) = event {
+            let _ = result.unwrap(quic.read(mut server, peer, s, mut got))
+        }
+    }
+    assert(got == request)
+    count
+}
+
+/// bug: the server opens 0-RTT packets without recording their numbers, so its first 1-RTT
+/// ACK omits them: the client sends the whole request again, and a duplicate is processed twice.
+/// oracle: RFC 9000 §12.3 puts 0-RTT and 1-RTT in one packet number space and processes a
+/// number once; §13.2.1 acknowledges every processed packet, so only a lost one is resent.
+@test
+fn accepted_early_data_is_acknowledged_once(random: Random) -> Result[(), ()] {
+    for reversed in [false, true] {
+        let count = early_request_case(random, None, reversed)
+        assert(count >= 4)
+        for k in 0u64 .. count {
+            let _ = early_request_case(random, Some(k), reversed)
+        }
+    }
+    Ok(())
 }
 
 @test
