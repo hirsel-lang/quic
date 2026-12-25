@@ -195,7 +195,11 @@ jobs:
         hirsel.ai/quic@3/laws/bulk_refills_after_one_driver_batch
         hirsel.ai/quic@3/laws/empty_replies_wait_for_ack_room
         hirsel.ai/quic@3/laws/tiny_window_fits_in_bulk_queue
-      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":139}'
+        hirsel.ai/quic@3/laws/wire_frame_and_varint_fuzz_differential_oracle
+        hirsel.ai/quic@3/laws/transport_parameters_and_packet_header_fuzz_oracle
+        hirsel.ai/quic@3/laws/stream_reassembly_flow_control_and_space_oracle
+        hirsel.ai/quic@3/laws/loss_recovery_and_ecn_fuzz_oracle
+      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":173}'
       corpus: |-
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@3/laws/rfc9000_final_size_traces
         . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@3/laws/reviewed_crypto_stream

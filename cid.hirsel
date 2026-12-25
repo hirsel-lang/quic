@@ -333,6 +333,11 @@ fn new_connection_id(
         if id != c.peer_id {
             return Error(Wire(0x0a, 0x18))
         }
+        if let Some(tok) = c.peer_reset {
+            if tok != token {
+                return Error(Wire(0x0a, 0x18))
+            }
+        }
         return Ok(())
     }
     for p in c.streams.cids.peer {

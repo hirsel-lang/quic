@@ -176,6 +176,9 @@ fn valid_ack(s: Space, ranges: List[codec.AckRange]) -> bool noalloc {
 /// RFC 9000 §13.2.4 permits forgetting old ranges. Never process a packet again
 /// after its range has been forgotten. The codec writes ranges in descending order.
 fn record_received(mut s: Space, number: u64) {
+    if number < s.discard_before {
+        return
+    }
     let n = list.len(s.received)
     let mut first = 0u64
     while first < n && s.received[first].smallest > number + 1 {
@@ -217,12 +220,17 @@ fn record_received(mut s: Space, number: u64) {
 
 fn receive_crypto(mut r: Reassembly, offset: u64, data: Bytes) -> bool {
     let len = list.len(data)
-    let end = offset + len
+    let Some(end) = int.checked_add(offset, len) else {
+        return false
+    }
     if end <= r.at {
         return true
     }
     if end - r.at > CRYPTO_LIMIT {
         return false
+    }
+    if len == 0 {
+        return true
     }
     let old = list.len(r.data)
     if end - r.at > old {

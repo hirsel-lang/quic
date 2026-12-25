@@ -1,0 +1,2775 @@
+fn fz_next(mut s: u64) -> u64 noalloc {
+    let mut x = s
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    s = x
+    int.wrapping_mul(x, 0x2545f4914f6cdd1du64)
+}
+
+fn fz_range(mut s: u64, bound: u64) -> u64 noalloc {
+    if bound <= 1 {
+        return 0
+    }
+    fz_next(mut s) % bound
+}
+
+fn fz_bytes(mut s: u64, len: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(len)
+    for _ in 0u64 .. len {
+        list.push(mut b, int.truncate(fz_next(mut s)))
+    }
+    take b
+}
+
+fn fz_varint_val(mut s: u64) -> u64 noalloc {
+    match fz_range(mut s, 8) {
+        0 => 0,
+        1 => fz_range(mut s, 64),
+        2 => 64 + fz_range(mut s, 16320),
+        3 => 16384 + fz_range(mut s, 1073725440),
+        4 => 1073741824 + (fz_next(mut s) & 0x3fffffff),
+        5 => codec.MAX_VARINT - fz_range(mut s, 64),
+        6 => (1u64 << 60) - fz_range(mut s, 8),
+        _ => fz_next(mut s) & codec.MAX_VARINT,
+    }
+}
+
+fn fz_put_be(mut out: Bytes, v: u64, width: u64) {
+    let mut i = width
+    while i > 0 {
+        i -= 1
+        list.push(mut out, int.truncate(v >> (8 * i)))
+    }
+}
+
+fn fz_put_varint_width(mut out: Bytes, v: u64, width: u64) {
+    let tagged = match width {
+        1 => v,
+        2 => v | 0x4000u64,
+        4 => v | 0x80000000u64,
+        _ => v | 0xc000000000000000u64,
+    }
+    fz_put_be(mut out, tagged, width)
+}
+
+fn fz_ref_varint(v: u64) -> Bytes {
+    let w = if v < 64 {
+        1u64
+    } else if v < 16384 {
+        2u64
+    } else if v < 1073741824 {
+        4u64
+    } else {
+        8u64
+    }
+    let mut out: Bytes = list.with_capacity(w)
+    fz_put_varint_width(mut out, v, w)
+    take out
+}
+
+fn fz_check_varints(mut rng: u64) {
+    let edges: List[
+        u64,
+    ] = [
+        0u64,
+        1,
+        62,
+        63,
+        64,
+        65,
+        16382,
+        16383,
+        16384,
+        16385,
+        1073741822,
+        1073741823,
+        1073741824,
+        1073741825,
+        (1u64 << 60) - 1,
+        1u64 << 60,
+        (1u64 << 60) + 1,
+        codec.MAX_VARINT - 1,
+        codec.MAX_VARINT,
+    ]
+    let mut values: List[u64] = list.with_capacity(1024)
+    for v in edges {
+        list.push(mut values, v)
+    }
+    for _ in 0u64 .. 1005 {
+        list.push(mut values, fz_varint_val(mut rng))
+    }
+    let mut out: Bytes = list.with_capacity(16)
+    let mut wire: Bytes = list.with_capacity(16)
+    for v in values {
+        let canonical = fz_ref_varint(v)
+        list.clear(mut out)
+        result.unwrap(codec.write_varint(mut out, v))
+        assert(out == canonical)
+        assert(codec.varint_len(v) == list.len(canonical))
+        for w in [1u64, 2u64, 4u64, 8u64] {
+            if w < list.len(canonical) {
+                continue
+            }
+            list.clear(mut wire)
+            list.push(mut wire, 0xaa)
+            fz_put_varint_width(mut wire, v, w)
+            list.push(mut wire, 0xbb)
+            let mut at = 1u64
+            let got = result.unwrap(result.unwrap(
+                bound bytes 0 {
+                    codec.read_varint(wire, mut at, 1 + w)
+                },
+            ))
+            assert(got == v && at == 1 + w)
+            for cut in 0u64 .. w {
+                let mut t = 1u64
+                if let Error(Truncated) = result.unwrap(
+                    bound bytes 0 {
+                        codec.read_varint(wire, mut t, 1 + cut)
+                    },
+                ) {} else {
+                    fail("truncated varint accepted")
+                }
+                assert(t == 1)
+            }
+        }
+    }
+    for bad in [codec.MAX_VARINT + 1, 0x8000000000000000u64, 0xffffffffffffffffu64] {
+        list.clear(mut out)
+        list.push(mut out, 0x55)
+        if let Error(VarintOverflow) = codec.write_varint(mut out, bad) {} else {
+            fail("varint overflow accepted")
+        }
+        assert(out == b"\x55")
+    }
+}
+
+fn fz_frame_allowed_oracle(t: u64, kind: codec.PacketKind) -> bool noalloc {
+    match kind {
+        Initial
+            | Handshake => t == 0x00
+            || t == 0x01
+            || t == 0x02
+            || t == 0x03
+            || t == 0x06
+            || t == 0x1c,
+        ZeroRtt => t == 0x00
+            || t == 0x01
+            || t == 0x04
+            || t == 0x05
+            || (t >= 0x08 && t <= 0x1a)
+            || t == 0x1c
+            || t == 0x1d
+            || t == 0x24
+            || t == 0x30
+            || t == 0x31,
+        OneRtt => t <= 0x1e || t == 0x24 || t == 0x30 || t == 0x31,
+        _ => false,
+    }
+}
+
+fn fz_span_eq(a: Bytes, sa: codec.Span, b: Bytes, sb: codec.Span) -> bool noalloc {
+    sa.len == sb.len && list.slice(a, sa.at, sa.at + sa.len) == list.slice(b, sb.at, sb.at + sb.len)
+}
+
+fn fz_frame_eq(a: codec.Frame, ba: Bytes, b: codec.Frame, bb: Bytes) -> bool noalloc {
+    match (a, b) {
+        (Padding(n1), Padding(n2)) => n1 == n2,
+        (Ping, Ping) => true,
+        (Ack(x), Ack(y)) => x == y,
+        (
+            ResetStream(stream: s1, code: c1, final_size: f1),
+            ResetStream(stream: s2, code: c2, final_size: f2),
+        ) => s1 == s2 && c1 == c2 && f1 == f2,
+        (
+            StopSending(stream: s1, code: c1),
+            StopSending(stream: s2, code: c2),
+        ) => s1 == s2 && c1 == c2,
+        (
+            Crypto(offset: o1, data: d1),
+            Crypto(offset: o2, data: d2),
+        ) => o1 == o2 && fz_span_eq(ba, d1, bb, d2),
+        (NewToken(d1), NewToken(d2)) => fz_span_eq(ba, d1, bb, d2),
+        (
+            Stream(stream: s1, offset: o1, fin: f1, explicit_len: l1, data: d1),
+            Stream(stream: s2, offset: o2, fin: f2, explicit_len: l2, data: d2),
+        ) => s1 == s2 && o1 == o2 && f1 == f2 && l1 == l2 && fz_span_eq(ba, d1, bb, d2),
+        (MaxData(x), MaxData(y)) => x == y,
+        (
+            MaxStreamData(stream: s1, limit: l1),
+            MaxStreamData(stream: s2, limit: l2),
+        ) => s1 == s2 && l1 == l2,
+        (MaxStreams(bidi: b1, limit: l1), MaxStreams(bidi: b2, limit: l2)) => b1 == b2 && l1 == l2,
+        (DataBlocked(x), DataBlocked(y)) => x == y,
+        (
+            StreamDataBlocked(stream: s1, limit: l1),
+            StreamDataBlocked(stream: s2, limit: l2),
+        ) => s1 == s2 && l1 == l2,
+        (
+            StreamsBlocked(bidi: b1, limit: l1),
+            StreamsBlocked(bidi: b2, limit: l2),
+        ) => b1 == b2 && l1 == l2,
+        (
+            NewConnectionId(sequence: sq1, retire_prior_to: p1, id: i1, reset_token: t1),
+            NewConnectionId(sequence: sq2, retire_prior_to: p2, id: i2, reset_token: t2),
+        ) => sq1 == sq2 && p1 == p2 && fz_span_eq(ba, i1, bb, i2) && fz_span_eq(ba, t1, bb, t2),
+        (RetireConnectionId(x), RetireConnectionId(y)) => x == y,
+        (PathChallenge(d1), PathChallenge(d2)) => fz_span_eq(ba, d1, bb, d2),
+        (PathResponse(d1), PathResponse(d2)) => fz_span_eq(ba, d1, bb, d2),
+        (
+            TransportClose(code: c1, frame_type: f1, reason: r1),
+            TransportClose(code: c2, frame_type: f2, reason: r2),
+        ) => c1 == c2 && f1 == f2 && fz_span_eq(ba, r1, bb, r2),
+        (
+            ApplicationClose(code: c1, reason: r1),
+            ApplicationClose(code: c2, reason: r2),
+        ) => c1 == c2 && fz_span_eq(ba, r1, bb, r2),
+        (HandshakeDone, HandshakeDone) => true,
+        (
+            ResetStreamAt(stream: s1, code: c1, final_size: f1, reliable_size: r1),
+            ResetStreamAt(stream: s2, code: c2, final_size: f2, reliable_size: r2),
+        ) => s1 == s2 && c1 == c2 && f1 == f2 && r1 == r2,
+        (
+            Datagram(explicit_len: l1, data: d1),
+            Datagram(explicit_len: l2, data: d2),
+        ) => l1 == l2 && fz_span_eq(ba, d1, bb, d2),
+        _ => false,
+    }
+}
+
+fn fz_gen_ack_ranges(mut rng: u64, count: u64) -> List[codec.AckRange] {
+    let mut asc: List[codec.AckRange] = list.with_capacity(count)
+    let mut cur = fz_range(mut rng, 16)
+    for _ in 0u64 .. count {
+        let span = fz_range(mut rng, 16)
+        list.push(mut asc, codec.AckRange(smallest: cur, largest: cur + span))
+        cur = cur + span + 2 + fz_range(mut rng, 16)
+    }
+    let mut desc: List[codec.AckRange] = list.with_capacity(count)
+    let mut i = count
+    while i > 0 {
+        i -= 1
+        list.push(mut desc, asc[i])
+    }
+    take desc
+}
+
+fn fz_frame_type_of(f: codec.Frame) -> u64 noalloc {
+    match f {
+        Padding(_) => 0x00,
+        Ping => 0x01,
+        Ack(a) => if a.ecn == None {
+            0x02
+        } else {
+            0x03
+        },
+        ResetStream(..) => 0x04,
+        StopSending(..) => 0x05,
+        Crypto(..) => 0x06,
+        NewToken(_) => 0x07,
+        Stream(offset: o, fin: fin, explicit_len: el, ..) => 0x08u64
+            | (
+                if o != 0 {
+                    4u64
+                } else {
+                    0u64
+                }
+            )
+            | (
+                if el {
+                    2u64
+                } else {
+                    0u64
+                }
+            )
+            | (
+                if fin {
+                    1u64
+                } else {
+                    0u64
+                }
+            ),
+        MaxData(_) => 0x10,
+        MaxStreamData(..) => 0x11,
+        MaxStreams(bidi: b, ..) => if b {
+            0x12
+        } else {
+            0x13
+        },
+        DataBlocked(_) => 0x14,
+        StreamDataBlocked(..) => 0x15,
+        StreamsBlocked(bidi: b, ..) => if b {
+            0x16
+        } else {
+            0x17
+        },
+        NewConnectionId(..) => 0x18,
+        RetireConnectionId(_) => 0x19,
+        PathChallenge(_) => 0x1a,
+        PathResponse(_) => 0x1b,
+        TransportClose(..) => 0x1c,
+        ApplicationClose(..) => 0x1d,
+        HandshakeDone => 0x1e,
+        ResetStreamAt(..) => 0x24,
+        Datagram(explicit_len: el, ..) => if el {
+            0x31
+        } else {
+            0x30
+        },
+    }
+}
+
+fn fz_make_frame(mut rng: u64, slot: u64, allow_tail: bool, payload_buf: Bytes) -> codec.Frame {
+    let plen = list.len(payload_buf)
+    match slot % 26 {
+        0 => codec.Padding(1 + fz_range(mut rng, 16)),
+        1 => codec.Ping,
+        2 => codec.ResetStream(
+            stream: fz_varint_val(mut rng),
+            code: fz_varint_val(mut rng),
+            final_size: fz_varint_val(mut rng),
+        ),
+        3 => codec.StopSending(stream: fz_varint_val(mut rng), code: fz_varint_val(mut rng)),
+        4 => {
+            let dlen = fz_range(mut rng, 25)
+            let off = if fz_range(mut rng, 6) == 0 {
+                codec.MAX_VARINT - dlen
+            } else {
+                fz_range(mut rng, 100000)
+            }
+            codec.Crypto(
+                offset: off,
+                data: codec.Span(at: fz_range(mut rng, plen - dlen), len: dlen),
+            )
+        },
+        5 => {
+            let dlen = 1 + fz_range(mut rng, 24)
+            codec.NewToken(codec.Span(at: fz_range(mut rng, plen - dlen), len: dlen))
+        },
+        6 ..= 13 => {
+            let flags = slot % 26 - 6
+            let has_off = (flags & 4) != 0
+            let explicit_len = !allow_tail || (flags & 2) != 0
+            let fin = (flags & 1) != 0
+            let dlen = fz_range(mut rng, 25)
+            let off = if !has_off {
+                0u64
+            } else if fz_range(mut rng, 6) == 0 {
+                codec.MAX_VARINT - dlen
+            } else {
+                1 + fz_range(mut rng, 100000)
+            }
+            codec.Stream(
+                stream: fz_varint_val(mut rng),
+                offset: off,
+                fin: fin,
+                explicit_len: explicit_len,
+                data: codec.Span(at: fz_range(mut rng, plen - dlen), len: dlen),
+            )
+        },
+        14 => codec.MaxData(fz_varint_val(mut rng)),
+        15 => codec.MaxStreamData(stream: fz_varint_val(mut rng), limit: fz_varint_val(mut rng)),
+        16 => codec.MaxStreams(
+            bidi: fz_range(mut rng, 2) == 0,
+            limit: if fz_range(mut rng, 6) == 0 {
+                1u64 << 60
+            } else {
+                fz_range(mut rng, 1u64 << 60)
+            },
+        ),
+        17 => codec.DataBlocked(fz_varint_val(mut rng)),
+        18 => codec.StreamDataBlocked(
+            stream: fz_varint_val(mut rng),
+            limit: fz_varint_val(mut rng),
+        ),
+        19 => codec.StreamsBlocked(
+            bidi: fz_range(mut rng, 2) == 0,
+            limit: if fz_range(mut rng, 6) == 0 {
+                1u64 << 60
+            } else {
+                fz_range(mut rng, 1u64 << 60)
+            },
+        ),
+        20 => {
+            let seq = fz_varint_val(mut rng)
+            let prior = if seq == 0 {
+                0
+            } else {
+                fz_range(mut rng, seq + 1)
+            }
+            let clen = 1 + fz_range(mut rng, 20)
+            codec.NewConnectionId(
+                sequence: seq,
+                retire_prior_to: prior,
+                id: codec.Span(at: fz_range(mut rng, plen - clen), len: clen),
+                reset_token: codec.Span(at: fz_range(mut rng, plen - 16), len: 16),
+            )
+        },
+        21 => codec.RetireConnectionId(fz_varint_val(mut rng)),
+        22 => {
+            let s = codec.Span(at: fz_range(mut rng, plen - 8), len: 8)
+            if fz_range(mut rng, 2) == 0 {
+                codec.PathChallenge(s)
+            } else {
+                codec.PathResponse(s)
+            }
+        },
+        23 => {
+            let rlen = fz_range(mut rng, 24)
+            let r = codec.Span(at: fz_range(mut rng, plen - rlen), len: rlen)
+            if fz_range(mut rng, 2) == 0 {
+                codec.TransportClose(
+                    code: fz_varint_val(mut rng),
+                    frame_type: fz_varint_val(mut rng),
+                    reason: r,
+                )
+            } else {
+                codec.ApplicationClose(code: fz_varint_val(mut rng), reason: r)
+            }
+        },
+        24 => {
+            if fz_range(mut rng, 2) == 0 {
+                codec.HandshakeDone
+            } else {
+                let fin = fz_varint_val(mut rng)
+                let rel = if fin == 0 {
+                    0
+                } else {
+                    fz_range(mut rng, fin + 1)
+                }
+                codec.ResetStreamAt(
+                    stream: fz_varint_val(mut rng),
+                    code: fz_varint_val(mut rng),
+                    final_size: fin,
+                    reliable_size: rel,
+                )
+            }
+        },
+        _ => {
+            let explicit_len = !allow_tail || fz_range(mut rng, 2) == 0
+            let dlen = fz_range(mut rng, 32)
+            codec.Datagram(
+                explicit_len: explicit_len,
+                data: codec.Span(at: fz_range(mut rng, plen - dlen), len: dlen),
+            )
+        },
+    }
+}
+
+fn fz_check_frame_roundtrip(mut rng: u64) {
+    let src = fz_bytes(mut rng, 256)
+    let mut wire: Bytes = list.with_capacity(512)
+    let mut reenc: Bytes = list.with_capacity(512)
+    let mut ranges: List[codec.AckRange] = list.with_capacity(64)
+    for case in 0u64 .. 1200 {
+        list.clear(mut wire)
+        list.clear(mut reenc)
+        list.clear(mut ranges)
+        if case % 10 == 0 {
+            let rcount = 1 + fz_range(mut rng, 16)
+            let expected_ranges = fz_gen_ack_ranges(mut rng, rcount)
+            let delay = fz_varint_val(mut rng)
+            let ecn: Option[codec.EcnCounts] = if case % 20 == 0 {
+                Some(codec.EcnCounts(
+                    ect0: fz_varint_val(mut rng),
+                    ect1: fz_varint_val(mut rng),
+                    ce: fz_varint_val(mut rng),
+                ))
+            } else {
+                None
+            }
+            result.unwrap(codec.write_ack_ranges(mut wire, delay, expected_ranges, ecn, 512))
+            let wlen = list.len(wire)
+            let mut r = result
+                .unwrap(codec.frames(wire, codec.Span(at: 0, len: wlen), OneRtt, 1200))
+            let decoded = result.unwrap(result.unwrap(
+                bound bytes 0 {
+                    codec.next_frame(mut r, mut ranges, wire)
+                },
+            ))
+            let Some(Ack(got)) = decoded else {
+                fail("ACK did not decode")
+            }
+            assert(got == codec.AckFields(delay: delay, ecn: ecn))
+            assert(ranges == expected_ranges)
+            assert(result.unwrap(codec.next_frame(mut r, mut ranges, wire)) == None)
+            result.unwrap(codec.write_ack_ranges(mut reenc, got.delay, ranges, got.ecn, 512))
+            assert(reenc == wire)
+            let expected_t = if ecn == None {
+                0x02u64
+            } else {
+                0x03u64
+            }
+            for cut in 1u64 .. wlen {
+                list.clear(mut ranges)
+                list.push(mut ranges, codec.AckRange(smallest: 7, largest: 9))
+                let mut tr = result
+                    .unwrap(codec.frames(wire, codec.Span(at: 0, len: cut), OneRtt, 1200))
+                if let Error(FrameEncodingError(et)) = result.unwrap(
+                    bound bytes 0 {
+                        codec.next_frame(mut tr, mut ranges, wire)
+                    },
+                ) {
+                    assert(et == expected_t)
+                } else {
+                    fail("truncated ACK did not fail with FrameEncodingError")
+                }
+                assert(
+                    list.len(ranges) == 1 && ranges[0] == codec.AckRange(smallest: 7, largest: 9),
+                )
+            }
+            continue
+        }
+        let frame = fz_make_frame(mut rng, case, true, src)
+        result.unwrap(codec.write_frame(mut wire, frame, src))
+        let wlen = list.len(wire)
+        let mut r = result.unwrap(codec.frames(wire, codec.Span(at: 0, len: wlen), OneRtt, 1200))
+        let decoded = result.unwrap(result.unwrap(
+            bound bytes 0 {
+                codec.next_frame(mut r, mut ranges, wire)
+            },
+        ))
+        let Some(got) = decoded else {
+            fail("frame did not decode")
+        }
+        assert(fz_frame_eq(got, wire, frame, src))
+        assert(result.unwrap(codec.next_frame(mut r, mut ranges, wire)) == None)
+        result.unwrap(codec.write_frame(mut reenc, got, wire))
+        assert(reenc == wire)
+        let explicit = match frame {
+            Padding(_) => false,
+            Stream(explicit_len: el, ..) => el,
+            Datagram(explicit_len: el, ..) => el,
+            _ => true,
+        }
+        if explicit && wlen > 1 {
+            let expected_t = fz_frame_type_of(frame)
+            for cut in 1u64 .. wlen {
+                let mut tr = result
+                    .unwrap(codec.frames(wire, codec.Span(at: 0, len: cut), OneRtt, 1200))
+                if let Error(FrameEncodingError(et)) = result.unwrap(
+                    bound bytes 0 {
+                        codec.next_frame(mut tr, mut ranges, wire)
+                    },
+                ) {
+                    assert(et == expected_t)
+                } else {
+                    fail("truncated frame did not fail with FrameEncodingError")
+                }
+            }
+        }
+    }
+    for _ in 0u64 .. 200 {
+        list.clear(mut wire)
+        let nframes = 2 + fz_range(mut rng, 5)
+        let mut expected: List[codec.Frame] = list.with_capacity(nframes)
+        for i in 0u64 .. nframes {
+            let mut slot = 1 + fz_range(mut rng, 25)
+            if slot == 0 {
+                slot = 1
+            }
+            let f = fz_make_frame(mut rng, slot, i + 1 == nframes, src)
+            result.unwrap(codec.write_frame(mut wire, f, src))
+            list.push(mut expected, f)
+        }
+        let mut r = result
+            .unwrap(codec.frames(wire, codec.Span(at: 0, len: list.len(wire)), OneRtt, 1200))
+        for want in expected {
+            list.clear(mut ranges)
+            let Some(got) = result.unwrap(result.unwrap(
+                bound bytes 0 {
+                    codec.next_frame(mut r, mut ranges, wire)
+                },
+            )) else {
+                fail("multi-frame packet ended early")
+            }
+            assert(fz_frame_eq(got, wire, want, src))
+        }
+        assert(result.unwrap(codec.next_frame(mut r, mut ranges, wire)) == None)
+    }
+}
+
+fn fz_expect_frame_err(wire: Bytes, kind: codec.PacketKind, dgram: u64, proto: bool, want_t: u64) {
+    let mut ranges: List[codec.AckRange] = list.with_capacity(16)
+    let mut r = result
+        .unwrap(codec.frames(wire, codec.Span(at: 0, len: list.len(wire)), kind, dgram))
+    let res = result.unwrap(
+        bound bytes 0 {
+            codec.next_frame(mut r, mut ranges, wire)
+        },
+    )
+    if proto {
+        if let Error(ProtocolViolation(et)) = res {
+            assert(et == want_t)
+        } else {
+            fail("expected ProtocolViolation")
+        }
+    } else {
+        if let Error(FrameEncodingError(et)) = res {
+            assert(et == want_t)
+        } else {
+            fail("expected FrameEncodingError")
+        }
+    }
+    assert(list.is_empty(ranges))
+}
+
+fn fz_check_frame_adversarial() {
+    let mut buf: Bytes = list.with_capacity(128)
+    for t in [0x02u64, 0x03u64] {
+        list.clear(mut buf)
+        fz_put_varint_width(mut buf, t, 1)
+        fz_put_varint_width(mut buf, 5, 1)
+        fz_put_varint_width(mut buf, 0, 1)
+        fz_put_varint_width(mut buf, 0, 1)
+        fz_put_varint_width(mut buf, 6, 1)
+        if t == 0x03 {
+            list.append(mut buf, b"\x00\x00\x00")
+        }
+        fz_expect_frame_err(buf, OneRtt, 0, false, t)
+        list.clear(mut buf)
+        fz_put_varint_width(mut buf, t, 1)
+        fz_put_varint_width(mut buf, 10, 1)
+        fz_put_varint_width(mut buf, 0, 1)
+        fz_put_varint_width(mut buf, 1, 1)
+        fz_put_varint_width(mut buf, 5, 1)
+        fz_put_varint_width(mut buf, 4, 1)
+        fz_put_varint_width(mut buf, 0, 1)
+        if t == 0x03 {
+            list.append(mut buf, b"\x00\x00\x00")
+        }
+        fz_expect_frame_err(buf, OneRtt, 0, false, t)
+        list.clear(mut buf)
+        fz_put_varint_width(mut buf, t, 1)
+        fz_put_varint_width(mut buf, 10, 1)
+        fz_put_varint_width(mut buf, 0, 1)
+        fz_put_varint_width(mut buf, 1, 1)
+        fz_put_varint_width(mut buf, 2, 1)
+        fz_put_varint_width(mut buf, 5, 1)
+        fz_put_varint_width(mut buf, 2, 1)
+        if t == 0x03 {
+            list.append(mut buf, b"\x00\x00\x00")
+        }
+        fz_expect_frame_err(buf, OneRtt, 0, false, t)
+        list.clear(mut buf)
+        fz_put_varint_width(mut buf, t, 1)
+        fz_put_varint_width(mut buf, 100, 2)
+        fz_put_varint_width(mut buf, 0, 1)
+        fz_put_varint_width(mut buf, codec.MAX_VARINT, 8)
+        fz_put_varint_width(mut buf, 0, 1)
+        fz_expect_frame_err(buf, OneRtt, 0, false, t)
+    }
+    let mut ack_wire: Bytes = list.with_capacity(64)
+    let mut ack_in: List[codec.AckRange] = list.new()
+    list.push(mut ack_in, codec.AckRange(smallest: 10, largest: 12))
+    list.push(mut ack_in, codec.AckRange(smallest: 4, largest: 6))
+    list.push(mut ack_in, codec.AckRange(smallest: 0, largest: 1))
+    result.unwrap(codec.write_ack_ranges(mut ack_wire, 5, ack_in, None, 64))
+    let mut tiny_ranges: List[codec.AckRange] = list.with_capacity(2)
+    let mut ar = result
+        .unwrap(codec.frames(ack_wire, codec.Span(at: 0, len: list.len(ack_wire)), OneRtt, 0))
+    if let Error(RangeRoom(need)) = codec.next_frame(mut ar, mut tiny_ranges, ack_wire) {
+        assert(need == 3 && list.is_empty(tiny_ranges))
+    } else {
+        fail("expected RangeRoom(3)")
+    }
+    list.reserve(mut tiny_ranges, 3)
+    assert(option.is_some(result.unwrap(codec.next_frame(mut ar, mut tiny_ranges, ack_wire))))
+    assert(tiny_ranges == ack_in)
+    for t in [0x06u64, 0x0cu64, 0x0du64, 0x0eu64, 0x0fu64] {
+        list.clear(mut buf)
+        fz_put_varint_width(mut buf, t, 1)
+        if t != 0x06 {
+            fz_put_varint_width(mut buf, 0, 1)
+        }
+        fz_put_varint_width(mut buf, codec.MAX_VARINT, 8)
+        if t == 0x06 || (t & 2) != 0 {
+            fz_put_varint_width(mut buf, 1, 1)
+        }
+        list.push(mut buf, 0x41)
+        fz_expect_frame_err(buf, OneRtt, 0, false, t)
+        list.clear(mut buf)
+        fz_put_varint_width(mut buf, t, 1)
+        if t != 0x06 {
+            fz_put_varint_width(mut buf, 0, 1)
+        }
+        fz_put_varint_width(mut buf, codec.MAX_VARINT, 8)
+        if t == 0x06 || (t & 2) != 0 {
+            fz_put_varint_width(mut buf, 0, 1)
+        }
+        let mut okr = result
+            .unwrap(codec.frames(buf, codec.Span(at: 0, len: list.len(buf)), OneRtt, 0))
+        let mut rtmp: List[codec.AckRange] = list.with_capacity(4)
+        assert(option.is_some(result.unwrap(codec.next_frame(mut okr, mut rtmp, buf))))
+    }
+    list.clear(mut buf)
+    fz_put_varint_width(mut buf, 0x18, 1)
+    fz_put_varint_width(mut buf, 5, 1)
+    fz_put_varint_width(mut buf, 6, 1)
+    list.push(mut buf, 4)
+    list.append(mut buf, b"\x01\x02\x03\x04")
+    list.append(mut buf, b"0123456789abcdef")
+    fz_expect_frame_err(buf, OneRtt, 0, false, 0x18)
+    for bad_cid in [0u8, 21u8, 32u8, 255u8] {
+        list.clear(mut buf)
+        fz_put_varint_width(mut buf, 0x18, 1)
+        fz_put_varint_width(mut buf, 1, 1)
+        fz_put_varint_width(mut buf, 0, 1)
+        list.push(mut buf, bad_cid)
+        for _ in 0u64 .. int.widen(bad_cid) {
+            list.push(mut buf, 0xaa)
+        }
+        list.append(mut buf, b"0123456789abcdef")
+        fz_expect_frame_err(buf, OneRtt, 0, false, 0x18)
+    }
+    list.clear(mut buf)
+    fz_put_varint_width(mut buf, 0x18, 1)
+    fz_put_varint_width(mut buf, 1, 1)
+    fz_put_varint_width(mut buf, 0, 1)
+    list.push(mut buf, 4)
+    list.append(mut buf, b"\x01\x02\x03\x040123456789abcde")
+    fz_expect_frame_err(buf, OneRtt, 0, false, 0x18)
+    for t in [0x12u64, 0x13u64, 0x16u64, 0x17u64] {
+        for bad_lim in [(1u64 << 60) + 1, codec.MAX_VARINT] {
+            list.clear(mut buf)
+            fz_put_varint_width(mut buf, t, 1)
+            fz_put_varint_width(mut buf, bad_lim, 8)
+            fz_expect_frame_err(buf, OneRtt, 0, false, t)
+        }
+    }
+    list.clear(mut buf)
+    fz_put_varint_width(mut buf, 0x24, 1)
+    fz_put_varint_width(mut buf, 0, 1)
+    fz_put_varint_width(mut buf, 1, 1)
+    fz_put_varint_width(mut buf, 10, 1)
+    fz_put_varint_width(mut buf, 11, 1)
+    fz_expect_frame_err(buf, OneRtt, 0, false, 0x24)
+    fz_expect_frame_err(b"\x07\x00", OneRtt, 0, false, 0x07)
+    let valid_types: List[
+        u64,
+    ] = [
+        0x00u64,
+        0x01,
+        0x02,
+        0x03,
+        0x04,
+        0x05,
+        0x06,
+        0x07,
+        0x08,
+        0x09,
+        0x0a,
+        0x0b,
+        0x0c,
+        0x0d,
+        0x0e,
+        0x0f,
+        0x10,
+        0x11,
+        0x12,
+        0x13,
+        0x14,
+        0x15,
+        0x16,
+        0x17,
+        0x18,
+        0x19,
+        0x1a,
+        0x1b,
+        0x1c,
+        0x1d,
+        0x1e,
+        0x24,
+        0x30,
+        0x31,
+    ]
+    for t in valid_types {
+        for w in [2u64, 4u64, 8u64] {
+            list.clear(mut buf)
+            fz_put_varint_width(mut buf, t, w)
+            list.append(mut buf, b"\x00\x00\x00\x00\x00\x00\x00\x00")
+            fz_expect_frame_err(buf, OneRtt, 1200, false, t)
+        }
+        for kind in [codec.Initial, codec.Handshake, codec.ZeroRtt, codec.OneRtt] {
+            if !fz_frame_allowed_oracle(t, kind) {
+                list.clear(mut buf)
+                fz_put_varint_width(mut buf, t, 1)
+                fz_expect_frame_err(buf, kind, 1200, true, t)
+            }
+        }
+    }
+    list.clear(mut buf)
+    fz_put_varint_width(mut buf, 0x10, 1)
+    fz_put_varint_width(mut buf, 42, 8)
+    let mut nmr = result.unwrap(codec.frames(buf, codec.Span(at: 0, len: list.len(buf)), OneRtt, 0))
+    let mut rtmp: List[codec.AckRange] = list.with_capacity(4)
+    assert(result.unwrap(codec.next_frame(mut nmr, mut rtmp, buf)) == Some(codec.MaxData(42)))
+    for unk in [
+        0x1fu64,
+        0x20u64,
+        0x23u64,
+        0x25u64,
+        0x2fu64,
+        0x32u64,
+        0x3fu64,
+        0x40u64,
+        0x100u64,
+        codec.MAX_VARINT,
+    ] {
+        list.clear(mut buf)
+        codec.append_varint(mut buf, unk)
+        fz_expect_frame_err(buf, OneRtt, 1200, false, unk)
+    }
+    fz_expect_frame_err(b"\x30abc", OneRtt, 0, true, 0x30)
+    fz_expect_frame_err(b"\x31\x03abc", OneRtt, 0, true, 0x31)
+    fz_expect_frame_err(b"\x30abcd", OneRtt, 4, true, 0x30)
+    fz_expect_frame_err(b"\x31\x03abc", OneRtt, 4, true, 0x31)
+    let mut dr = result.unwrap(codec.frames(b"\x30abc", codec.Span(at: 0, len: 4), OneRtt, 4))
+    assert(option.is_some(result.unwrap(codec.next_frame(mut dr, mut rtmp, b"\x30abc"))))
+}
+
+fn fz_span_in(s: codec.Span, end: u64) -> bool noalloc {
+    s.at <= end && s.len <= end - s.at
+}
+
+fn fz_frame_spans_valid(f: codec.Frame, end: u64) -> bool noalloc {
+    match f {
+        Crypto(data: d, ..) => fz_span_in(d, end),
+        NewToken(d) => fz_span_in(d, end),
+        Stream(data: d, ..) => fz_span_in(d, end),
+        NewConnectionId(id: i, reset_token: t, ..) => fz_span_in(i, end) && fz_span_in(t, end),
+        PathChallenge(d) => fz_span_in(d, end),
+        PathResponse(d) => fz_span_in(d, end),
+        TransportClose(reason: d, ..) => fz_span_in(d, end),
+        ApplicationClose(reason: d, ..) => fz_span_in(d, end),
+        Datagram(data: d, ..) => fz_span_in(d, end),
+        _ => true,
+    }
+}
+
+fn fz_fuzz_raw_frames(mut rng: u64) {
+    let kinds: List[codec.PacketKind] = [Initial, Handshake, ZeroRtt, OneRtt]
+    let dgrams: List[u64] = [0u64, 8, 1200]
+    let src = fz_bytes(mut rng, 128)
+    let mut ranges: List[codec.AckRange] = list.with_capacity(256)
+    let mut wire: Bytes = list.with_capacity(256)
+    for case in 0u64 .. 3000 {
+        list.clear(mut wire)
+        if case < 2000 {
+            let n = fz_range(mut rng, 200)
+            for _ in 0u64 .. n {
+                list.push(mut wire, int.truncate(fz_next(mut rng)))
+            }
+        } else {
+            let f = fz_make_frame(mut rng, case, true, src)
+            result.unwrap(codec.write_frame(mut wire, f, src))
+            let flips = 1 + fz_range(mut rng, 4)
+            for _ in 0u64 .. flips {
+                let n = list.len(wire)
+                if n > 0 {
+                    let at = fz_range(mut rng, n)
+                    wire[at] = wire[at] ^ int.truncate(1u64 << fz_range(mut rng, 8))
+                }
+            }
+            if fz_range(mut rng, 3) == 0 && list.len(wire) > 1 {
+                list.truncate(mut wire, fz_range(mut rng, list.len(wire)))
+            }
+        }
+        let wlen = list.len(wire)
+        let kind = kinds[case % 4]
+        let dgram = dgrams[case % 3]
+        let Ok(mut reader) = codec.frames(wire, codec.Span(at: 0, len: wlen), kind, dgram) else {
+            assert(wlen == 0)
+            continue
+        }
+        let mut steps = 0u64
+        while steps <= wlen + 1 {
+            list.clear(mut ranges)
+            let res = result.unwrap(
+                bound bytes 0 {
+                    codec.next_frame(mut reader, mut ranges, wire)
+                },
+            )
+            match res {
+                Ok(Some(f)) => {
+                    assert(fz_frame_spans_valid(f, wlen))
+                    steps += 1
+                },
+                Ok(None) => break,
+                Error(RangeRoom(_)) => break,
+                Error(_) => break,
+            }
+        }
+        assert(steps <= wlen)
+    }
+}
+
+/// bug: QUIC varints or wire frames panic, allocate unboundedly, loop without progress,
+/// mis-round-trip, or fail to distinguish FRAME_ENCODING_ERROR from PROTOCOL_VIOLATION.
+/// oracle: Independent RFC 9000/9221 varint & Table 3 permission oracles over 5,400+
+/// deterministic PRNG valid, truncated, adversarial, and random byte-stream cases.
+@test
+fn wire_frame_and_varint_fuzz_differential_oracle() -> Result[(), ()] {
+    let mut rng = 0x51a7c0de90001337u64
+    fz_check_varints(mut rng)
+    fz_check_frame_roundtrip(mut rng)
+    fz_check_frame_adversarial()
+    fz_fuzz_raw_frames(mut rng)
+    Ok(())
+}
+
+fn fz_put_tp(mut out: Bytes, id: u64, id_w: u64, val: Bytes, len_w: u64) {
+    fz_put_varint_width(mut out, id, id_w)
+    fz_put_varint_width(mut out, list.len(val), len_w)
+    list.append(mut out, val)
+}
+
+fn fz_put_tp_num(mut out: Bytes, id: u64, id_w: u64, n: u64, val_w: u64) {
+    let mut v: Bytes = list.with_capacity(val_w)
+    fz_put_varint_width(mut v, n, val_w)
+    fz_put_tp(mut out, id, id_w, v, 1)
+}
+
+fn fz_tp_eq(a: handshake.TransportParameters, b: handshake.TransportParameters) -> bool {
+    a.initial_source == b.initial_source
+        && a.original_destination == b.original_destination
+        && a.retry_source == b.retry_source
+        && a.stateless_reset_token == b.stateless_reset_token
+        && a.preferred_address == b.preferred_address
+        && a.max_idle_ms == b.max_idle_ms
+        && a.max_udp_payload == b.max_udp_payload
+        && a.initial_max_data == b.initial_max_data
+        && a.initial_max_stream_data_bidi_local == b.initial_max_stream_data_bidi_local
+        && a.initial_max_stream_data_bidi_remote == b.initial_max_stream_data_bidi_remote
+        && a.initial_max_stream_data_uni == b.initial_max_stream_data_uni
+        && a.initial_max_streams_bidi == b.initial_max_streams_bidi
+        && a.initial_max_streams_uni == b.initial_max_streams_uni
+        && a.ack_delay_exponent == b.ack_delay_exponent
+        && a.max_ack_delay_ms == b.max_ack_delay_ms
+        && a.disable_active_migration == b.disable_active_migration
+        && a.active_cid_limit == b.active_cid_limit
+        && a.max_datagram_frame == b.max_datagram_frame
+        && a.reset_stream_at == b.reset_stream_at
+        && a.initial_max_path_id == b.initial_max_path_id
+        && a.max_remote_nat_traversal_addresses == b.max_remote_nat_traversal_addresses
+}
+
+fn fz_expect_tp_err(wire: Bytes, side: schedule.Side, ids: handshake.PeerConnectionIds) {
+    if let Error(TransportParameterError) = handshake.read_parameters(wire, side, ids) {} else {
+        fail("expected TransportParameterError")
+    }
+}
+
+fn fz_valid_pref_addr(mut rng: u64, cid_len: u64) -> Bytes {
+    let mut b: Bytes = list.with_capacity(41 + cid_len)
+    list.append(mut b, fz_bytes(mut rng, 24))
+    list.push(mut b, int.narrow(cid_len))
+    list.append(mut b, fz_bytes(mut rng, cid_len))
+    list.append(mut b, fz_bytes(mut rng, 16))
+    take b
+}
+
+fn fz_check_transport_params(mut rng: u64) {
+    let mut wire: Bytes = list.with_capacity(512)
+    for case in 0u64 .. 400 {
+        let is_server = case % 2 == 1
+        let side: schedule.Side = if is_server {
+            Server
+        } else {
+            Client
+        }
+        let iscid_len = fz_range(mut rng, 21)
+        let iscid = fz_bytes(mut rng, iscid_len)
+        let mut p = handshake.default_parameters(clone(iscid))
+        let mut odcid: Option[Bytes] = None
+        let mut rscid: Option[Bytes] = None
+        if is_server {
+            let od_len = fz_range(mut rng, 21)
+            let od = fz_bytes(mut rng, od_len)
+            odcid = Some(clone(od))
+            p.original_destination = Some(take od)
+            if fz_range(mut rng, 2) == 0 {
+                p.stateless_reset_token = Some(fz_bytes(mut rng, 16))
+            }
+            if fz_range(mut rng, 2) == 0 {
+                let pa_cid = 1 + fz_range(mut rng, 20)
+                p.preferred_address = Some(fz_valid_pref_addr(mut rng, pa_cid))
+            }
+            if fz_range(mut rng, 2) == 0 {
+                let rs_len = fz_range(mut rng, 21)
+                let rs = fz_bytes(mut rng, rs_len)
+                rscid = Some(clone(rs))
+                p.retry_source = Some(take rs)
+            }
+        }
+        p.max_idle_ms = fz_varint_val(mut rng)
+        p.max_udp_payload = 1200 + fz_range(mut rng, 64328)
+        p.initial_max_data = fz_varint_val(mut rng)
+        p.initial_max_stream_data_bidi_local = fz_varint_val(mut rng)
+        p.initial_max_stream_data_bidi_remote = fz_varint_val(mut rng)
+        p.initial_max_stream_data_uni = fz_varint_val(mut rng)
+        p.initial_max_streams_bidi = if fz_range(mut rng, 8) == 0 {
+            1u64 << 60
+        } else {
+            fz_range(mut rng, 1u64 << 60)
+        }
+        p.initial_max_streams_uni = if fz_range(mut rng, 8) == 0 {
+            1u64 << 60
+        } else {
+            fz_range(mut rng, 1u64 << 60)
+        }
+        p.ack_delay_exponent = fz_range(mut rng, 21)
+        p.max_ack_delay_ms = fz_range(mut rng, 16384)
+        p.disable_active_migration = fz_range(mut rng, 2) == 0
+        p.active_cid_limit = 2 + fz_range(mut rng, 63)
+        p.max_datagram_frame = if fz_range(mut rng, 2) == 0 {
+            0
+        } else {
+            1 + fz_range(mut rng, 65535)
+        }
+        p.reset_stream_at = true
+        let ids = handshake.PeerConnectionIds(
+            initial_source: clone(iscid),
+            original_destination: clone(odcid),
+            retry_source: clone(rscid),
+        )
+        list.clear(mut wire)
+        result.unwrap(handshake.write_parameters(mut wire, clone(p), side))
+        let got = result.unwrap(handshake.read_parameters(wire, side, clone(ids)))
+        assert(fz_tp_eq(got, p))
+        let grease_id1 = 31 * (1 + fz_range(mut rng, 1000)) + 27
+        let grease_id2 = grease_id1 + 31
+        let g1_len = fz_range(mut rng, 16)
+        fz_put_tp(mut wire, grease_id1, 4, fz_bytes(mut rng, g1_len), 2)
+        fz_put_tp(mut wire, grease_id2, 8, b"", 4)
+        let got_grease = result.unwrap(handshake.read_parameters(wire, side, clone(ids)))
+        assert(fz_tp_eq(got_grease, p))
+        if case < 40 {
+            let cut = fz_range(mut rng, list.len(wire) - 1)
+            if cut > 0 {
+                let _ = handshake.read_parameters(list.slice(wire, 0, cut), side, clone(ids))
+            }
+        }
+    }
+    let cid = b"\x01\x02\x03\x04"
+    let od = b"\xaa\xbb\xcc\xdd"
+    let c_ids = handshake.PeerConnectionIds(
+        initial_source: clone(cid),
+        original_destination: None,
+        retry_source: None,
+    )
+    let s_ids = handshake.PeerConnectionIds(
+        initial_source: clone(cid),
+        original_destination: Some(clone(od)),
+        retry_source: None,
+    )
+    let mut base_c: Bytes = list.with_capacity(64)
+    fz_put_tp(mut base_c, 0x0f, 1, cid, 1)
+    let mut base_s: Bytes = list.with_capacity(64)
+    fz_put_tp(mut base_s, 0x00, 1, od, 1)
+    fz_put_tp(mut base_s, 0x0f, 1, cid, 1)
+    let mut bad: Bytes = list.with_capacity(128)
+    list.append(mut bad, base_c)
+    fz_put_tp(mut bad, 0x0f, 2, cid, 1)
+    fz_expect_tp_err(bad, Client, clone(c_ids))
+    list.clear(mut bad)
+    list.append(mut bad, base_c)
+    fz_put_tp(mut bad, 31 * 5 + 27, 2, b"x", 1)
+    fz_put_tp(mut bad, 31 * 5 + 27, 4, b"y", 1)
+    fz_expect_tp_err(bad, Client, clone(c_ids))
+    for bad_udp in [0u64, 1u64, 1199u64] {
+        list.clear(mut bad)
+        list.append(mut bad, base_c)
+        fz_put_tp_num(mut bad, 0x03, 1, bad_udp, 2)
+        fz_expect_tp_err(bad, Client, clone(c_ids))
+    }
+    for bad_exp in [21u64, 63u64, 255u64, codec.MAX_VARINT] {
+        list.clear(mut bad)
+        list.append(mut bad, base_c)
+        fz_put_tp_num(mut bad, 0x0a, 1, bad_exp, 8)
+        fz_expect_tp_err(bad, Client, clone(c_ids))
+    }
+    for bad_mad in [16384u64, 16385u64, codec.MAX_VARINT] {
+        list.clear(mut bad)
+        list.append(mut bad, base_c)
+        fz_put_tp_num(mut bad, 0x0b, 1, bad_mad, 8)
+        fz_expect_tp_err(bad, Client, clone(c_ids))
+    }
+    for bad_cid_lim in [0u64, 1u64] {
+        list.clear(mut bad)
+        list.append(mut bad, base_c)
+        fz_put_tp_num(mut bad, 0x0e, 1, bad_cid_lim, 1)
+        fz_expect_tp_err(bad, Client, clone(c_ids))
+    }
+    for id in [0x08u64, 0x09u64] {
+        list.clear(mut bad)
+        list.append(mut bad, base_c)
+        fz_put_tp_num(mut bad, id, 1, (1u64 << 60) + 1, 8)
+        fz_expect_tp_err(bad, Client, clone(c_ids))
+    }
+    let server_only: List[
+        (u64, Bytes),
+    ] = [
+        (0x00u64, clone(od)),
+        (0x02u64, b"0123456789abcdef"),
+        (0x0du64, fz_valid_pref_addr(mut rng, 4)),
+        (0x10u64, clone(od)),
+    ]
+    for (sid, sval) in server_only {
+        list.clear(mut bad)
+        list.append(mut bad, base_c)
+        fz_put_tp(mut bad, sid, 1, sval, 1)
+        fz_expect_tp_err(bad, Client, clone(c_ids))
+    }
+    fz_expect_tp_err(b"", Client, clone(c_ids))
+    fz_expect_tp_err(base_c, Server, clone(s_ids))
+    list.clear(mut bad)
+    fz_put_tp(mut bad, 0x00, 1, od, 1)
+    fz_expect_tp_err(bad, Server, clone(s_ids))
+    list.clear(mut bad)
+    fz_put_tp(mut bad, 0x0f, 1, b"\x01\x02\x03\x05", 1)
+    fz_expect_tp_err(bad, Client, clone(c_ids))
+    list.clear(mut bad)
+    fz_put_tp(mut bad, 0x0f, 1, fz_bytes(mut rng, 21), 1)
+    fz_expect_tp_err(bad, Client, clone(c_ids))
+    for tok_len in [0u64, 15u64, 17u64] {
+        list.clear(mut bad)
+        list.append(mut bad, base_s)
+        fz_put_tp(mut bad, 0x02, 1, fz_bytes(mut rng, tok_len), 1)
+        fz_expect_tp_err(bad, Server, clone(s_ids))
+    }
+    for pa in [
+        b"",
+        fz_bytes(mut rng, 41),
+        fz_valid_pref_addr(mut rng, 0),
+        fz_valid_pref_addr(mut rng, 21),
+    ] {
+        list.clear(mut bad)
+        list.append(mut bad, base_s)
+        fz_put_tp(mut bad, 0x0d, 1, pa, 1)
+        fz_expect_tp_err(bad, Server, clone(s_ids))
+    }
+    for flag_id in [0x0cu64, 0x1du64] {
+        list.clear(mut bad)
+        list.append(mut bad, base_c)
+        fz_put_tp(mut bad, flag_id, 1, b"\x00", 1)
+        fz_expect_tp_err(bad, Client, clone(c_ids))
+    }
+    for num_id in [
+        0x01u64,
+        0x03u64,
+        0x04u64,
+        0x05u64,
+        0x06u64,
+        0x07u64,
+        0x08u64,
+        0x09u64,
+        0x0au64,
+        0x0bu64,
+        0x0eu64,
+        0x20u64,
+    ] {
+        for bad_val in [b"", b"\x40", b"\x01\x00"] {
+            list.clear(mut bad)
+            list.append(mut bad, base_c)
+            fz_put_tp(mut bad, num_id, 1, bad_val, 1)
+            fz_expect_tp_err(bad, Client, clone(c_ids))
+        }
+    }
+    for i in 0u64 .. 500 {
+        let junk_len = fz_range(mut rng, 128)
+        let junk = fz_bytes(mut rng, junk_len)
+        let s: schedule.Side = if i % 2 == 0 {
+            Client
+        } else {
+            Server
+        }
+        let _ = handshake.read_parameters(
+            junk,
+            s,
+            if i % 2 == 0 {
+                clone(c_ids)
+            } else {
+                clone(s_ids)
+            },
+        )
+    }
+}
+
+fn fz_decode_pn_oracle(largest: Option[u64], truncated: u64, size: u8) -> Option[u64] noalloc {
+    if size < 1 || size > 4 {
+        return None
+    }
+    let w = 1u64 << (8 * int.widen(size))
+    if truncated >= w {
+        return None
+    }
+    let expected: u64 = match largest {
+        None => 0,
+        Some(n) => {
+            if n > codec.MAX_VARINT {
+                return None
+            }
+            n + 1
+        },
+    }
+    let half = w / 2
+    let base = (expected & ~(w - 1)) | truncated
+    let ans = if base + half <= expected && base <= codec.MAX_VARINT - w {
+        base + w
+    } else if base > expected + half && base >= w {
+        base - w
+    } else {
+        base
+    }
+    if ans > codec.MAX_VARINT {
+        return None
+    }
+    Some(ans)
+}
+
+fn fz_check_pn_oracle(mut rng: u64) {
+    let edges: List[
+        Option[u64],
+    ] = [
+        None,
+        Some(0u64),
+        Some(127),
+        Some(128),
+        Some(255),
+        Some(0xfffe),
+        Some(0xffff),
+        Some(0x10000),
+        Some(0xa82f30ea),
+        Some(codec.MAX_VARINT - 300),
+        Some(codec.MAX_VARINT - 1),
+        Some(codec.MAX_VARINT),
+    ]
+    for largest in edges {
+        for size in [1u8, 2u8, 3u8, 4u8] {
+            let w = 1u64 << (8 * int.widen(size))
+            let samples: List[u64] = [0u64, 1, w / 2 - 1, w / 2, w / 2 + 1, w - 1]
+            for tr in samples {
+                let want = fz_decode_pn_oracle(largest, tr, size)
+                let got = codec.decode_packet_number(largest, tr, size)
+                match (want, got) {
+                    (Some(a), Ok(b)) => {
+                        assert(a == b && (b & (w - 1)) == tr && b <= codec.MAX_VARINT)
+                    },
+                    (None, Error(PacketNumber)) => (),
+                    _ => fail("decode_packet_number edge mismatch"),
+                }
+            }
+        }
+    }
+    for _ in 0u64 .. 1000 {
+        let size: u8 = int.narrow(1 + fz_range(mut rng, 4))
+        let w = 1u64 << (8 * int.widen(size))
+        let largest: Option[u64] = match fz_range(mut rng, 5) {
+            0 => None,
+            1 => Some(fz_range(mut rng, 512)),
+            2 => Some(codec.MAX_VARINT - fz_range(mut rng, 512)),
+            _ => Some(fz_next(mut rng) & codec.MAX_VARINT),
+        }
+        let tr = fz_next(mut rng) & (w - 1)
+        let want = fz_decode_pn_oracle(largest, tr, size)
+        let got = codec.decode_packet_number(largest, tr, size)
+        match (want, got) {
+            (Some(a), Ok(b)) => {
+                assert(a == b && (b & (w - 1)) == tr && b <= codec.MAX_VARINT)
+            },
+            (None, Error(PacketNumber)) => (),
+            _ => fail("decode_packet_number PRNG mismatch"),
+        }
+    }
+    for bad_size in [0u8, 5u8, 8u8, 255u8] {
+        if let Error(PacketNumber) = codec.decode_packet_number(Some(10), 0, bad_size) {} else {
+            fail("bad PN size accepted")
+        }
+    }
+    if let Error(
+        PacketNumber,
+    ) = codec.decode_packet_number(Some(codec.MAX_VARINT + 1), 0, 1) {} else {
+        fail("largest > MAX_VARINT accepted")
+    }
+    if let Error(PacketNumber) = codec.decode_packet_number(Some(10), 256, 1) {} else {
+        fail("truncated >= window accepted")
+    }
+}
+
+fn fz_check_packet_headers(mut rng: u64) {
+    let mut wire: Bytes = list.with_capacity(1600)
+    for case in 0u64 .. 500 {
+        list.clear(mut wire)
+        let dcid_len = fz_range(mut rng, 21)
+        let dcid = fz_bytes(mut rng, dcid_len)
+        let scid_len = fz_range(mut rng, 21)
+        let scid = fz_bytes(mut rng, scid_len)
+        let mode = case % 5
+        if mode == 0 {
+            let tok_len = fz_range(mut rng, 24)
+            let tok = fz_bytes(mut rng, tok_len)
+            let pn_size: u8 = int.narrow(1 + fz_range(mut rng, 4))
+            let pn_tr = fz_next(mut rng) & ((1u64 << (8 * int.widen(pn_size))) - 1)
+            let plen = 20 + fz_range(mut rng, 80)
+            result
+                .unwrap(codec.write_long_header(
+                mut wire,
+                Initial,
+                dcid,
+                scid,
+                tok,
+                codec.Number(truncated: pn_tr, size: pn_size),
+                plen,
+            ))
+            list.append(mut wire, fz_bytes(mut rng, plen))
+            let mut at = 0u64
+            let end = list.len(wire)
+            let h = result.unwrap(result.unwrap(
+                bound bytes 0 {
+                    codec.read_first_header(wire, mut at, end, int.narrow(dcid_len), true)
+                },
+            ))
+            assert(h.kind == Initial && h.version == 1 && at == end)
+            assert(list.slice(wire, h.destination.at, h.destination.at + h.destination.len) == dcid)
+            assert(list.slice(wire, h.source.at, h.source.at + h.source.len) == scid)
+            assert(list.slice(wire, h.token.at, h.token.at + h.token.len) == tok)
+            let _ = result.unwrap(codec.sample(h))
+            let open = result.unwrap(codec.read_open_header(wire, h))
+            assert(open.number == codec.Number(truncated: pn_tr, size: pn_size))
+            assert(open.payload.len == plen)
+            result.unwrap(codec.check_reserved_bits(h.kind, h.first))
+        } else if mode == 1 {
+            let pn1_sz: u8 = int.narrow(1 + fz_range(mut rng, 4))
+            let pn2_sz: u8 = int.narrow(1 + fz_range(mut rng, 4))
+            let spin = fz_range(mut rng, 2) == 0
+            let phase = fz_range(mut rng, 2) == 0
+            result
+                .unwrap(codec.write_long_header(
+                mut wire,
+                Handshake,
+                dcid,
+                scid,
+                b"",
+                codec.Number(truncated: 1, size: pn1_sz),
+                20,
+            ))
+            list.append(mut wire, fz_bytes(mut rng, 20))
+            let split = list.len(wire)
+            result
+                .unwrap(codec.write_short_header(
+                mut wire,
+                dcid,
+                spin,
+                phase,
+                codec.Number(truncated: 2, size: pn2_sz),
+            ))
+            list.append(mut wire, fz_bytes(mut rng, 24))
+            let end = list.len(wire)
+            let mut at = 0u64
+            let h1 = result.unwrap(result.unwrap(
+                bound bytes 0 {
+                    codec.read_first_header(wire, mut at, end, int.narrow(dcid_len), true)
+                },
+            ))
+            assert(h1.kind == Handshake && at == split)
+            let h2 = result.unwrap(result.unwrap(
+                bound bytes 0 {
+                    codec.read_coalesced_header(
+                        wire,
+                        mut at,
+                        end,
+                        int.narrow(dcid_len),
+                        h1.destination,
+                    )
+                },
+            ))
+            assert(h2.kind == OneRtt && at == end)
+            let open2 = result.unwrap(codec.read_open_header(wire, h2))
+            assert(open2.spin == spin && open2.key_phase == phase)
+            result.unwrap(codec.check_reserved_bits(h2.kind, h2.first))
+        } else if mode == 2 {
+            let tok_len = 1 + fz_range(mut rng, 32)
+            let tok = fz_bytes(mut rng, tok_len)
+            result.unwrap(codec.write_retry_prefix(mut wire, dcid, scid, tok))
+            list.append(mut wire, fz_bytes(mut rng, 16))
+            let end = list.len(wire)
+            let mut at = 0u64
+            let h = result.unwrap(codec.read_first_header(wire, mut at, end, 8, false))
+            assert(h.kind == Retry && at == end)
+            assert(list.slice(wire, h.token.at, h.token.at + h.token.len) == tok)
+            if let Error(NoPacketNumber) = codec.sample(h) {} else {
+                fail("Retry sample accepted")
+            }
+        } else if mode == 3 {
+            let mut vers: List[u32] = list.with_capacity(4)
+            let vc = 1 + fz_range(mut rng, 4)
+            for _ in 0u64 .. vc {
+                list.push(mut vers, int.truncate(fz_next(mut rng)))
+            }
+            result.unwrap(codec.write_negotiation(mut wire, dcid, scid, vers))
+            let end = list.len(wire)
+            let mut at = 0u64
+            let h = result.unwrap(codec.read_header(wire, mut at, end, 8))
+            assert(h.kind == Negotiation && h.version == 0 && h.body.len == vc * 4 && at == end)
+        } else {
+            let pn_sz: u8 = int.narrow(1 + fz_range(mut rng, 4))
+            result
+                .unwrap(codec.write_long_header(
+                mut wire,
+                ZeroRtt,
+                dcid,
+                scid,
+                b"",
+                codec.Number(truncated: 0, size: pn_sz),
+                20,
+            ))
+            list.append(mut wire, fz_bytes(mut rng, 20))
+            let end = list.len(wire)
+            let mut at = 0u64
+            let h = result.unwrap(codec.read_first_header(wire, mut at, end, 8, true))
+            assert(h.kind == ZeroRtt && at == end)
+        }
+    }
+    let mut at = 0u64
+    if let Error(
+        DatagramTooShort,
+    ) = codec.read_first_header(fz_bytes(mut rng, 20), mut at, 20, 8, true) {} else {
+        fail("20-byte datagram accepted")
+    }
+    for first_byte in [0x80u8, 0x90u8, 0xa0u8, 0xb0u8, 0x00u8] {
+        list.clear(mut wire)
+        list.push(mut wire, first_byte)
+        if (first_byte & 0x80) != 0 {
+            list.append(mut wire, b"\x00\x00\x00\x01\x04\x01\x02\x03\x04\x00")
+            if first_byte == 0x80 {
+                list.push(mut wire, 0)
+            }
+            if first_byte != 0xb0 {
+                list.push(mut wire, 20)
+            }
+        }
+        list.append(mut wire, fz_bytes(mut rng, 24))
+        let mut p = 0u64
+        if let Error(
+            FixedBit,
+        ) = codec.read_first_header(wire, mut p, list.len(wire), 4, true) {} else {
+            fail("cleared fixed bit accepted")
+        }
+    }
+    for bad_len in [21u8, 32u8, 255u8] {
+        list.clear(mut wire)
+        list.append(mut wire, b"\xe0\x00\x00\x00\x01")
+        list.push(mut wire, bad_len)
+        list.append(mut wire, fz_bytes(mut rng, int.widen(bad_len)))
+        list.push(mut wire, 0)
+        list.push(mut wire, 0)
+        let mut p = 0u64
+        if let Error(
+            ConnectionIdLength,
+        ) = codec.read_header(wire, mut p, list.len(wire), 8) {} else {
+            fail("overlong v1 CID accepted")
+        }
+    }
+    for b in 0u64 .. 256 {
+        let fb: u8 = int.narrow(b)
+        let want_short = (fb & 0x18) == 0
+        assert(result.is_ok(codec.check_reserved_bits(OneRtt, fb)) == want_short)
+        let want_long = (fb & 0x0c) == 0
+        assert(result.is_ok(codec.check_reserved_bits(Initial, fb)) == want_long)
+    }
+    list.clear(mut wire)
+    list.append(mut wire, b"\xc0\x00\x00\x00\x01\x01\xaa\x00\x00\x00")
+    list.append(mut wire, b"\xe0\x00\x00\x00\x01\x01\xbb\x00\x00")
+    list.append(mut wire, b"\xe0\x00\x00\x00\x01\x01\xaa\x00\x00")
+    let end = list.len(wire)
+    let mut p = 0u64
+    let first = result.unwrap(codec.read_first_header(wire, mut p, end, 1, true))
+    assert(first.body.len == 0 && p == 10)
+    if let Error(SampleTooShort) = codec.sample(first) {} else {
+        fail("0-byte body sample accepted")
+    }
+    if let Error(
+        CoalescedDestination,
+    ) = codec.read_coalesced_header(wire, mut p, end, 1, first.destination) {} else {
+        fail("mismatched coalesced DCID accepted")
+    }
+    assert(p == 19)
+    let third = result.unwrap(codec.read_coalesced_header(wire, mut p, end, 1, first.destination))
+    assert(third.kind == Handshake && p == end)
+    let cid_lens: List[u8] = [0u8, 1, 8, 20]
+    for case in 0u64 .. 2000 {
+        let dlen = if case < 1500 {
+            fz_range(mut rng, 1500)
+        } else {
+            21 + fz_range(mut rng, 160)
+        }
+        let dgram = fz_bytes(mut rng, dlen)
+        let short_cid = cid_lens[case % 4]
+        let server = case % 2 == 0
+        let mut cursor = 0u64
+        let first_res = result.unwrap(
+            bound bytes 0 {
+                codec.read_first_header(dgram, mut cursor, dlen, short_cid, server)
+            },
+        )
+        let Ok(fh) = first_res else {
+            continue
+        }
+        assert(cursor > 0 && cursor <= dlen && fz_span_in(fh.packet, dlen))
+        assert(fz_span_in(fh.destination, dlen) && fz_span_in(fh.source, dlen))
+        assert(fz_span_in(fh.token, dlen) && fz_span_in(fh.body, dlen))
+        let _ = codec.sample(fh)
+        let _ = codec.read_open_header(dgram, fh)
+        let _ = codec.check_reserved_bits(fh.kind, fh.first)
+        let mut steps = 0u64
+        while cursor < dlen {
+            let before = cursor
+            let c_res = result.unwrap(
+                bound bytes 0 {
+                    codec.read_coalesced_header(dgram, mut cursor, dlen, short_cid, fh.destination)
+                },
+            )
+            if let Ok(ch) = c_res {
+                assert(cursor > before && cursor <= dlen && fz_span_in(ch.packet, dlen))
+                assert(fz_span_in(ch.body, dlen))
+                let _ = codec.sample(ch)
+                let _ = codec.read_open_header(dgram, ch)
+            }
+            if cursor <= before {
+                break
+            }
+            steps += 1
+            assert(steps <= dlen)
+        }
+    }
+}
+
+fn fz_fuzz_endpoint_datagrams(mut rng: u64) {
+    let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut events: List[quic.Event] = list.new()
+    let mut out_wire: Bytes = list.with_capacity(64 * 1200)
+    let mut out_pkts: List[quic.Output] = list.with_capacity(65)
+    for case in 0u64 .. 400 {
+        let mut dgram: Bytes = if case < 250 {
+            let n = fz_range(mut rng, 1500)
+            fz_bytes(mut rng, n)
+        } else if case < 320 {
+            let mut b: Bytes = list.with_capacity(128)
+            list.append(
+                mut b,
+                b"\xc0\x00\x00\x00\x01\x08\x01\x02\x03\x04\x05\x06\x07\x08\x00\x00\x00",
+            )
+            list.append(mut b, b"\xe0\x00\x00\x00\x01\x08\x01\x02\x03\x04\x05\x06\x07\x08\x00\x00")
+            let tail_len = fz_range(mut rng, 64)
+            list.append(mut b, fz_bytes(mut rng, tail_len))
+            take b
+        } else if case < 360 {
+            let mut b: Bytes = list.with_capacity(1280)
+            list.append(
+                mut b,
+                b"\xc0\x00\x00\x00\x02\x08\x11\x22\x33\x44\x55\x66\x77\x88\x04\xaa\xbb\xcc\xdd",
+            )
+            list.append(mut b, fz_bytes(mut rng, 1200))
+            take b
+        } else {
+            let mut b: Bytes = list.with_capacity(1280)
+            list.append(
+                mut b,
+                b"\xc0\x00\x00\x00\x01\x08\x83\x94\xc8\xf0\x3e\x51\x57\x08\x00\x00\x40\x20",
+            )
+            list.append(mut b, fz_bytes(mut rng, 1200))
+            take b
+        }
+        let dlen = list.len(dgram)
+        quic.receive_datagram(
+            mut server,
+            mut events,
+            (case + 1) * MS,
+            CLIENT_ADDR,
+            0,
+            mut dgram,
+            0,
+            dlen,
+        )
+        if case % 50 == 49 {
+            list.clear(mut out_wire)
+            list.clear(mut out_pkts)
+            let _ = quic.poll(mut server, mut out_wire, mut out_pkts, (case + 1) * MS)
+            let mut sent = 0u64
+            for o in out_pkts {
+                if let Transmit(..) = o {
+                    sent += 1
+                }
+            }
+            if sent > 0 {
+                quic.committed(mut server, (case + 1) * MS, sent)
+            }
+        }
+    }
+    assert(quic.live_connections(server) == 0)
+}
+
+/// bug: Transport parameters accept invalid limits, duplicates, server-only params from a
+/// client, or malformed preferred_address; or packet header / coalesced / PN parsers panic,
+/// allocate, miss reserved/fixed bits, or fail to make strict forward progress.
+/// oracle: Independent RFC 9000 §7.3/§17/§18.2/Appendix A.3 oracles over 4,800+ PRNG cases.
+@test
+fn transport_parameters_and_packet_header_fuzz_oracle() -> Result[(), ()] {
+    let mut rng = 0x7a42b00c90009001u64
+    fz_check_transport_params(mut rng)
+    fz_check_pn_oracle(mut rng)
+    fz_check_packet_headers(mut rng)
+    fz_fuzz_endpoint_datagrams(mut rng)
+    Ok(())
+}
+
+fn fz_build_tls_stream(mut rng: u64) -> (Bytes, List[Bytes]) {
+    let types: List[u8] = [0x01u8, 0x02, 0x08, 0x14]
+    let count = 1 + fz_range(mut rng, 4)
+    let mut all: Bytes = list.new()
+    let mut msgs: List[Bytes] = list.with_capacity(count)
+    for _ in 0u64 .. count {
+        let body_len = 4 + fz_range(mut rng, 180)
+        let mut m: Bytes = list.with_capacity(4 + body_len)
+        list.push(mut m, types[fz_range(mut rng, 4)])
+        list.push(mut m, int.truncate(body_len >> 16))
+        list.push(mut m, int.truncate(body_len >> 8))
+        list.push(mut m, int.truncate(body_len))
+        list.append(mut m, fz_bytes(mut rng, body_len))
+        list.append(mut all, m)
+        list.push(mut msgs, take m)
+    }
+    (take all, take msgs)
+}
+
+fn fz_check_crypto_reassembly(mut rng: u64) {
+    for _ in 0u64 .. 120 {
+        let (stream, msgs) = fz_build_tls_stream(mut rng)
+        let total = list.len(stream)
+        let mut cr = quic.crypto_reader()
+        let mut present: List[bool] = list.with_capacity(total)
+        list.fill(mut present, total, false)
+        let mut oracle_at = 0u64
+        let mut msg_idx = 0u64
+        let mut missing = total
+        let mut rounds = 0u64
+        while msg_idx < list.len(msgs) {
+            rounds += 1
+            assert(rounds < 4000)
+            let (off, len) = if missing > 0 && fz_range(mut rng, 4) == 0 {
+                let mut p = oracle_at
+                while p < total && present[p] {
+                    p += 1
+                }
+                let max_l = order.min(total - p, 1 + fz_range(mut rng, 64))
+                (p, max_l)
+            } else if fz_range(mut rng, 8) == 0 {
+                (fz_range(mut rng, total + 1), 0u64)
+            } else {
+                let o = fz_range(mut rng, total)
+                let l = 1 + fz_range(mut rng, order.min(total - o, 80))
+                (o, l)
+            }
+            let chunk = list.slice(stream, off, off + len)
+            assert(quic.crypto_receive(mut cr, off, chunk))
+            for k in off .. off + len {
+                if !present[k] {
+                    present[k] = true
+                    missing -= 1
+                }
+            }
+            let mut contig = oracle_at
+            while contig < total && present[contig] {
+                contig += 1
+            }
+            while msg_idx < list.len(msgs) {
+                let want = msgs[msg_idx]
+                let need = list.len(want)
+                if contig - oracle_at >= need {
+                    let Some(got) = result.unwrap(quic.crypto_message(mut cr)) else {
+                        fail("expected ready TLS message")
+                    }
+                    assert(got == want)
+                    oracle_at += need
+                    msg_idx += 1
+                } else {
+                    assert(result.unwrap(quic.crypto_message(mut cr)) == None)
+                    break
+                }
+            }
+        }
+    }
+    let mut edge = quic.crypto_reader()
+    assert(result.unwrap(
+        bound bytes 0 {
+            quic.crypto_receive(mut edge, 65536, b"")
+        },
+    ))
+    assert(!quic.crypto_receive(mut edge, 65537, b""))
+    assert(!quic.crypto_receive(mut edge, 0xffffffffffffffffu64, b"a"))
+    assert(!quic.crypto_receive(mut edge, 65535, b"ab"))
+    assert(quic.crypto_receive(mut edge, 65535, b"a"))
+}
+
+fn fz_check_packet_space(mut rng: u64) {
+    let limits: List[u64] = [4u64, 8, 64]
+    let mut wire: Bytes = list.with_capacity(512)
+    let mut decoded_ranges: List[codec.AckRange] = list.with_capacity(128)
+    for run in 0u64 .. 40 {
+        let lim = limits[run % 3]
+        let mut sp = result.unwrap(quic.packet_space_oracle(lim))
+        let cap = 256u64
+        let mut sent_ref: List[bool] = list.with_capacity(cap)
+        let mut recv_ref: List[bool] = list.with_capacity(cap)
+        list.fill(mut sent_ref, cap, false)
+        list.fill(mut recv_ref, cap, false)
+        let mut next_pn = 0u64
+        let mut prev_discard = 0u64
+        for _ in 0u64 .. 160 {
+            if next_pn < cap && fz_range(mut rng, 2) == 0 {
+                if fz_range(mut rng, 5) != 0 {
+                    quic.space_record_sent(mut sp, next_pn)
+                    sent_ref[next_pn] = true
+                }
+                next_pn += 1
+            } else {
+                let n = fz_range(mut rng, cap)
+                let before = quic.space_is_received(sp, n)
+                let expect_before = n < prev_discard || recv_ref[n]
+                assert(before == expect_before)
+                if !before {
+                    quic.space_record_received(mut sp, n)
+                    recv_ref[n] = true
+                }
+                let disc = quic.space_discard_before(sp)
+                assert(disc >= prev_discard)
+                prev_discard = disc
+                let ranges = quic.space_received_ranges(sp)
+                assert(list.len(ranges) <= lim)
+                for i in 0u64 .. list.len(ranges) {
+                    assert(ranges[i].smallest <= ranges[i].largest)
+                    if i + 1 < list.len(ranges) {
+                        assert(ranges[i].smallest > ranges[i + 1].largest + 1)
+                    }
+                }
+                for probe in 0u64 .. 16 {
+                    let q = fz_range(mut rng, cap)
+                    let want = q < disc || recv_ref[q]
+                    assert(quic.space_is_received(sp, q) == want)
+                }
+                if !list.is_empty(ranges) {
+                    list.clear(mut wire)
+                    list.clear(mut decoded_ranges)
+                    result.unwrap(codec.write_ack_ranges(mut wire, 0, ranges, None, 512))
+                    let mut fr = result
+                        .unwrap(codec.frames(
+                        wire,
+                        codec.Span(at: 0, len: list.len(wire)),
+                        OneRtt,
+                        0,
+                    ))
+                    assert(option
+                        .is_some(result.unwrap(codec.next_frame(mut fr, mut decoded_ranges, wire))))
+                    assert(decoded_ranges == ranges)
+                }
+            }
+            if next_pn > 0 {
+                let lo = fz_range(mut rng, next_pn + 4)
+                let hi = lo + fz_range(mut rng, 6)
+                let mut probe_ranges: List[codec.AckRange] = list.with_capacity(1)
+                list.push(mut probe_ranges, codec.AckRange(smallest: lo, largest: hi))
+                let mut all_sent = true
+                for k in lo .. hi + 1 {
+                    if k >= cap || !sent_ref[k] {
+                        all_sent = false
+                    }
+                }
+                assert(quic.space_valid_ack(sp, probe_ranges) == all_sent)
+            }
+        }
+    }
+}
+
+fn fz_encode_stream(id: u64, off: u64, fin: bool, data: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(32 + list.len(data))
+    let f = codec.Stream(
+        stream: id,
+        offset: off,
+        fin: fin,
+        explicit_len: true,
+        data: codec.Span(at: 0, len: list.len(data)),
+    )
+    result.unwrap(codec.write_frame(mut out, f, data))
+    take out
+}
+
+fn fz_check_stream_reassembly(mut rng: u64) {
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut read_buf: Bytes = list.with_capacity(4096)
+    for run in 0u64 .. 16 {
+        let mut server = stream_server(stream_transport(8 * KIB, 4 * KIB, 64 * KIB))
+        let mut client = qs3_client()
+        let (
+            c,
+            s,
+        ) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, 4 * KIB, 64 * KIB))
+        let sid = 4 * (run % 2)
+        let total = 120 + fz_range(mut rng, 1800)
+        let payload = fz_bytes(mut rng, total)
+        let mut present: List[bool] = list.with_capacity(total)
+        list.fill(mut present, total, false)
+        let mut fin_sent = false
+        let mut read_pos = 0u64
+        let mut step = 1u64
+        let mut got_all: Bytes = list.with_capacity(total)
+        let mut got_fin = false
+        while !got_fin {
+            step += 1
+            assert(step < 500)
+            let mut frames: Bytes = list.with_capacity(512)
+            let batch = 1 + fz_range(mut rng, 3)
+            for _ in 0u64 .. batch {
+                let (off, len, fin) = if fz_range(mut rng, 3) == 0 {
+                    let mut p = read_pos
+                    while p < total && present[p] {
+                        p += 1
+                    }
+                    if p == total {
+                        (total, 0u64, true)
+                    } else {
+                        let l = order.min(total - p, 1 + fz_range(mut rng, 160))
+                        let f = p + l == total && fz_range(mut rng, 2) == 0
+                        (p, l, f)
+                    }
+                } else if fz_range(mut rng, 6) == 0 {
+                    (fz_range(mut rng, total + 1), 0u64, false)
+                } else {
+                    let o = fz_range(mut rng, total)
+                    let l = 1 + fz_range(mut rng, order.min(total - o, 140))
+                    let f = o + l == total && fz_range(mut rng, 3) == 0
+                    (o, l, f)
+                }
+                let seg = fz_encode_stream(sid, off, fin, list.slice(payload, off, off + len))
+                if list.len(frames) + list.len(seg) <= 900 {
+                    list.append(mut frames, seg)
+                    for k in off .. off + len {
+                        present[k] = true
+                    }
+                    if fin {
+                        fin_sent = true
+                    }
+                }
+            }
+            if !list.is_empty(frames) {
+                result.unwrap(quic.send_frames(mut client, c, frames))
+            }
+            list.clear(mut at_server)
+            list.clear(mut at_client)
+            settle(mut client, mut server, step * MS, mut at_server, mut at_client)
+            let Some((pool_cap, pool_used)) = quic.receive_pool(server, s) else {
+                fail("missing receive pool")
+            }
+            assert(pool_used <= pool_cap)
+            let mut contig = read_pos
+            while contig < total && present[contig] {
+                contig += 1
+            }
+            if contig > read_pos || (fin_sent && contig == total) {
+                let want_max = if fz_range(mut rng, 2) == 0 {
+                    1 + fz_range(mut rng, 180)
+                } else {
+                    contig - read_pos + 16
+                }
+                list.clear(mut read_buf)
+                let fin = result
+                    .unwrap(quic.read_at_most(
+                    mut server,
+                    s,
+                    quic.StreamId(sid),
+                    want_max,
+                    mut read_buf,
+                ))
+                let expect_n = order.min(contig - read_pos, want_max)
+                assert(list.len(read_buf) == expect_n)
+                assert(read_buf == list.slice(payload, read_pos, read_pos + expect_n))
+                list.append(mut got_all, read_buf)
+                read_pos += expect_n
+                if fin {
+                    assert(fin_sent && read_pos == total)
+                    got_fin = true
+                }
+            }
+        }
+        assert(got_all == payload)
+    }
+}
+
+fn fz_expect_close(events: List[quic.Event], want_code: u64, want_frame: u64, forbid_open: bool) {
+    let mut closed = false
+    for ev in events {
+        if forbid_open {
+            if let Opened(..) = ev {
+                fail("illegal frame opened a peer stream before closing")
+            }
+        }
+        if let Closed(_, Transport(code: c, frame: f)) = ev {
+            assert(c == want_code && f == want_frame)
+            closed = true
+        }
+    }
+    assert(closed)
+}
+
+fn fz_inject_and_expect(
+    frame_wire: Bytes,
+    want_code: u64,
+    want_frame: u64,
+    forbid_open: bool,
+    retire_srv_uni: bool,
+    retire_cli_uni: bool,
+) {
+    let mut srv_cfg = stream_transport(4 * KIB, 2 * KIB, 64 * KIB)
+    srv_cfg.max_streams_bidi = 4
+    srv_cfg.max_streams_uni = 4
+    let mut server = stream_server(take srv_cfg)
+    let mut client = qs3_client()
+    let (
+        c,
+        s,
+    ) = handshake_pair(mut client, mut server, stream_transport(64 * KIB, 4 * KIB, 64 * KIB))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    if retire_srv_uni {
+        let su = result.unwrap(quic.open(mut server, s, false))
+        assert(result.unwrap(quic.write(mut server, s, su, b"hi", true)) == 2)
+        settle(mut client, mut server, 2 * MS, mut at_server, mut at_client)
+        let mut tmp: Bytes = list.with_capacity(8)
+        assert(result.unwrap(quic.read(mut client, c, su, mut tmp)))
+        settle(mut client, mut server, 3 * MS, mut at_server, mut at_client)
+    }
+    if retire_cli_uni {
+        let cu = result.unwrap(quic.open(mut client, c, false))
+        assert(result.unwrap(quic.write(mut client, c, cu, b"yo", true)) == 2)
+        settle(mut client, mut server, 4 * MS, mut at_server, mut at_client)
+        let mut tmp: Bytes = list.with_capacity(8)
+        assert(result.unwrap(quic.read(mut server, s, cu, mut tmp)))
+        settle(mut client, mut server, 5 * MS, mut at_server, mut at_client)
+    }
+    list.clear(mut at_server)
+    list.clear(mut at_client)
+    result.unwrap(quic.send_frames(mut client, c, frame_wire))
+    settle(mut client, mut server, 10 * MS, mut at_server, mut at_client)
+    fz_expect_close(at_server, want_code, want_frame, forbid_open)
+}
+
+fn fz_frame_wire(f: codec.Frame, src: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(64)
+    result.unwrap(codec.write_frame(mut out, f, src))
+    take out
+}
+
+fn fz_check_stream_state_machine() {
+    let mut two: Bytes = list.new()
+    list.append(mut two, fz_encode_stream(0, 0, true, b"abc"))
+    list.append(mut two, fz_encode_stream(0, 3, false, b"d"))
+    fz_inject_and_expect(two, 0x06, 0x0e, false, false, false)
+    let mut conflict_fin: Bytes = list.new()
+    list.append(mut conflict_fin, fz_encode_stream(0, 0, true, b"abcd"))
+    list.append(mut conflict_fin, fz_encode_stream(0, 0, true, b"ab"))
+    fz_inject_and_expect(conflict_fin, 0x06, 0x0b, false, false, false)
+    let mut fin_below: Bytes = list.new()
+    list.append(mut fin_below, fz_encode_stream(0, 0, false, b"abcd"))
+    list.append(mut fin_below, fz_encode_stream(0, 0, true, b"ab"))
+    fz_inject_and_expect(fin_below, 0x06, 0x0b, false, false, false)
+    let mut reset_below: Bytes = list.new()
+    list.append(mut reset_below, fz_encode_stream(0, 0, false, b"abcd"))
+    list.append(
+        mut reset_below,
+        fz_frame_wire(codec.ResetStream(stream: 0, code: 1, final_size: 2), b""),
+    )
+    fz_inject_and_expect(reset_below, 0x06, 0x04, false, false, false)
+    let mut reset_conflict: Bytes = list.new()
+    list.append(mut reset_conflict, fz_encode_stream(0, 0, true, b"abcd"))
+    list.append(
+        mut reset_conflict,
+        fz_frame_wire(codec.ResetStream(stream: 0, code: 1, final_size: 5), b""),
+    )
+    fz_inject_and_expect(reset_conflict, 0x06, 0x04, false, false, false)
+    let mut reset_code: Bytes = list.new()
+    list.append(
+        mut reset_code,
+        fz_frame_wire(codec.ResetStream(stream: 0, code: 1, final_size: 4), b""),
+    )
+    list.append(
+        mut reset_code,
+        fz_frame_wire(codec.ResetStream(stream: 0, code: 2, final_size: 4), b""),
+    )
+    fz_inject_and_expect(reset_code, 0x05, 0x04, false, false, false)
+    fz_inject_and_expect(fz_encode_stream(0, 2 * KIB, false, b"x"), 0x03, 0x0e, false, false, false)
+    let mut conn_fc: Bytes = list.new()
+    list.append(mut conn_fc, fz_encode_stream(0, 2 * KIB - 1, false, b"a"))
+    list.append(mut conn_fc, fz_encode_stream(4, 2 * KIB - 1, false, b"b"))
+    list.append(mut conn_fc, fz_encode_stream(8, 0, false, b"c"))
+    fz_inject_and_expect(conn_fc, 0x03, 0x0a, false, false, false)
+    fz_inject_and_expect(
+        fz_frame_wire(codec.ResetStream(stream: 0, code: 1, final_size: 2 * KIB + 1), b""),
+        0x03,
+        0x04,
+        false,
+        false,
+        false,
+    )
+    fz_inject_and_expect(fz_encode_stream(16, 0, false, b"x"), 0x04, 0x0a, false, false, false)
+    fz_inject_and_expect(
+        fz_frame_wire(codec.StreamDataBlocked(stream: 16, limit: 10), b""),
+        0x04,
+        0x15,
+        true,
+        false,
+        false,
+    )
+    fz_inject_and_expect(fz_encode_stream(3, 0, false, b"x"), 0x05, 0x0a, true, false, false)
+    fz_inject_and_expect(fz_encode_stream(3, 0, false, b"x"), 0x05, 0x0a, true, true, false)
+    fz_inject_and_expect(
+        fz_frame_wire(codec.ResetStream(stream: 3, code: 1, final_size: 0), b""),
+        0x05,
+        0x04,
+        true,
+        true,
+        false,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(
+            codec.ResetStreamAt(stream: 3, code: 1, final_size: 2, reliable_size: 1),
+            b"",
+        ),
+        0x05,
+        0x24,
+        true,
+        true,
+        false,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.StreamDataBlocked(stream: 3, limit: 0), b""),
+        0x05,
+        0x15,
+        true,
+        true,
+        false,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.StopSending(stream: 2, code: 7), b""),
+        0x05,
+        0x05,
+        true,
+        false,
+        false,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.StopSending(stream: 2, code: 7), b""),
+        0x05,
+        0x05,
+        true,
+        false,
+        true,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.StopSending(stream: 402, code: 7), b""),
+        0x05,
+        0x05,
+        true,
+        false,
+        false,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.MaxStreamData(stream: 2, limit: 999), b""),
+        0x05,
+        0x11,
+        true,
+        false,
+        false,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.MaxStreamData(stream: 2, limit: 999), b""),
+        0x05,
+        0x11,
+        true,
+        false,
+        true,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.MaxStreamData(stream: 402, limit: 999), b""),
+        0x05,
+        0x11,
+        true,
+        false,
+        false,
+    )
+    fz_inject_and_expect(
+        fz_frame_wire(codec.StreamDataBlocked(stream: 1, limit: 0), b""),
+        0x05,
+        0x15,
+        true,
+        false,
+        false,
+    )
+}
+
+/// bug: CRYPTO or STREAM reassembly corrupts bytes, leaks receive memory, overflows offsets,
+/// or breaks RFC 9000 final-size, flow-control, stream-limit, or send/recv-only directionality
+/// (including retired streams and STREAM_DATA_BLOCKED); or packet-number spaces mis-track ranges.
+/// oracle: Independent byte-buffer, packet-number-space, and RFC 9000 §§3/4/7.5/13.2/19 oracles.
+@test
+fn stream_reassembly_flow_control_and_space_oracle() -> Result[(), ()] {
+    let mut rng = 0x3f8a1c7d90005e11u64
+    fz_check_crypto_reassembly(mut rng)
+    fz_check_packet_space(mut rng)
+    fz_check_stream_reassembly(mut rng)
+    fz_check_stream_state_machine()
+    Ok(())
+}
+
+type FzPkt {
+    space: u64,
+    pn: u64,
+    size: u64,
+    sent_at: u64,
+    in_flight: bool,
+    eliciting: bool,
+    path_gen: u64,
+    state: u8
+}
+
+fn fz_check_recovery_conservation(mut rng: u64) {
+    let algs: List[recovery.Algorithm] = [Reno, CubicHystart, Bbr2]
+    let mut acked: List[u64] = list.with_capacity(64)
+    let mut lost: List[u64] = list.with_capacity(64)
+    for run in 0u64 .. 45 {
+        let alg = algs[run % 3]
+        let mss = 1200u64 + (run % 3) * 100
+        let mut r = recovery.new(alg, mss, run % 2 == 0)
+        recovery.set_max_ack_delay(mut r, 0, 25 * MS)
+        let mut now = 10 * MS
+        let mut path_gen = 0u64
+        let mut confirmed = false
+        let mut first_sample = false
+        let mut o_min_rtt = 0u64
+        let mut o_srtt = 333 * MS
+        let mut o_rttvar = 333 * MS / 2
+        let mut next_pn: List[u64] = [0u64, 0u64, 0u64]
+        let mut discarded: List[bool] = [false, false, false]
+        let mut pkts: List[FzPkt] = list.with_capacity(128)
+        for _ in 0u64 .. 100 {
+            now += (1 + fz_range(mut rng, 40)) * MS
+            let op = fz_range(mut rng, 10)
+            if op <= 4 {
+                let sp = fz_range(mut rng, 3)
+                if discarded[sp] {
+                    continue
+                }
+                let pn = next_pn[sp]
+                next_pn[sp] = pn + 1 + fz_range(mut rng, 2)
+                let in_flight = fz_range(mut rng, 6) != 0
+                let eliciting = in_flight && fz_range(mut rng, 5) != 0
+                let size = if in_flight {
+                    200 + fz_range(mut rng, mss - 199)
+                } else {
+                    50
+                }
+                let ect = fz_range(mut rng, 2) == 0
+                let probe = in_flight
+                    && eliciting
+                    && sp == recovery.APPLICATION
+                    && fz_range(mut rng, 8) == 0
+                recovery.on_sent(mut r, now, sp, pn, size, eliciting, in_flight, ect, probe, None)
+                list.push(
+                    mut pkts,
+                    FzPkt(
+                        space: sp,
+                        pn: pn,
+                        size: size,
+                        sent_at: now,
+                        in_flight: in_flight,
+                        eliciting: eliciting,
+                        path_gen: path_gen,
+                        state: 0,
+                    ),
+                )
+            } else if op <= 7 {
+                let sp = fz_range(mut rng, 3)
+                if discarded[sp] {
+                    continue
+                }
+                let mut candidates: List[u64] = list.new()
+                for i in 0u64 .. list.len(pkts) {
+                    if pkts[i].space == sp && pkts[i].state == 0 {
+                        list.push(mut candidates, i)
+                    }
+                }
+                if list.is_empty(candidates) {
+                    continue
+                }
+                let mut picked: List[u64] = list.new()
+                for idx in candidates {
+                    if fz_range(mut rng, 3) == 0 {
+                        list.push(mut picked, pkts[idx].pn)
+                    }
+                }
+                if list.is_empty(picked) {
+                    list.push(mut picked, pkts[candidates[list.len(candidates) - 1]].pn)
+                }
+                let mut desc: List[codec.AckRange] = list.new()
+                let mut k = list.len(picked)
+                while k > 0 {
+                    k -= 1
+                    let pn = picked[k]
+                    let n = list.len(desc)
+                    if n > 0 && desc[n - 1].smallest == pn + 1 {
+                        desc[n - 1].smallest = pn
+                    } else {
+                        list.push(mut desc, codec.AckRange(smallest: pn, largest: pn))
+                    }
+                }
+                let delay = match fz_range(mut rng, 5) {
+                    0 => 0u64,
+                    1 => 5 * MS,
+                    2 => 50 * MS,
+                    3 => 0xffffffffffffffffu64,
+                    _ => fz_range(mut rng, 200) * MS,
+                }
+                let largest = desc[0].largest
+                let mut sample_time: Option[u64] = None
+                let mut any_current_eliciting = false
+                let mut largest_in_current = false
+                for i in 0u64 .. list.len(pkts) {
+                    if pkts[i].space == sp && pkts[i].state == 0 && pkts[i].path_gen == path_gen {
+                        let mut hit = false
+                        for rg in desc {
+                            if pkts[i].pn >= rg.smallest && pkts[i].pn <= rg.largest {
+                                hit = true
+                            }
+                        }
+                        if hit {
+                            if pkts[i].eliciting {
+                                any_current_eliciting = true
+                            }
+                            if pkts[i].pn == largest {
+                                largest_in_current = true
+                                sample_time = Some(pkts[i].sent_at)
+                            }
+                        }
+                    }
+                }
+                list.clear(mut acked)
+                list.clear(mut lost)
+                recovery.on_ack(mut r, mut acked, mut lost, now, sp, desc, delay, None)
+                if largest_in_current && any_current_eliciting {
+                    if let Some(st) = sample_time {
+                        let latest = now - st
+                        if !first_sample {
+                            o_min_rtt = latest
+                            let first = if !confirmed && latest >= MS && latest - MS >= delay {
+                                latest - delay
+                            } else {
+                                latest
+                            }
+                            o_srtt = first
+                            o_rttvar = first / 2
+                            first_sample = true
+                        } else {
+                            o_min_rtt = order.min(o_min_rtt, latest)
+                            let eff = if confirmed {
+                                order.min(delay, 25 * MS)
+                            } else {
+                                delay
+                            }
+                            let adj = if latest >= o_min_rtt && latest - o_min_rtt >= eff {
+                                latest - eff
+                            } else {
+                                latest
+                            }
+                            let diff = if o_srtt > adj {
+                                o_srtt - adj
+                            } else {
+                                adj - o_srtt
+                            }
+                            o_rttvar = (3 * o_rttvar + diff) / 4
+                            o_srtt = (7 * o_srtt + adj) / 8
+                        }
+                    }
+                }
+                for a in acked {
+                    let mut found = false
+                    for i in 0u64 .. list.len(pkts) {
+                        if pkts[i].space == sp && pkts[i].pn == a {
+                            assert(pkts[i].state == 0)
+                            pkts[i].state = 1
+                            found = true
+                            break
+                        }
+                    }
+                    assert(found)
+                }
+                for l in lost {
+                    let mut found = false
+                    for i in 0u64 .. list.len(pkts) {
+                        if pkts[i].space == sp && pkts[i].pn == l {
+                            assert(pkts[i].state == 0)
+                            pkts[i].state = 2
+                            found = true
+                            break
+                        }
+                    }
+                    assert(found)
+                }
+            } else if op == 8 {
+                if let Some(due) = recovery.timer(r) {
+                    if due >= now && due - now < 5000 * MS {
+                        now = due
+                    }
+                    list.clear(mut lost)
+                    let outcome = recovery.on_timeout(mut r, mut lost, now)
+                    if let TimeoutLost(lsp) = outcome {
+                        for l in lost {
+                            let mut found = false
+                            for i in 0u64 .. list.len(pkts) {
+                                if pkts[i].space == lsp && pkts[i].pn == l {
+                                    assert(pkts[i].state == 0)
+                                    pkts[i].state = 2
+                                    found = true
+                                    break
+                                }
+                            }
+                            assert(found)
+                        }
+                    }
+                }
+            } else {
+                match fz_range(mut rng, 4) {
+                    0 => {
+                        recovery.set_handshake_keys(mut r, now)
+                    },
+                    1 => {
+                        confirmed = true
+                        recovery.confirm(mut r, now)
+                    },
+                    2 => {
+                        let dsp = fz_range(mut rng, 2)
+                        if !discarded[dsp] {
+                            discarded[dsp] = true
+                            recovery.discard(mut r, now, dsp)
+                            for i in 0u64 .. list.len(pkts) {
+                                if pkts[i].space == dsp && pkts[i].state == 0 {
+                                    pkts[i].state = 3
+                                }
+                            }
+                        }
+                    },
+                    _ => {
+                        recovery.new_path(mut r)
+                        path_gen += 1
+                        first_sample = false
+                        o_min_rtt = 0
+                        o_srtt = 333 * MS
+                        o_rttvar = 333 * MS / 2
+                    },
+                }
+            }
+            let mut want_flight = 0u64
+            let mut want_elicit: List[bool] = [false, false, false]
+            for p in pkts {
+                if p.state == 0 {
+                    if p.in_flight && p.path_gen == path_gen {
+                        want_flight += p.size
+                    }
+                    if p.eliciting {
+                        want_elicit[p.space] = true
+                    }
+                }
+            }
+            assert(recovery.bytes_in_flight(r) == want_flight)
+            for s in 0u64 .. 3 {
+                assert(recovery.has_eliciting_in_flight(r, s) == want_elicit[s])
+            }
+            assert(recovery.window(r) >= 2 * mss)
+            assert(recovery.smoothed_rtt(r) == o_srtt)
+            assert(recovery.rttvar(r) == o_rttvar)
+            assert(recovery.min_rtt(r) == o_min_rtt)
+        }
+    }
+}
+
+fn fz_check_unconfirmed_max_delay_e2e() {
+    let mut r = recovery.new(Reno, 1200, false)
+    let mut acked: List[u64] = list.new()
+    let mut lost: List[u64] = list.new()
+    let mut rg: List[codec.AckRange] = list.new()
+    recovery.on_sent(mut r, 0, recovery.INITIAL, 0, 1200, true, true, false, false, None)
+    list.push(mut rg, codec.AckRange(smallest: 0, largest: 0))
+    recovery.on_ack(
+        mut r,
+        mut acked,
+        mut lost,
+        20 * MS,
+        recovery.INITIAL,
+        rg,
+        0xffffffffffffffffu64,
+        None,
+    )
+    assert(recovery.min_rtt(r) == 20 * MS && recovery.smoothed_rtt(r) == 20 * MS)
+    recovery.on_sent(mut r, 30 * MS, recovery.HANDSHAKE, 0, 1200, true, true, false, false, None)
+    list.clear(mut acked)
+    list.clear(mut lost)
+    recovery.on_ack(
+        mut r,
+        mut acked,
+        mut lost,
+        70 * MS,
+        recovery.HANDSHAKE,
+        rg,
+        0xffffffffffffffffu64,
+        None,
+    )
+    assert(recovery.min_rtt(r) == 20 * MS && recovery.smoothed_rtt(r) == 22500000)
+    let mut r_hi = recovery.new(Reno, 1200, false)
+    let hi_t = 0xffffffffffffffffu64 - 5 * MS
+    recovery.on_sent(mut r_hi, 0, recovery.INITIAL, 0, 1200, true, true, false, false, None)
+    list.clear(mut acked)
+    list.clear(mut lost)
+    recovery.on_ack(
+        mut r_hi,
+        mut acked,
+        mut lost,
+        0xffffffffffffffffu64,
+        recovery.INITIAL,
+        rg,
+        0xffffffffffffffffu64,
+        None,
+    )
+    assert(recovery.smoothed_rtt(r_hi) == 0xffffffffffffffffu64)
+    recovery.on_sent(mut r_hi, hi_t, recovery.APPLICATION, 1, 1200, true, true, false, false, None)
+    recovery.on_sent(mut r_hi, hi_t, recovery.APPLICATION, 2, 1200, true, true, false, false, None)
+    let mut rg2: List[codec.AckRange] = list.new()
+    list.push(mut rg2, codec.AckRange(smallest: 2, largest: 2))
+    list.clear(mut acked)
+    list.clear(mut lost)
+    recovery.on_ack(
+        mut r_hi,
+        mut acked,
+        mut lost,
+        0xffffffffffffffffu64,
+        recovery.APPLICATION,
+        rg2,
+        0,
+        None,
+    )
+    let _ = recovery.pto(r_hi)
+    let _ = recovery.on_timeout(mut r_hi, mut lost, 0xffffffffffffffffu64)
+    let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        cert_pin(old_digest()),
+        None,
+        stream_transport(64 * KIB, 16 * KIB, 64 * KIB),
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut out: List[quic.Output] = list.with_capacity(65)
+    let mut now = 10 * MS
+    let mut dropped_done = false
+    let mut srv_handle: Option[quic.ConnectionHandle] = None
+    for _ in 0u64 .. 8 {
+        let _ = pump(mut client, mut server, CLIENT_ADDR, now, mut wire, mut out, mut at_server)
+        now += 10 * MS
+        list.clear(mut wire)
+        list.clear(mut out)
+        let _ = quic.poll(mut server, mut wire, mut out, now)
+        let mut sent = 0u64
+        for o in out {
+            if let Transmit(at: at, len: len, ..) = o {
+                sent += 1
+                if !dropped_done && (wire[at] & 0x80) == 0 {
+                    dropped_done = true
+                } else {
+                    quic.receive_datagram(
+                        mut client,
+                        mut at_client,
+                        now,
+                        SERVER_ADDR,
+                        0,
+                        mut wire,
+                        at,
+                        len,
+                    )
+                }
+            }
+        }
+        quic.committed(mut server, now, sent)
+        for ev in at_server {
+            if let Connected(c: sh, ..) = ev {
+                srv_handle = Some(sh)
+            }
+        }
+        if dropped_done && option.is_some(srv_handle) {
+            break
+        }
+        now += 10 * MS
+    }
+    let Some(s) = srv_handle else {
+        fail("server did not complete handshake")
+    }
+    assert(dropped_done)
+    let sid = result.unwrap(quic.open(mut client, c, true))
+    assert(result.unwrap(quic.write(mut client, c, sid, b"ping", true)) == 4)
+    now += 10 * MS
+    let _ = pump(mut client, mut server, CLIENT_ADDR, now, mut wire, mut out, mut at_server)
+    let mut bad_ack: Bytes = list.with_capacity(32)
+    let mut a_ranges: List[codec.AckRange] = list.new()
+    list.push(mut a_ranges, codec.AckRange(smallest: 0, largest: 0))
+    result.unwrap(codec.write_ack_ranges(mut bad_ack, codec.MAX_VARINT, a_ranges, None, 32))
+    result.unwrap(quic.send_frames(mut server, s, bad_ack))
+    now += 10 * MS
+    let _ = pump(mut server, mut client, SERVER_ADDR, now, mut wire, mut out, mut at_client)
+    assert(result.unwrap(quic.write(mut server, s, sid, b"pong", true)) == 4)
+    settle(mut client, mut server, now + 10 * MS, mut at_server, mut at_client)
+    let mut reply: Bytes = list.with_capacity(16)
+    assert(result.unwrap(quic.read(mut client, c, sid, mut reply)))
+    assert(reply == b"pong")
+}
+
+fn fz_ecn_code(e: recovery.Ecn) -> u8 noalloc {
+    match e {
+        Testing => 0,
+        Capable => 1,
+        Failed => 2,
+    }
+}
+
+fn fz_check_ecn_oracle(mut rng: u64) {
+    let mut acked: List[u64] = list.new()
+    let mut lost: List[u64] = list.new()
+    let mut rg: List[codec.AckRange] = list.new()
+    let mut r_ce = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r_ce, 0)
+    recovery.on_sent(mut r_ce, 0, recovery.APPLICATION, 0, 1200, true, true, true, false, None)
+    list.push(mut rg, codec.AckRange(smallest: 0, largest: 0))
+    recovery.on_ack(
+        mut r_ce,
+        mut acked,
+        mut lost,
+        10 * MS,
+        recovery.APPLICATION,
+        rg,
+        0,
+        Some(codec.EcnCounts(ect0: 1, ect1: 0, ce: 2)),
+    )
+    assert(fz_ecn_code(recovery.ecn_state(r_ce)) == 1)
+    recovery.on_sent(
+        mut r_ce,
+        20 * MS,
+        recovery.APPLICATION,
+        1,
+        1200,
+        true,
+        true,
+        true,
+        false,
+        None,
+    )
+    rg[0] = codec.AckRange(smallest: 1, largest: 1)
+    recovery.on_ack(
+        mut r_ce,
+        mut acked,
+        mut lost,
+        30 * MS,
+        recovery.APPLICATION,
+        rg,
+        0,
+        Some(codec.EcnCounts(ect0: 5, ect1: 0, ce: 0)),
+    )
+    assert(fz_ecn_code(recovery.ecn_state(r_ce)) == 2 && recovery.ecn_mark(r_ce) == 0)
+    let mut r_ect0 = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r_ect0, 0)
+    recovery.on_sent(mut r_ect0, 0, recovery.APPLICATION, 0, 1200, true, true, true, false, None)
+    rg[0] = codec.AckRange(smallest: 0, largest: 0)
+    recovery.on_ack(
+        mut r_ect0,
+        mut acked,
+        mut lost,
+        10 * MS,
+        recovery.APPLICATION,
+        rg,
+        0,
+        Some(codec.EcnCounts(ect0: 5, ect1: 0, ce: 0)),
+    )
+    assert(fz_ecn_code(recovery.ecn_state(r_ect0)) == 1)
+    recovery.on_sent(
+        mut r_ect0,
+        20 * MS,
+        recovery.APPLICATION,
+        1,
+        1200,
+        true,
+        true,
+        true,
+        false,
+        None,
+    )
+    rg[0] = codec.AckRange(smallest: 1, largest: 1)
+    recovery.on_ack(
+        mut r_ect0,
+        mut acked,
+        mut lost,
+        30 * MS,
+        recovery.APPLICATION,
+        rg,
+        0,
+        Some(codec.EcnCounts(ect0: 4, ect1: 0, ce: 3)),
+    )
+    assert(fz_ecn_code(recovery.ecn_state(r_ect0)) == 2 && recovery.ecn_mark(r_ect0) == 0)
+    let mut r_ov = recovery.new(Reno, 1200, true)
+    recovery.confirm(mut r_ov, 0)
+    recovery.on_sent(mut r_ov, 0, recovery.INITIAL, 0, 1200, true, true, true, false, None)
+    rg[0] = codec.AckRange(smallest: 0, largest: 0)
+    recovery.on_ack(
+        mut r_ov,
+        mut acked,
+        mut lost,
+        10 * MS,
+        recovery.INITIAL,
+        rg,
+        0,
+        Some(codec.EcnCounts(ect0: 0xffffffffffffffffu64, ect1: 0, ce: 0xffffffffffffffffu64)),
+    )
+    assert(fz_ecn_code(recovery.ecn_state(r_ov)) == 1)
+    recovery.discard(mut r_ov, 20 * MS, recovery.INITIAL)
+    recovery.on_sent(mut r_ov, 30 * MS, recovery.INITIAL, 1, 1200, true, true, true, false, None)
+    rg[0] = codec.AckRange(smallest: 1, largest: 1)
+    recovery.on_ack(
+        mut r_ov,
+        mut acked,
+        mut lost,
+        40 * MS,
+        recovery.INITIAL,
+        rg,
+        0,
+        Some(codec.EcnCounts(ect0: 1, ect1: 0, ce: 0)),
+    )
+    assert(fz_ecn_code(recovery.ecn_state(r_ov)) == 1)
+    for _ in 0u64 .. 300 {
+        let mut r = recovery.new(Reno, 1200, true)
+        recovery.confirm(mut r, 0)
+        let mut o_state = 0u8
+        let mut o_ect0 = 0u64
+        let mut o_ce = 0u64
+        let mut pn = 0u64
+        let mut now = 0u64
+        for _ in 0u64 .. 16 {
+            let batch = 1 + fz_range(mut rng, 4)
+            let start_pn = pn
+            let mut marked = 0u64
+            for _ in 0u64 .. batch {
+                let ect = o_state != 2 && fz_range(mut rng, 5) != 0
+                recovery.on_sent(
+                    mut r,
+                    now,
+                    recovery.APPLICATION,
+                    pn,
+                    1200,
+                    true,
+                    true,
+                    ect,
+                    false,
+                    None,
+                )
+                if ect {
+                    marked += 1
+                }
+                pn += 1
+            }
+            now += 20 * MS
+            let ecn: Option[codec.EcnCounts] = match fz_range(mut rng, 9) {
+                0 => None,
+                1 => Some(codec.EcnCounts(ect0: o_ect0 + marked, ect1: 1, ce: o_ce)),
+                2 => Some(codec.EcnCounts(
+                    ect0: o_ect0 + marked + 2,
+                    ect1: 0,
+                    ce: int.saturating_sub(o_ce, 1),
+                )),
+                3 => Some(codec.EcnCounts(
+                    ect0: int.saturating_sub(o_ect0, 1),
+                    ect1: 0,
+                    ce: o_ce + marked + 2,
+                )),
+                4 => Some(codec.EcnCounts(
+                    ect0: o_ect0 + int.saturating_sub(marked, 1),
+                    ect1: 0,
+                    ce: o_ce,
+                )),
+                5 => Some(codec.EcnCounts(ect0: o_ect0, ect1: 0, ce: o_ce + marked + 1)),
+                _ => Some(codec.EcnCounts(ect0: o_ect0 + marked, ect1: 0, ce: o_ce)),
+            }
+            rg[0] = codec.AckRange(smallest: start_pn, largest: pn - 1)
+            list.clear(mut acked)
+            list.clear(mut lost)
+            recovery.on_ack(mut r, mut acked, mut lost, now, recovery.APPLICATION, rg, 0, ecn)
+            if o_state != 2 {
+                match ecn {
+                    None => {
+                        if marked != 0 {
+                            o_state = 2
+                        }
+                    },
+                    Some(c) => {
+                        if c.ect1 != 0 || c.ect0 < o_ect0 || c.ce < o_ce {
+                            o_state = 2
+                        } else {
+                            let d0 = c.ect0 - o_ect0
+                            let dce = c.ce - o_ce
+                            if int.saturating_add(d0, dce) < marked {
+                                o_state = 2
+                            } else {
+                                o_ect0 = c.ect0
+                                if marked != 0 {
+                                    o_state = 1
+                                }
+                                if dce > 0 {
+                                    o_ce = c.ce
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            assert(fz_ecn_code(recovery.ecn_state(r)) == o_state)
+            let want_mark: u8 = if o_state == 2 {
+                0
+            } else {
+                2
+            }
+            assert(recovery.ecn_mark(r) == want_mark)
+        }
+    }
+}
+
+/// bug: Loss recovery leaks or double-counts bytes_in_flight, traps on huge unconfirmed
+/// ACK delays or near-u64::MAX timestamps, or lets rolled-back ECT(0)/CE counts pass ECN validation.
+/// oracle: Independent RFC 9002 conservation/RTT oracle across Reno/Cubic/Bbr2, live unconfirmed
+/// MAX_VARINT ACK-delay test, and RFC 9000 §13.4.2.1 ECN oracle over 300+ multi-step sequences.
+@test
+fn loss_recovery_and_ecn_fuzz_oracle() -> Result[(), ()] {
+    let mut rng = 0x9002ec4f1a2b3c4du64
+    fz_check_recovery_conservation(mut rng)
+    fz_check_unconfirmed_max_delay_e2e()
+    fz_check_ecn_oracle(mut rng)
+    Ok(())
+}

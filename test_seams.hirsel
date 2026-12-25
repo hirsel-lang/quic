@@ -342,3 +342,35 @@ pub fn receive_pool(e: Endpoint, c: ConnectionHandle) -> Option[(u64, u64)] {
     }
     None
 }
+
+pub opaque type PacketSpaceOracle {
+    space: Space
+}
+
+pub fn packet_space_oracle(ranges: u64) -> Result[PacketSpaceOracle, Capacity] {
+    Ok(PacketSpaceOracle(space: new_space(ranges)?))
+}
+
+pub fn space_record_sent(mut s: PacketSpaceOracle, number: u64) {
+    record_sent(mut s.space, number)
+}
+
+pub fn space_valid_ack(s: PacketSpaceOracle, ranges: List[codec.AckRange]) -> bool noalloc {
+    valid_ack(s.space, ranges)
+}
+
+pub fn space_record_received(mut s: PacketSpaceOracle, number: u64) {
+    record_received(mut s.space, number)
+}
+
+pub fn space_is_received(s: PacketSpaceOracle, number: u64) -> bool noalloc {
+    number < s.space.discard_before || covers(s.space.received, number, number)
+}
+
+pub fn space_received_ranges(s: PacketSpaceOracle) -> List[codec.AckRange] {
+    clone(s.space.received)
+}
+
+pub fn space_discard_before(s: PacketSpaceOracle) -> u64 noalloc {
+    s.space.discard_before
+}

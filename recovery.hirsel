@@ -66,7 +66,7 @@ type Track {
     last_number: Option[u64],
     eliciting: u64,
     ce: u64,
-    ect_reported: u64
+    ect0: u64
 }
 
 type Phase = SlowStart | Css(rounds: u64, baseline: u64) | Done
@@ -141,7 +141,7 @@ fn new_track() -> Track {
         last_number: None,
         eliciting: 0,
         ce: 0,
-        ect_reported: 0,
+        ect0: 0,
     )
 }
 
@@ -415,7 +415,10 @@ pub fn ecn_mark(r: Recovery) -> u8 noalloc {
 
 /// RFC 9002 §6.2.1's probe timeout with max_ack_delay and without backoff.
 pub fn pto(r: Recovery) -> u64 noalloc {
-    r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY) + r.max_ack_delay
+    int.saturating_add(
+        int.saturating_add(r.smoothed_rtt, order.max(int.saturating_mul(4, r.rttvar), GRANULARITY)),
+        r.max_ack_delay,
+    )
 }
 
 /// CUBIC's W_max in bytes and K in milliseconds (RFC 9438 §4.2).
@@ -595,8 +598,7 @@ pub fn on_ack(
             // ECN counts are cumulative across paths, even when the
             // acknowledgement cannot signal congestion on this path.
             if let Some(counts) = ecn {
-                let reported = counts.ect0 + counts.ce
-                r.tracks[space].ect_reported = order.max(r.tracks[space].ect_reported, reported)
+                r.tracks[space].ect0 = order.max(r.tracks[space].ect0, counts.ect0)
                 r.tracks[space].ce = order.max(r.tracks[space].ce, counts.ce)
             }
         }
@@ -620,7 +622,7 @@ pub fn on_ack(
     let last = r.newly_buf[newly_len - 1]
     let mut sampled = false
     if last.number == largest && eliciting {
-        r.latest_rtt = now - last.time
+        r.latest_rtt = int.saturating_sub(now, last.time)
         update_rtt(mut r, now, delay)
         sampled = true
     }
@@ -662,7 +664,9 @@ fn losses_on_ack(mut r: Recovery, mut lost: List[u64], now: u64, space: u64) {
 fn update_rtt(mut r: Recovery, now: u64, delay: u64) noalloc {
     if let None = r.first_sample {
         r.min_rtt = r.latest_rtt
-        let first = if !r.confirmed && r.latest_rtt >= int.saturating_add(delay, GRANULARITY) {
+        let first = if !r.confirmed
+            && r.latest_rtt >= GRANULARITY
+            && r.latest_rtt - GRANULARITY >= delay {
             r.latest_rtt - delay
         } else {
             r.latest_rtt
@@ -678,7 +682,7 @@ fn update_rtt(mut r: Recovery, now: u64, delay: u64) noalloc {
         ack_delay = order.min(ack_delay, r.max_ack_delay)
     }
     let mut adjusted = r.latest_rtt
-    if r.latest_rtt >= r.min_rtt + ack_delay {
+    if r.latest_rtt >= r.min_rtt && r.latest_rtt - r.min_rtt >= ack_delay {
         adjusted = r.latest_rtt - ack_delay
     }
     let diff = if r.smoothed_rtt > adjusted {
@@ -686,8 +690,11 @@ fn update_rtt(mut r: Recovery, now: u64, delay: u64) noalloc {
     } else {
         adjusted - r.smoothed_rtt
     }
-    r.rttvar = (3 * r.rttvar + diff) / 4
-    r.smoothed_rtt = (7 * r.smoothed_rtt + adjusted) / 8
+    r.rttvar = 3 * (r.rttvar / 4) + diff / 4 + (3 * (r.rttvar % 4) + diff % 4) / 4
+    r
+        .smoothed_rtt = 7 * (r.smoothed_rtt / 8)
+        + adjusted / 8
+        + (7 * (r.smoothed_rtt % 8) + adjusted % 8) / 8
 }
 
 fn peer_validated(r: Recovery) -> bool noalloc {
@@ -701,7 +708,7 @@ fn detect_lost(mut r: Recovery, now: u64, space: u64) {
     let Some(largest) = r.tracks[space].largest else {
         return
     }
-    let delay = order.max(9 * order.max(r.latest_rtt, r.smoothed_rtt) / 8, GRANULARITY)
+    let delay = order.max(mul_div(9, order.max(r.latest_rtt, r.smoothed_rtt), 8), GRANULARITY)
     let sent_len = list.len(r.tracks[space].sent)
     let mut next = sent_len
     let mut write = r.tracks[space].first
@@ -712,8 +719,8 @@ fn detect_lost(mut r: Recovery, now: u64, space: u64) {
             next = i
             break
         }
-        let due = r.tracks[space].sent[i].time + delay
-        if due <= now || largest >= number + PACKET_THRESHOLD {
+        let due = int.saturating_add(r.tracks[space].sent[i].time, delay)
+        if due <= now || largest >= int.saturating_add(number, PACKET_THRESHOLD) {
             list.push(mut r.lost_buf, r.tracks[space].sent[i])
         } else {
             loss_time = Some(
@@ -779,8 +786,16 @@ fn on_lost(mut r: Recovery, now: u64) {
     let Some(first) = r.first_sample else {
         return
     }
-    let duration = (r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY) + r.max_ack_delay)
-        * PERSISTENT_THRESHOLD
+    let duration = int.saturating_mul(
+        int.saturating_add(
+            int.saturating_add(
+                r.smoothed_rtt,
+                order.max(int.saturating_mul(4, r.rttvar), GRANULARITY),
+            ),
+            r.max_ack_delay,
+        ),
+        PERSISTENT_THRESHOLD,
+    )
     let mut previous: Option[u64] = None
     let mut start: Option[(u64, bool)] = None
     for i in 0u64 .. list.len(r.lost_buf) {
@@ -881,22 +896,24 @@ fn process_ecn(
         }
         return 0
     }
-    let reported = counts.ect0 + counts.ce
-    if counts.ect1 != 0
-        || reported < r.tracks[space].ect_reported
-        || reported - r.tracks[space].ect_reported < marked {
+    if counts.ect1 != 0 || counts.ect0 < r.tracks[space].ect0 || counts.ce < r.tracks[space].ce {
         r.ecn = Failed
         return 0
     }
-    r.tracks[space].ect_reported = reported
+    let ect0_delta = counts.ect0 - r.tracks[space].ect0
+    let ce_delta = counts.ce - r.tracks[space].ce
+    if int.saturating_add(ect0_delta, ce_delta) < marked {
+        r.ecn = Failed
+        return 0
+    }
+    r.tracks[space].ect0 = counts.ect0
     if marked != 0 {
         r.ecn = Capable
     }
-    if counts.ce > r.tracks[space].ce {
-        let delta = counts.ce - r.tracks[space].ce
+    if ce_delta > 0 {
         r.tracks[space].ce = counts.ce
         congestion_event(mut r, now, largest_time)
-        return delta
+        return ce_delta
     }
     0
 }
@@ -1191,7 +1208,10 @@ fn probe_wait(r: Recovery, base: u64) -> u64 noalloc {
 
 /// A.8 GetPtoTimeAndSpace.
 fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] noalloc {
-    let base = r.smoothed_rtt + order.max(4 * r.rttvar, GRANULARITY)
+    let base = int.saturating_add(
+        r.smoothed_rtt,
+        order.max(int.saturating_mul(4, r.rttvar), GRANULARITY),
+    )
     if !any_eliciting(r) {
         let space = if r.handshake_keys {
             HANDSHAKE
@@ -1287,7 +1307,8 @@ pub fn discard(mut r: Recovery, now: u64, space: u64) noalloc {
     r.tracks[space].last_eliciting = None
     r.tracks[space].last_number = None
     r.tracks[space].eliciting = 0
-    r.tracks[space].ect_reported = 0
+    r.tracks[space].ce = 0
+    r.tracks[space].ect0 = 0
     r.pto_count = 0
     set_timer(mut r, now)
 }

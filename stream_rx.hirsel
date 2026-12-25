@@ -79,6 +79,9 @@ fn receive_stream(
     frame: u64,
     mut events: List[Event],
 ) -> Result[Option[DropReason], ConnectionFailure] {
+    if uni(id) && local_stream(st, id) {
+        return Error(Wire(0x05, frame))
+    }
     let Some(i) = peer_stream(mut st, id, frame, handle, mut events)? else {
         return Ok(None)
     }
@@ -167,6 +170,9 @@ fn receive_reset(
     frame: u64,
     mut events: List[Event],
 ) -> Result[(), ConnectionFailure] {
+    if uni(id) && local_stream(st, id) {
+        return Error(Wire(0x05, frame))
+    }
     let Some(i) = peer_stream(mut st, id, frame, handle, mut events)? else {
         return Ok(())
     }
@@ -261,6 +267,9 @@ fn receive_stop(
     code: u64,
     mut events: List[Event],
 ) -> Result[(), ConnectionFailure] {
+    if uni(id) && !local_stream(st, id) {
+        return Error(Wire(0x05, 0x05))
+    }
     let Some(i) = peer_stream(mut st, id, 0x05, handle, mut events)? else {
         return Ok(())
     }
@@ -302,6 +311,9 @@ fn receive_max_stream_data(
     limit: u64,
     mut events: List[Event],
 ) -> Result[(), ConnectionFailure] {
+    if uni(id) && !local_stream(st, id) {
+        return Error(Wire(0x05, 0x11))
+    }
     let Some(i) = peer_stream(mut st, id, 0x11, handle, mut events)? else {
         return Ok(())
     }
@@ -317,6 +329,19 @@ fn receive_max_stream_data(
     if raised {
         wake_writers(mut st, handle, mut events)
     }
+    Ok(())
+}
+
+fn receive_stream_data_blocked(
+    mut st: Streams,
+    handle: ConnectionHandle,
+    id: u64,
+    mut events: List[Event],
+) -> Result[(), ConnectionFailure] {
+    if uni(id) && local_stream(st, id) {
+        return Error(Wire(0x05, 0x15))
+    }
+    let _ = peer_stream(mut st, id, 0x15, handle, mut events)?
     Ok(())
 }
 
@@ -384,6 +409,10 @@ fn stream_frame(
         },
         MaxStreams(bidi: bidi, limit: limit) => {
             receive_max_streams(mut st, bidi, limit)
+            Ok(None)
+        },
+        StreamDataBlocked(stream: id, ..) => {
+            receive_stream_data_blocked(mut st, handle, id, mut events)?
             Ok(None)
         },
         Datagram(data: data, ..) => {
