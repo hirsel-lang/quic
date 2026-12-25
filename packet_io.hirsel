@@ -128,11 +128,11 @@ fn header_size(
         return short_header_size(list.len(dest))
     }
     let token_field = if kind == Initial {
-        varint_width(list.len(token)) + list.len(token)
+        codec.varint_len(list.len(token)) + list.len(token)
     } else {
         0u64
     }
-    7 + list.len(dest) + list.len(source) + token_field + varint_width(limit) + 4
+    7 + list.len(dest) + list.len(source) + token_field + codec.varint_len(limit) + 4
 }
 
 /// The frame bytes one packet of at most `limit` bytes holds: the limit less its header

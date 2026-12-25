@@ -28,7 +28,7 @@ fn claimable(c: SendCredit, id: u64, s: Send) -> u64 noalloc {
     let open = headroom(c.free, c.kept)
     let begun = order.min(c.free, headroom(c.kept / 8, s.next))
     if open < c.least {
-        let turn = headroom(c.least, 3 + varint_width(id) + varint_width(s.next))
+        let turn = headroom(c.least, 3 + codec.varint_len(id) + codec.varint_len(s.next))
         if open < order.min(turn, headroom(s.written, s.next)) {
             return begun
         }

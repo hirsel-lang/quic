@@ -86,9 +86,7 @@ fn exact(r: Reader) -> Result[(), Error] noalloc {
 }
 
 fn bytes_at(data: Bytes, r: Reader) -> Bytes {
-    let mut out: Bytes = list.with_capacity(remaining(r))
-    list.append(mut out, list.slice(data, r.at, r.end))
-    take out
+    clone(list.slice(data, r.at, r.end))
 }
 
 fn push_uint(mut out: Bytes, n: u64, width: u64) {

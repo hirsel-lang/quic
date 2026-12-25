@@ -9,7 +9,7 @@ const DATAGRAM_COST: u64 = 2 * 2 * bytes[QueuedDatagram]
 
 /// Whether a DATAGRAM frame of type 0x31 with a `len`-byte payload fits in `room` bytes.
 pub fn datagram_payload_fits(room: u64, len: u64) -> bool noalloc {
-    len < room && room - len >= 1 + varint_width(len)
+    len < room && room - len >= 1 + codec.varint_len(len)
 }
 
 /// Largest complete DATAGRAM frame in a short-header packet at the base path MTU.

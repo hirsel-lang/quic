@@ -297,7 +297,7 @@ fn end_turn(mut st: Streams, i: u64, n: u64, charge: u64, rest: Option[Waiter]) 
 
 /// What stream `id` can put in one packet, past the frame's own 3 bytes and its varints.
 fn packet_turn(packet_room: u64, id: u64, written: u64) -> u64 noalloc {
-    headroom(packet_room, 3 + varint_width(id) + varint_width(written))
+    headroom(packet_room, 3 + codec.varint_len(id) + codec.varint_len(written))
 }
 
 /// What `w` gets of the memory, or None if it isn't enough to be worth its turn. A turn is whole
