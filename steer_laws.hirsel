@@ -619,10 +619,7 @@ fn steer_units_keep_owner_through_drain(
             first,
             rebound,
         )
-        list.push(
-            mut units,
-            result.unwrap(task.spawn_unit(tasks, bytes 4194304, take plan, native_member)),
-        )
+        list.push(mut units, task.spawn_unit(tasks, bytes 4194304, take plan, native_member))
     }
     for i in 0u64 .. 2 {
         native_exchange(clock, until, server, i, mut initial, mut spare)
