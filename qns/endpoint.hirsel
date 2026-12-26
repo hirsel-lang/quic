@@ -550,6 +550,87 @@ fn bind(n: Net, out: Stdout, port: u16) -> UdpSocket waits {
     }
 }
 
+type Reply {
+    c: quic.ConnectionHandle,
+    s: quic.StreamId,
+    request: Bytes,
+    ready: bool,
+    file: Option[HostFile],
+    remaining: u64,
+    pending: Option[quic.PayloadSlice]
+}
+
+fn reply_for(mut replies: List[Reply], c: quic.ConnectionHandle, s: quic.StreamId) -> u64 {
+    for i in 0u64 .. list.len(replies) {
+        if replies[i].c == c && replies[i].s == s {
+            return i
+        }
+    }
+    list.push(
+        mut replies,
+        Reply(c: c, s: s, request: b"", ready: false, file: None, remaining: 0, pending: None),
+    )
+    list.len(replies) - 1
+}
+
+fn open_reply(mut reply: Reply, www: Dir, out: Stdout) waits {
+    reply.ready = true
+    let Some(name) = requested(reply.request) else {
+        say(out, "bad request")
+        return
+    }
+    let Ok(take source) = std.file.open(www, name, Read) else {
+        say(out, "no such file")
+        return
+    }
+    let mut file = take source
+    let Ok(info) = std.file.stat(mut file) else {
+        say(out, "cannot stat file")
+        return
+    }
+    reply.remaining = info.size
+    reply.file = Some(take file)
+}
+
+fn send_reply(mut e: quic.Endpoint, mut reply: Reply) -> bool waits {
+    if reply.remaining == 0 {
+        let _ = quic.write(mut e, reply.c, reply.s, b"", true)
+        return true
+    }
+    let piece = if let Some(take pending) = replace(mut reply.pending, None) {
+        take pending
+    } else {
+        let mut buf: Bytes = list.with_capacity(order.min(CHUNK, reply.remaining))
+        let got = if let Some(mut file) = reply.file {
+            std.file.read_into(mut file, mut buf)
+        } else {
+            fail("missing response file")
+        }
+        if !result.is_ok(got) || list.is_empty(buf) || list.len(buf) > reply.remaining {
+            let _ = quic.reset(mut e, reply.c, reply.s, 1, 0)
+            return true
+        }
+        quic.payload_whole(shared.new(take buf))
+    }
+    let size = quic.payload_len(piece)
+    let Ok(
+        written,
+    ) = quic.write_shared_prefix(
+        mut e,
+        reply.c,
+        reply.s,
+        quic.payload_share(piece),
+        size == reply.remaining,
+    ) else {
+        return true
+    }
+    reply.remaining -= written
+    if written < size {
+        reply.pending = quic.payload_trim_front(take piece, written)
+    }
+    reply.remaining == 0
+}
+
 fn serve(
     n: Net,
     clock: Clock,
@@ -597,7 +678,7 @@ fn serve(
         result.unwrap(quic.set_preferred_address(mut e, address))
     }
     say(out, "listening 443")
-    let mut exchanges: List[Exchange] = list.new()
+    let mut replies: List[Reply] = list.new()
     let mut events: List[quic.Event] = list.new()
     let mut buf: Bytes = list.with_capacity(CHUNK)
     while true {
@@ -619,65 +700,21 @@ fn serve(
                     let _ = group(mut trace, c)
                     say(out, "connected")
                 },
-                Opened(c: c, s: s, ..) => {
-                    if find(exchanges, c, s) == None {
-                        list.push(
-                            mut exchanges,
-                            Exchange(
-                                c: c,
-                                s: Some(s),
-                                name: "",
-                                request: b"",
-                                body: b"",
-                                sent: 0,
-                                writing: false,
-                                done: false,
-                                received: false,
-                            ),
-                        )
-                    }
-                },
                 Readable(c: c, s: s, ..) => {
-                    if find(exchanges, c, s) == None {
-                        list.push(
-                            mut exchanges,
-                            Exchange(
-                                c: c,
-                                s: Some(s),
-                                name: "",
-                                request: b"",
-                                body: b"",
-                                sent: 0,
-                                writing: false,
-                                done: false,
-                                received: false,
-                            ),
-                        )
-                    }
-                    let i = option.unwrap(find(exchanges, c, s))
-                    if exchanges[i].received {
+                    let i = reply_for(mut replies, c, s)
+                    if replies[i].ready {
                         continue
                     }
-                    if let Ok(true) = read_all(mut e, c, s, mut buf, mut exchanges[i].request) {
-                        match requested(exchanges[i].request) {
-                            Some(name) => {
-                                match std.file.read(www, mut exchanges[i].body, name) {
-                                    Ok(()) => {},
-                                    Error(_) => say(out, "no such file"),
-                                }
-                            },
-                            None => say(out, "bad request"),
-                        }
-                        exchanges[i].received = true
-                        exchanges[i].writing = true
+                    if let Ok(true) = read_all(mut e, c, s, mut buf, mut replies[i].request) {
+                        open_reply(mut replies[i], www, out)
                     }
                 },
                 Closed(c, _) => {
-                    let mut i = list.len(exchanges)
+                    let mut i = list.len(replies)
                     while i > 0 {
                         i -= 1
-                        if exchanges[i].c == c {
-                            let _ = list.swap_remove(mut exchanges, i)
+                        if replies[i].c == c {
+                            let _ = list.swap_remove(mut replies, i)
                         }
                     }
                 },
@@ -689,12 +726,11 @@ fn serve(
         for c in conns {
             drain_qlog(mut trace, mut e, c)
         }
-        write_pending(mut e, mut exchanges)
-        let mut i = list.len(exchanges)
+        let mut i = list.len(replies)
         while i > 0 {
             i -= 1
-            if exchanges[i].done {
-                let _ = list.swap_remove(mut exchanges, i)
+            if replies[i].ready && send_reply(mut e, mut replies[i]) {
+                let _ = list.swap_remove(mut replies, i)
             }
         }
     }
