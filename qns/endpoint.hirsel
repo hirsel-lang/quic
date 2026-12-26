@@ -560,6 +560,7 @@ fn serve(
     qlog: Dir,
     testcase: String,
     count: u64,
+    tracing: bool,
 ) -> Result[(), Exit] waits {
     let id = identity(hq, count)
     let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
@@ -582,8 +583,12 @@ fn serve(
         )
         result.unwrap(quic.set_ticket_keys(mut e, take keys))
     }
-    result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
-    let mut trace = open_trace(qlog, "server", host.mono_ns(clock))
+    let mut trace = if tracing {
+        result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
+        open_trace(qlog, "server", host.mono_ns(clock))
+    } else {
+        Trace(file: None, base: 0, conns: list.new())
+    }
     let mut socket = bind(n, out, 443)
     let mut preferred: Option[UdpSocket] = None
     if testcase == "connectionmigration" {
@@ -610,7 +615,7 @@ fn serve(
         }
         for event in events {
             match event {
-                Connected(c: c, ..) => {
+                Connected(c: c, ..) if tracing => {
                     let _ = group(mut trace, c)
                     say(out, "connected")
                 },
@@ -962,10 +967,16 @@ pub fn main(
     qlog: Dir,
 ) -> Result[(), Exit] waits {
     let role = argument(a, 0)
+    if role == "fixtures" {
+        return fixtures(www)
+    }
     let testcase = argument(a, 1)
-    if role == "server" {
+    if role == "bench" {
+        return bench(a, n, clock, r, out, testcase)
+    }
+    if role == "server" || role == "bench-server" {
         let count: u64 = result.unwrap(int.parse(argument(a, 2)))
-        return serve(n, clock, r, out, www, hq, qlog, testcase, count)
+        return serve(n, clock, r, out, www, hq, qlog, testcase, count, role == "server")
     }
     client(a, n, clock, r, out, downloads, qlog, testcase)
 }

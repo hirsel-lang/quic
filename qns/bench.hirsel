@@ -1,0 +1,260 @@
+const MIB: u64 = 1048576
+
+type Fixture {
+    name: String,
+    data: Bytes
+}
+
+fn fixture(id: u64, size: u64) -> Fixture {
+    let mut data: Bytes = list.with_capacity(size)
+    for i in 0u64 .. size {
+        list.push(mut data, int.narrow((i * 31 + (i >> 8) * 17 + (i >> 16) + id * 47) & 255))
+    }
+    Fixture(name: "file\(id)", data: take data)
+}
+
+fn workload(kind: String) -> List[Fixture] {
+    let mut files: List[Fixture] = list.new()
+    if kind == "bulk" {
+        list.push(mut files, fixture(0, 8 * MIB))
+    } else if kind == "loss" {
+        list.push(mut files, fixture(1, 2 * MIB))
+    } else if kind == "streams" {
+        list.push(mut files, fixture(2, 4 * MIB))
+        for i in 3u64 .. 10 {
+            list.push(mut files, fixture(i, 1024))
+        }
+    } else if kind == "parity" {
+        let mut id = 10u64
+        for size in [0u64, 1u64, CHUNK - 1, CHUNK, CHUNK + 1, STREAM_WINDOW + 1, 2u64 * MIB + 7] {
+            list.push(mut files, fixture(id, size))
+            id += 1
+        }
+    } else if kind == "handshake" || kind == "zerortt" || kind == "solo" {
+        list.push(mut files, fixture(3, 1024))
+    } else {
+        fail("unknown benchmark workload")
+    }
+    take files
+}
+
+fn fixtures(www: Dir) -> Result[(), Exit] waits {
+    for kind in ["bulk", "loss", "streams", "parity"] {
+        let files = workload(kind)
+        for f in files {
+            result.unwrap(std.file.write(www, f.name, f.data))
+        }
+    }
+    Ok(())
+}
+
+fn confirm_early(mut e: quic.Endpoint, c: quic.ConnectionHandle, len: u64) {
+    let batch = result.unwrap(quic.take_qlog(mut e, c))
+    assert(batch.dropped == 0)
+    for event in batch.events {
+        if let PacketSent(kind: ZeroRtt, frames: frames, ..) = event {
+            for frame in frames {
+                if let Stream(stream: 0, offset: 0, len: n, fin: true) = frame {
+                    if n == len {
+                        return
+                    }
+                }
+            }
+        }
+    }
+    fail("no complete request in a sent 0-RTT packet")
+}
+
+type Sample {
+    handshake: u64,
+    elapsed: u64,
+    finishes: List[u64],
+    ticket: Option[quic.handshake.ClientSession]
+}
+
+fn trial(
+    n: Net,
+    clock: Clock,
+    r: Random,
+    out: Stdout,
+    pin: String,
+    files: List[Fixture],
+    take ticket: Option[quic.handshake.ClientSession],
+    prime: bool,
+) -> Sample waits {
+    let early = option.is_some(ticket)
+    let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
+    if early {
+        result.unwrap(quic.set_qlog(mut e, Some(256)))
+    }
+    let mut socket = bind(n, out, 0)
+    let mut exchanges: List[Exchange] = list.new()
+    let mut finishes: List[u64] = list.new()
+    for f in files {
+        let mut request = string.from("GET /")
+        string.push(mut request, f.name)
+        string.push(mut request, "\r\n")
+        list.push(
+            mut exchanges,
+            Exchange(
+                c: ConnectionHandle(0),
+                s: None,
+                name: clone(f.name),
+                request: list.with_capacity(list.len(f.data) + 1),
+                body: string.into_bytes(take request),
+                sent: 0,
+                writing: false,
+                done: false,
+                received: false,
+            ),
+        )
+        list.push(mut finishes, 0)
+    }
+    let mut events: List[quic.Event] = list.new()
+    let certs = pins(pin)
+    let config = transport(false)
+    let start = host.mono_ns(clock)
+    let deadline = start + 30 * SECOND
+    let c = result
+        .unwrap(quic.connect_with_policy(
+        mut e,
+        start,
+        std.net.localhost(443),
+        "localhost",
+        take certs,
+        None,
+        take config,
+        None,
+        take ticket,
+        early,
+        quic.handshake.compatibility(),
+    ))
+    for i in 0u64 .. list.len(files) {
+        exchanges[i].c = c
+    }
+    let mut handshake = 0u64
+    let mut sent = start
+    let mut left = list.len(files)
+    let mut end = start
+    while left > 0 {
+        if (early || handshake > 0) && exchanges[0].s == None {
+            if !early {
+                sent = host.mono_ns(clock)
+            }
+            start_requests(mut e, c, mut exchanges)
+            for i in 0u64 .. list.len(files) {
+                assert(exchanges[i].s == Some(StreamId(i * 4)))
+                assert(exchanges[i].done && exchanges[i].sent == list.len(exchanges[i].body))
+            }
+        }
+        assert(host.mono_ns(clock) < deadline)
+        result.unwrap(quic.drive(mut e, clock, mut socket, mut events, deadline))
+        for event in events {
+            match event {
+                Connected(c: rc, ..) => {
+                    handshake = host.mono_ns(clock) - start
+                    assert(c == rc)
+                    let evidence = option.unwrap(quic.peer_evidence(e, c))
+                    assert(evidence.resumed == early && evidence.early_data == early)
+                },
+                Readable(c: rc, s: s, ..) => {
+                    let i = option.unwrap(find(exchanges, rc, s))
+                    if !exchanges[i].received {
+                        let fin = result.unwrap(quic.read(mut e, rc, s, mut exchanges[i].request))
+                        assert(list.len(exchanges[i].request) <= list.len(files[i].data))
+                        if fin {
+                            end = host.mono_ns(clock)
+                            finishes[i] = end - sent
+                            exchanges[i].received = true
+                            left -= 1
+                        }
+                    }
+                },
+                EarlyDataRejected(_) => fail("early data rejected"),
+                Closed(_, reason) => fail(closed_reason(reason)),
+                Reset(..) | Stopped(..) => fail("incomplete stream"),
+                _ => (),
+            }
+        }
+        list.clear(mut events)
+    }
+    assert(handshake > 0)
+    for i in 0u64 .. list.len(files) {
+        assert(exchanges[i].request == files[i].data)
+    }
+    if early {
+        confirm_early(mut e, c, list.len(exchanges[0].body))
+    }
+    let mut saved = quic.take_session_ticket(mut e, c)
+    if prime && !option.is_some(saved) {
+        let until = host.mono_ns(clock) + SECOND
+        while !option.is_some(saved) && host.mono_ns(clock) < until {
+            result.unwrap(quic.drive(mut e, clock, mut socket, mut events, until))
+            saved = quic.take_session_ticket(mut e, c)
+            list.clear(mut events)
+        }
+        assert(option.is_some(saved))
+    }
+    quic.close(mut e, c, 0, b"")
+    let _ = quic.drive(mut e, clock, mut socket, mut events, host.mono_ns(clock))
+    Sample(handshake: handshake, elapsed: end - sent, finishes: take finishes, ticket: take saved)
+}
+
+fn bench(
+    a: Args,
+    n: Net,
+    clock: Clock,
+    r: Random,
+    out: Stdout,
+    kind: String,
+) -> Result[(), Exit] waits {
+    let pin = argument(a, 2)
+    let warmup: u64 = result.unwrap(int.parse(argument(a, 3)))
+    let repeats: u64 = result.unwrap(int.parse(argument(a, 4)))
+    assert(repeats > 0)
+    let files = workload(kind)
+    let solo = workload("solo")
+    let mut total = 0u64
+    for f in files {
+        total += list.len(f.data)
+    }
+    for i in 0u64 .. warmup + repeats {
+        let mut saved: Option[quic.handshake.ClientSession] = None
+        let mut control = 0u64
+        if kind == "zerortt" {
+            let mut first = trial(n, clock, r, out, pin, solo, None, true)
+            saved = replace(mut first.ticket, None)
+        } else if kind == "streams" {
+            control = trial(n, clock, r, out, pin, solo, None, false).elapsed
+        }
+        let sample = trial(n, clock, r, out, pin, files, take saved, false)
+        let mut row = string.from(
+            "{\"workload\":\"\(kind)\",\"index\":\(i),\"warmup\":\(i < warmup),",
+        )
+        string.push(
+            mut row, "\"bytes\":\(total),\"handshake_ns\":\(sample.handshake),\"elapsed_ns\":\(sample.elapsed),",
+        )
+        if kind == "streams" {
+            string.push(mut row, "\"solo_ns\":\(control),")
+        }
+        if kind == "zerortt" {
+            string.push(mut row, "\"accepted_0rtt\":true,")
+        } else if kind == "bulk" || kind == "loss" {
+            let bps = total * 8 * SECOND / sample.elapsed
+            string.push(mut row, "\"goodput_bps\":\(bps),")
+        } else if kind == "handshake" {
+            let rate = SECOND / sample.handshake
+            string.push(mut row, "\"handshakes_per_s\":\(rate),")
+        }
+        string.push(mut row, "\"streams\":[")
+        for j in 0u64 .. list.len(sample.finishes) {
+            if j > 0 {
+                string.push(mut row, ",")
+            }
+            string.push(mut row, "{\"id\":\(4 * j),\"fin_ns\":\(sample.finishes[j])}")
+        }
+        string.push(mut row, "],\"verified\":true}")
+        say(out, row)
+    }
+    Ok(())
+}

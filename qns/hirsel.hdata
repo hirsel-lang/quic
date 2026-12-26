@@ -3,7 +3,7 @@ pkg_v1.Package(
     version: "1.0.0",
     min_hirsel: "0.6.0",
     charge: ChargeV1,
-    sources: [("endpoint.hirsel", "main")],
+    sources: [("endpoint.hirsel", "main"), ("bench.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("quic", Path(package: "hirsel.ai/quic", major: 3, path: "..", authority: [Net, Clock, Random, Secret])),
