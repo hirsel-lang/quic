@@ -72,6 +72,63 @@ type Sample {
     ticket: Option[quic.handshake.ClientSession]
 }
 
+fn check_migration(mut e: quic.Endpoint, c: quic.ConnectionHandle, original: Addr) {
+    let preferred = Addr(ip: original.ip, port: 4443)
+    assert(quic.peer_addr(e, c) == Some(preferred))
+    let batch = result.unwrap(quic.take_qlog(mut e, c))
+    assert(batch.dropped == 0)
+    let mut first: Bytes = b""
+    let mut challenge: Bytes = b""
+    let mut probe: Bytes = b""
+    let mut answered = false
+    let mut validated = false
+    let mut migrated = false
+    let mut finished = false
+    for event in batch.events {
+        match event {
+            PacketSent(kind: Handshake, dcid: id, ..) => {
+                first = clone(id)
+            },
+            PacketSent(to: to, dcid: id, frames: frames, ..) if to == preferred => {
+                assert(!list.is_empty(first) && !list.is_empty(id) && id != first)
+                for frame in frames {
+                    if let PathChallenge(data) = frame {
+                        probe = clone(data)
+                    }
+                    if let PathResponse(data) = frame {
+                        assert(data == challenge)
+                        answered = true
+                    }
+                }
+                assert(!list.is_empty(probe))
+            },
+            PacketReceived(from: from, frames: frames, ..) if from == preferred => {
+                for frame in frames {
+                    if let PathChallenge(data) = frame {
+                        challenge = clone(data)
+                    }
+                    if let PathResponse(data) = frame {
+                        assert(data == probe)
+                        validated = true
+                    }
+                    if let Stream(stream: 0, fin: true, ..) = frame {
+                        assert(migrated && answered)
+                        finished = true
+                    }
+                }
+                assert(!list.is_empty(challenge))
+            },
+            PathMigrated(from: from, to: to, ..) => {
+                assert(validated && from == original && to == preferred)
+                migrated = true
+            },
+            PathAbandoned(..) => fail("preferred address abandoned"),
+            _ => (),
+        }
+    }
+    assert(finished)
+}
+
 fn trial(
     n: Net,
     clock: Clock,
@@ -81,13 +138,20 @@ fn trial(
     files: List[Fixture],
     take ticket: Option[quic.handshake.ClientSession],
     prime: bool,
+    migration: Option[Ip],
 ) -> Sample waits {
     let early = option.is_some(ticket)
     let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
     if early {
         result.unwrap(quic.set_qlog(mut e, Some(256)))
     }
-    let mut socket = bind(n, out, 0)
+    let to = if let Some(ip) = migration {
+        result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
+        Addr(ip: ip, port: 443)
+    } else {
+        std.net.localhost(443)
+    }
+    let mut socket = bind(n, out, to.ip, 0)
     let mut exchanges: List[Exchange] = list.new()
     let mut finishes: List[u64] = list.new()
     for f in files {
@@ -119,7 +183,7 @@ fn trial(
         .unwrap(quic.connect_with_policy(
         mut e,
         start,
-        std.net.localhost(443),
+        to,
         "localhost",
         take certs,
         None,
@@ -185,6 +249,9 @@ fn trial(
     if early {
         confirm_early(mut e, c, list.len(exchanges[0].body))
     }
+    if option.is_some(migration) {
+        check_migration(mut e, c, to)
+    }
     let mut saved = quic.take_session_ticket(mut e, c)
     if prime && !option.is_some(saved) {
         let until = host.mono_ns(clock) + SECOND
@@ -222,12 +289,12 @@ fn bench(
         let mut saved: Option[quic.handshake.ClientSession] = None
         let mut control = 0u64
         if kind == "zerortt" {
-            let mut first = trial(n, clock, r, out, pin, solo, None, true)
+            let mut first = trial(n, clock, r, out, pin, solo, None, true, None)
             saved = replace(mut first.ticket, None)
         } else if kind == "streams" {
-            control = trial(n, clock, r, out, pin, solo, None, false).elapsed
+            control = trial(n, clock, r, out, pin, solo, None, false, None).elapsed
         }
-        let sample = trial(n, clock, r, out, pin, files, take saved, false)
+        let sample = trial(n, clock, r, out, pin, files, take saved, false, None)
         let mut row = string.from(
             "{\"workload\":\"\(kind)\",\"index\":\(i),\"warmup\":\(i < warmup),",
         )

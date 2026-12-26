@@ -15,7 +15,7 @@ P-256 identity there. Never use a deployed certificate or key.
 ```console
 hirsel build qns --release --frozen --package-store vendor --set build.root_limit=1073741824 \
   --grant Clock --grant Random --grant Stdout \
-  --grant 'Net=UdpBind 0.0.0.0/0 1-65535;UdpSend 127.0.0.1/32 1-65535' \
+  --grant 'Net=UdpBind 0.0.0.0/0 1-65535;UdpSend 127.0.0.1/32 1-65535;UdpSend 193.167.100.100/32 1-65535;UdpBind ::/0 1-65535;UdpSend fd00:cafe:cafe:100::100/128 1-65535' \
   --dir root/www --dir work --dir hq --dir logs -o "$scratch/endpoint"
 cd "$scratch"
 mkdir -p root/www root/certs work hq logs
@@ -53,6 +53,27 @@ ip link set lo up
 sysctl -qw net.ipv4.ip_unprivileged_port_start=443
 pin=$(sha256sum hq/cert-0.der | cut -d' ' -f1)
 ```
+
+### Preferred-address transfer
+
+For the functional migration check, assign the runner's two `server46`
+addresses to loopback **inside the isolated namespace**. Use the QNS server
+entry point with its normal file reader and wait for `listening 443` before
+starting the client. Substitute the scratch owner's UID and GID.
+
+```console
+ip addr add 193.167.100.100/32 dev lo
+ip -6 addr add fd00:cafe:cafe:100::100/128 dev lo nodad
+setpriv --reuid=1000 --regid=1000 --clear-groups ./endpoint server connectionmigration 1 &
+setpriv --reuid=1000 --regid=1000 --clear-groups ./endpoint check-migration "$pin"
+```
+
+Both downloads must match the 2 MiB fixture byte for byte. The client also
+checks the new destination connection ID, both challenge exchanges, and a
+stream FIN from port 4443 on each address family. Exit the namespace after
+the check.
+
+### Measurements
 
 For `loss` only, apply the following inside that new namespace before
 starting the server. Redirect ingress after segmentation so a drop

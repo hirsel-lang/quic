@@ -27,6 +27,10 @@ const SEND_BYTES: u64 = 1048576
 
 const CHUNK: u64 = 65536
 
+const QNS_V4: Ip = V4(193, 167, 100, 100)
+
+const QNS_V6: Ip = V6(0xfd00, 0xcafe, 0xcafe, 0x100, 0, 0, 0, 0x100)
+
 type Exchange {
     c: quic.ConnectionHandle,
     s: Option[quic.StreamId],
@@ -235,9 +239,7 @@ type Trace {
     conns: List[quic.ConnectionHandle]
 }
 
-fn open_trace(qlog: Dir, role: String, base: u64) -> Trace waits {
-    let mut name = string.from(role)
-    string.push(mut name, ".sqlog")
+fn open_trace(qlog: Dir, role: String, name: String, base: u64) -> Trace waits {
     let file = match std.file.open(qlog, name, Write) {
         Ok(take f) => Some(take f),
         Error(_) => None,
@@ -516,10 +518,15 @@ fn closed_reason(reason: quic.CloseReason) -> String {
     }
 }
 
-fn bind(n: Net, out: Stdout, port: u16) -> UdpSocket waits {
+fn bind(n: Net, out: Stdout, ip: Ip, port: u16) -> UdpSocket waits {
+    let address = if option.is_some(std.net.v6_bits(ip)) {
+        std.net.unspecified_v6(port)
+    } else {
+        std.net.unspecified(port)
+    }
     match host.udp_bind(
         n,
-        std.net.unspecified(port),
+        address,
         UdpOptions(
             slots: 64,
             slot_bytes: 2048,
@@ -631,18 +638,26 @@ fn send_reply(mut e: quic.Endpoint, mut reply: Reply) -> bool waits {
     reply.remaining == 0
 }
 
-fn serve(
+type HqServer {
+    endpoint: quic.Endpoint,
+    socket: UdpSocket,
+    preferred: Option[UdpSocket],
+    trace: Trace,
+    replies: List[Reply]
+}
+
+fn listen_hq(
     n: Net,
     clock: Clock,
     r: Random,
     out: Stdout,
-    www: Dir,
     hq: Dir,
     qlog: Dir,
     testcase: String,
     count: u64,
     tracing: bool,
-) -> Result[(), Exit] waits {
+    ip: Ip,
+) -> HqServer waits {
     let id = identity(hq, count)
     let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
     list.push(
@@ -664,77 +679,126 @@ fn serve(
         )
         result.unwrap(quic.set_ticket_keys(mut e, take keys))
     }
-    let mut trace = if tracing {
+    let trace = if tracing {
         result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
-        open_trace(qlog, "server", host.mono_ns(clock))
+        let name = if ip == QNS_V6 {
+            "server6.sqlog"
+        } else {
+            "server.sqlog"
+        }
+        open_trace(qlog, "server", name, host.mono_ns(clock))
     } else {
         Trace(file: None, base: 0, conns: list.new())
     }
-    let mut socket = bind(n, out, 443)
+    let socket = bind(n, out, ip, 443)
     let mut preferred: Option[UdpSocket] = None
     if testcase == "connectionmigration" {
-        let address = Addr(ip: V4(193, 167, 100, 100), port: 4443)
-        preferred = Some(bind(n, out, address.port))
+        let address = Addr(ip: ip, port: 4443)
+        preferred = Some(bind(n, out, ip, address.port))
         result.unwrap(quic.set_preferred_address(mut e, address))
     }
+    HqServer(
+        endpoint: take e,
+        socket: take socket,
+        preferred: take preferred,
+        trace: take trace,
+        replies: list.new(),
+    )
+}
+
+fn serve(
+    n: Net,
+    clock: Clock,
+    r: Random,
+    out: Stdout,
+    www: Dir,
+    hq: Dir,
+    qlog: Dir,
+    testcase: String,
+    count: u64,
+    tracing: bool,
+) -> Result[(), Exit] waits {
+    let mut servers: List[HqServer] = list.with_capacity(2)
+    list.push(mut servers, listen_hq(n, clock, r, out, hq, qlog, testcase, count, tracing, QNS_V4))
+    if testcase == "connectionmigration" {
+        list.push(
+            mut servers,
+            listen_hq(n, clock, r, out, hq, qlog, testcase, count, tracing, QNS_V6),
+        )
+    }
     say(out, "listening 443")
-    let mut replies: List[Reply] = list.new()
     let mut events: List[quic.Event] = list.new()
     let mut buf: Bytes = list.with_capacity(CHUNK)
     while true {
-        if let Error(
-            _,
-        ) = quic.drive_listeners(
-            mut e,
-            clock,
-            mut socket,
-            mut preferred,
-            mut events,
-            host.mono_ns(clock) + SECOND,
-        ) {
-            say(out, "udp error")
-        }
-        for event in events {
-            match event {
-                Connected(c: c, ..) if tracing => {
-                    let _ = group(mut trace, c)
-                    say(out, "connected")
-                },
-                Readable(c: c, s: s, ..) => {
-                    let i = reply_for(mut replies, c, s)
-                    if replies[i].ready {
-                        continue
-                    }
-                    if let Ok(true) = read_all(mut e, c, s, mut buf, mut replies[i].request) {
-                        open_reply(mut replies[i], www, out)
-                    }
-                },
-                Closed(c, _) => {
-                    let mut i = list.len(replies)
-                    while i > 0 {
-                        i -= 1
-                        if replies[i].c == c {
-                            let _ = list.swap_remove(mut replies, i)
-                        }
-                    }
-                },
-                _ => (),
-            }
-        }
-        list.clear(mut events)
-        let conns = clone(trace.conns)
-        for c in conns {
-            drain_qlog(mut trace, mut e, c)
-        }
-        let mut i = list.len(replies)
-        while i > 0 {
-            i -= 1
-            if replies[i].ready && send_reply(mut e, mut replies[i]) {
-                let _ = list.swap_remove(mut replies, i)
-            }
+        for i in 0u64 .. list.len(servers) {
+            serve_round(mut servers[i], clock, out, www, tracing, mut events, mut buf)
         }
     }
     Ok(())
+}
+
+fn serve_round(
+    mut server: HqServer,
+    clock: Clock,
+    out: Stdout,
+    www: Dir,
+    tracing: bool,
+    mut events: List[quic.Event],
+    mut buf: Bytes,
+) waits {
+    if let Error(
+        _,
+    ) = quic.drive_listeners(
+        mut server.endpoint,
+        clock,
+        mut server.socket,
+        mut server.preferred,
+        mut events,
+        host.mono_ns(clock) + SECOND,
+    ) {
+        say(out, "udp error")
+    }
+    for event in events {
+        match event {
+            Connected(c: c, ..) if tracing => {
+                let _ = group(mut server.trace, c)
+                say(out, "connected")
+            },
+            Readable(c: c, s: s, ..) => {
+                let i = reply_for(mut server.replies, c, s)
+                if server.replies[i].ready {
+                    continue
+                }
+                if let Ok(
+                    true,
+                ) = read_all(mut server.endpoint, c, s, mut buf, mut server.replies[i].request) {
+                    open_reply(mut server.replies[i], www, out)
+                }
+            },
+            Closed(c, _) => {
+                let mut i = list.len(server.replies)
+                while i > 0 {
+                    i -= 1
+                    if server.replies[i].c == c {
+                        let _ = list.swap_remove(mut server.replies, i)
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+    list.clear(mut events)
+    let conns = clone(server.trace.conns)
+    for c in conns {
+        drain_qlog(mut server.trace, mut server.endpoint, c)
+    }
+    let mut i = list.len(server.replies)
+    while i > 0 {
+        i -= 1
+        if server.replies[i].ready && send_reply(mut server.endpoint, mut server.replies[i]) {
+            let _ = list.swap_remove(mut server.replies, i)
+        }
+    }
 }
 
 fn start_requests(mut e: quic.Endpoint, c: quic.ConnectionHandle, mut exchanges: List[Exchange]) {
@@ -920,8 +984,8 @@ fn client(
     let pin = argument(a, 5)
     let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
     result.unwrap(quic.set_qlog(mut e, Some(QLOG_EVENTS)))
-    let mut trace = open_trace(qlog, "client", host.mono_ns(clock))
-    let mut socket = bind(n, out, 0)
+    let mut trace = open_trace(qlog, "client", "client.sqlog", host.mono_ns(clock))
+    let mut socket = bind(n, out, ip, 0)
     let mut names: List[String] = list.new()
     for i in 6u64 .. args.len(a) {
         list.push(mut names, argument(a, i))
@@ -1005,6 +1069,15 @@ pub fn main(
     let role = argument(a, 0)
     if role == "fixtures" {
         return fixtures(www)
+    }
+    if role == "check-migration" {
+        let pin = argument(a, 1)
+        let files = workload("loss")
+        for ip in [QNS_V6, QNS_V4] {
+            let _ = trial(n, clock, r, out, pin, files, None, false, Some(ip))
+        }
+        say(out, "verified IPv6 and IPv4 migration from 443 to 4443, 2097152 bytes each")
+        return Ok(())
     }
     let testcase = argument(a, 1)
     if role == "bench" {
