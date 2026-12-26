@@ -72,8 +72,8 @@ pkg_v1.Workspace(members: ["interop", "qns", "qns/verdict"], root_package: Some(
             Published(
                 package: "hirsel.ai/multipath",
                 major: 1,
-                root: "sha256:487e37708a435831792249fbb1b836d2884008f931009d8a61659007a004f6dd",
-                locator: Git(url: "https://github.com/hirsel-lang/iroh", rev: "16efcc4fada89d256c11546853962d6f0edac189", reference: None, dir: Some("libs/multipath")),
+                root: "sha256:aab293d7ccee2eb355babf8ea41366438689decfcd17534746b7f3bfe5ad020e",
+                locator: Git(url: "https://github.com/hirsel-lang/iroh", rev: "f949e5ce0adc7c741f22c00da2774a6e86eb9666", reference: None, dir: Some("libs/multipath")),
                 authority: [],
             ),
         ),
@@ -82,8 +82,8 @@ pkg_v1.Workspace(members: ["interop", "qns", "qns/verdict"], root_package: Some(
             Published(
                 package: "hirsel.ai/path_keys",
                 major: 1,
-                root: "sha256:2a742ee9d6b646c627eec424c2bd7efb2c70c7ccef173c9b1b87d68c115405d8",
-                locator: Git(url: "https://github.com/hirsel-lang/iroh", rev: "1c811150d1268c00dd395c26dafa244e09c0f702", reference: None, dir: Some("libs/path_keys")),
+                root: "sha256:45227ad6222c0a4e08d3ba503d37ada98749c3b518fd194a0fba6fd240333dc5",
+                locator: Git(url: "https://github.com/hirsel-lang/iroh", rev: "f949e5ce0adc7c741f22c00da2774a6e86eb9666", reference: None, dir: Some("libs/path_keys")),
                 authority: [],
             ),
         ),
