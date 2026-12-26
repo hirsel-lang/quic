@@ -92,9 +92,12 @@ Usage: run.py run --scratch DIR --peer quinn|quiche|msquic [--roles server,clien
        run.py summary --scratch DIR
 """
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -103,6 +106,7 @@ import capture
 
 RUNNER_COMMIT = '5e698b2'
 IMAGE = 'hirsel-qns:local'
+PROJECT = 'hirsel-qns'
 # The spec's Q5 cases as runner tests. The spec's `multiconnect` is the endpoint case the
 # runner's handshakeloss and handshakecorruption tests start; it has no test of its own.
 CASES = ['handshake', 'transfer', 'retry', 'keyupdate', 'chacha20',
@@ -116,6 +120,52 @@ ROLES = ['server', 'client']
 # The simulator gives up when the server container is not listening within 10 s, which a busy
 # Docker host can exceed. A second -t overrides that; clients wait 30 s for the simulator.
 SERVER_WAIT = ('"WAITFORSERVER=server:443 "', '"WAITFORSERVER=\'-t 25s server:443\' "')
+
+def docker(*args):
+    return subprocess.run(['docker', *args], check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def reclaim(runner):
+    """Remove the runner's containers and networks, which it never does itself.
+
+    Their names and subnets are fixed, so any that remain block the next run. Ours are
+    orphans here, because we hold the runner's lock. Others go unforced: Docker refuses to
+    remove a running container or a network in use, so another live run stops this one."""
+    label = '{{.Label "com.docker.compose.project%s"}}'
+    rows = docker('ps', '-a', '--format',
+                  '\t'.join(['{{.ID}}', '{{.Names}}', '{{.Networks}}', label % '', label % '.working_dir']))
+    for row in rows.splitlines():
+        container, name, networks, project, directory = row.split('\t')
+        if name in ('sim', 'server', 'client') and any(
+                n.endswith(('_leftnet', '_rightnet')) for n in networks.split(',')):
+            force = ['-f'] if (project, directory) == (PROJECT, str(runner)) else []
+            docker('rm', *force, container)
+    for name in ('leftnet', 'rightnet'):
+        for network in docker('network', 'ls', '-q', '--filter',
+                              f'label=com.docker.compose.network={name}').split():
+            docker('network', 'rm', network)
+
+
+@contextlib.contextmanager
+def exclusive(runner):
+    """Hold `runner` for one run, with no QNS containers or networks before or after it."""
+    lock = os.open(runner, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f'another run is using {runner}')
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(number) != signal.SIG_IGN:  # nohup
+                signal.signal(number, lambda received, _: sys.exit(128 + received))
+        reclaim(runner)
+        try:
+            yield
+        finally:
+            reclaim(runner)
+    finally:
+        os.close(lock)
+
 
 def run(args):
     runner = args.runner.resolve()
@@ -135,11 +185,12 @@ def run(args):
     subprocess.run(['docker', 'build', '-q', '-t', IMAGE, str(args.scratch / 'context')], check=True)
     results = args.scratch / 'results'
     results.mkdir(exist_ok=True)
-    for role in args.roles.split(','):
-        server, client = ('hirsel', args.peer) if role == 'server' else (args.peer, 'hirsel')
-        name = f'{args.peer}-{role}'
-        if run_cases(runner, results, name, server, client, args.cases):
-            judge(runner, results, name, server, client)
+    with exclusive(runner):
+        for role in args.roles.split(','):
+            server, client = ('hirsel', args.peer) if role == 'server' else (args.peer, 'hirsel')
+            name = f'{args.peer}-{role}'
+            if run_cases(runner, results, name, server, client, args.cases):
+                judge(runner, results, name, server, client)
     return summarize(results, [args.peer], args.roles.split(','), args.cases.split(','))
 
 
@@ -148,11 +199,13 @@ def run_cases(runner, results, name, server, client, cases):
     # judged below is the verdict.
     # A runner crash must not inherit a previous run's verdict in a reused scratch dir.
     (results / f'{name}.json').unlink(missing_ok=True)
-    environment = dict(os.environ)
+    environment = dict(os.environ, COMPOSE_PROJECT_NAME=PROJECT)
     if server == 'msquic':
         environment['SERVER_PARAMS'] = f'-sslkeylogfile:/logs/{MSQUIC_KEYS}'
     with open(results / f'{name}.out', 'w') as out:
-        subprocess.run([sys.executable, 'run.py', '-d', '-s', server, '-c', client, '-t', cases,
+        # The runner dies with us, or it would start more containers after a SIGKILL.
+        subprocess.run(['setpriv', '--pdeathsig', 'KILL', sys.executable, 'run.py',
+                        '-d', '-s', server, '-c', client, '-t', cases,
                         '-l', str(results / f'logs-{name}'), '-j', str(results / f'{name}.json')],
                        cwd=runner, env=environment, stdout=out, stderr=subprocess.STDOUT)
     return (results / f'{name}.json').exists()
