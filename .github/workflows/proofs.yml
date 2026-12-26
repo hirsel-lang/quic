@@ -38,7 +38,8 @@ jobs:
           set -euo pipefail
           mkdir -p "$(dirname "$TLC_JAR")"
           if [[ ! -f "$TLC_JAR" ]]; then
-            curl --proto '=https' --tlsv1.2 -sSfL --max-filesize 67108864 -o "$RUNNER_TEMP/tlc.vsix" "$VSIX_URL"
+            curl --proto '=https' --tlsv1.2 -sSfL --retry 4 --retry-max-time 120 --max-time 120 \
+              --max-filesize 67108864 -o "$RUNNER_TEMP/tlc.vsix" "$VSIX_URL"
             [[ $(stat -c %s "$RUNNER_TEMP/tlc.vsix") == "$VSIX_SIZE" ]]
             echo "$VSIX_SHA256  $RUNNER_TEMP/tlc.vsix" | sha256sum --check
             unzip -p "$RUNNER_TEMP/tlc.vsix" extension/tools/tla2tools.jar > "$TLC_JAR"
@@ -87,7 +88,8 @@ jobs:
           mkdir -p "$work"
           base="https://raw.githubusercontent.com/hirsel-lang/hirsel/$HIRSEL_PRELUDE_REV/tools/lean"
           for file in Hirsel.lean Store.lean lean-toolchain; do
-            curl --proto '=https' --tlsv1.2 -sSfL -o "$work/$file" "$base/$file"
+            curl --proto '=https' --tlsv1.2 -sSfL --retry 4 --retry-max-time 120 --max-time 120 \
+              -o "$work/$file" "$base/$file"
           done
           cp proofs/credit/Conservation.lean "$work/Conservation.lean"
           echo "LEAN_WORK=$work" >> "$GITHUB_ENV"
@@ -101,7 +103,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
-            curl --proto '=https' --tlsv1.2 -sSfL -o "$RUNNER_TEMP/elan.tar.gz" \
+            curl --proto '=https' --tlsv1.2 -sSfL --retry 4 --retry-max-time 120 --max-time 120 \
+              -o "$RUNNER_TEMP/elan.tar.gz" \
               "https://github.com/leanprover/elan/releases/download/v$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz"
             echo "$ELAN_SHA256  $RUNNER_TEMP/elan.tar.gz" | sha256sum --check
             tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP"
