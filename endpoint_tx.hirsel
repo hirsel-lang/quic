@@ -560,7 +560,7 @@ fn staged_connection(
             ProbeFull => {
                 return true
             },
-            _ => (),
+            quic.ProbeSent(..) | quic.ProbeHeld => (),
         }
     }
     stage_paths(
@@ -678,7 +678,7 @@ fn earliest(a: Option[u64], b: Option[u64]) -> Option[u64] noalloc {
     match (a, b) {
         (Some(x), Some(y)) => Some(order.min(x, y)),
         (Some(x), None) => Some(x),
-        _ => b,
+        (None | Some(..), _) => b,
     }
 }
 
@@ -960,7 +960,7 @@ fn commit_packet(
     match kind {
         Initial => commit_space(mut c.initial, p),
         Handshake => commit_space(mut c.encrypted, p),
-        _ => {
+        codec.ZeroRtt | codec.Retry | codec.OneRtt | codec.Negotiation | codec.OtherVersion => {
             commit_space(mut c.application, p)
             if p.stream {
                 gate_settle(mut c.streams, p.size, true)
@@ -1075,7 +1075,7 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
     while limit < list.len(e.staged) {
         let joined = match e.staged[limit] {
             Packet(joined: j, ..) => j,
-            _ => false,
+            quic.StatelessReply | quic.CloseReply(..) => false,
         }
         if !joined {
             if datagrams == k {

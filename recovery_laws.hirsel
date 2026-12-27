@@ -746,7 +746,15 @@ fn sim_end(take plan: SimEnd) -> SimTrace waits {
                 Closed(..) => {
                     trace.closed = true
                 },
-                _ => (),
+                quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut events)
@@ -760,7 +768,20 @@ fn sim_end(take plan: SimEnd) -> SimTrace waits {
         ) {
             Ok(_) => (),
             Error(TimedOut) => (),
-            Error(_) => fail("sim.udp receive failed"),
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => fail("sim.udp receive failed"),
         }
         let at = host.mono_ns(clock)
         for p in packets {
@@ -1221,7 +1242,20 @@ fn q9_client(take plan: Q9Plan) -> Q9Trace waits {
         ) {
             Ok(_) => (),
             Error(TimedOut) => (),
-            Error(_) => fail("sim.udp receive failed"),
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => fail("sim.udp receive failed"),
         }
         let at = host.mono_ns(clock)
         for p in packets {
@@ -1449,7 +1483,7 @@ fn ecn_pipe(
                     applied = true
                     forced
                 },
-                _ => ecn,
+                None | Some(..) => ecn,
             }
             let mut pkt: Bytes = clone(list.slice(out, at, at + len))
             quic.receive_datagram(mut to, mut events, now, src_addr, delivered_ecn, mut pkt, 0, len)

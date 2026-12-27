@@ -123,7 +123,16 @@ fn check_migration(mut e: quic.Endpoint, c: quic.ConnectionHandle, original: Add
                 migrated = true
             },
             PathAbandoned(..) => fail("preferred address abandoned"),
-            _ => (),
+            PacketSent(
+                kind: quic.codec.Initial
+                    | quic.codec.ZeroRtt
+                    | quic.codec.Retry
+                    | quic.codec.OneRtt
+                    | quic.codec.Negotiation
+                    | quic.codec.OtherVersion,
+                ..,
+            )
+                | PacketReceived(..) => (),
         }
     }
     assert(finished)
@@ -237,7 +246,11 @@ fn trial(
                 EarlyDataRejected(_) => fail("early data rejected"),
                 Closed(_, reason) => fail(closed_reason(reason)),
                 Reset(..) | Stopped(..) => fail("incomplete stream"),
-                _ => (),
+                Opened(..)
+                    | Writable(..)
+                    | Acked(..)
+                    | Datagram(..)
+                    | DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut events)

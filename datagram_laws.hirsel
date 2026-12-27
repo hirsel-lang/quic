@@ -216,7 +216,15 @@ fn datagram_client(take plan: DatagramEnd) -> DatagramSender waits {
                 Closed(..) => {
                     gone = true
                 },
-                _ => (),
+                quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut events)
@@ -265,7 +273,15 @@ fn datagram_server(take plan: DatagramEnd) -> DatagramReceiver waits {
                 Closed(..) => {
                     done = true
                 },
-                _ => (),
+                quic.Connected(..)
+                    | quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut events)
@@ -516,7 +532,26 @@ fn path_mtu_fills_admitted_size(tasks: Tasks) -> Result[(), ()] waits {
     }
     match c.over {
         Some(TooLarge(n)) if n == MTU_PAYLOAD + 1 => (),
-        _ => fail("a datagram one byte over a 1,496-byte packet was not TooLarge"),
+        None
+            | Some(
+                quic.Config
+                    | quic.RetrySetting(..)
+                    | quic.AckSetting(..)
+                    | quic.PathSetting(..)
+                    | quic.Capacity(..)
+                    | quic.CidSetting(..)
+                    | quic.CidExhausted
+                    | quic.ReceiveWindow
+                    | quic.Limit
+                    | quic.Handshake(..)
+                    | quic.UnknownConnection
+                    | quic.UnknownStream
+                    | quic.StreamState
+                    | StreamReset(..)
+                    | quic.TooLarge(..)
+                    | quic.Unsupported
+                    | quic.Path(..),
+            ) => fail("a datagram one byte over a 1,496-byte packet was not TooLarge"),
     }
     if whole != 1 {
         fail("the admitted datagram did not arrive whole, exactly once")
@@ -826,14 +861,29 @@ fn raise_run(
                     server_connection = Some(c)
                 },
                 Closed(..) => fail("server closed during PMTU test"),
-                _ => (),
+                quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         for event in at_client {
             match event {
                 Closed(..) => fail("client closed during PMTU test"),
                 DatagramRoomChanged(c: c, room: room) => list.push(mut rooms, (c, room)),
-                _ => (),
+                quic.Connected(..)
+                    | quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..) => (),
             }
         }
         list.clear(mut at_client)
@@ -858,7 +908,26 @@ fn check_too_large(mut e: quic.Endpoint, c: quic.ConnectionHandle, len: u64, tak
         quic.DatagramTag(owner: 0, tag: 0),
     ) {
         Error(TooLarge(n)) if n == len => (),
-        _ => fail(take msg),
+        Ok(..)
+            | Error(
+                quic.Config
+                    | quic.RetrySetting(..)
+                    | quic.AckSetting(..)
+                    | quic.PathSetting(..)
+                    | quic.Capacity(..)
+                    | quic.CidSetting(..)
+                    | quic.CidExhausted
+                    | quic.ReceiveWindow
+                    | quic.Limit
+                    | quic.Handshake(..)
+                    | quic.UnknownConnection
+                    | quic.UnknownStream
+                    | quic.StreamState
+                    | StreamReset(..)
+                    | quic.TooLarge(..)
+                    | quic.Unsupported
+                    | quic.Path(..),
+            ) => fail(take msg),
     }
 }
 
@@ -1107,7 +1176,26 @@ fn size_loss_case(controller: quic.Controller, large: u64, offer_small: bool) {
         match offer_mtu_datagram(mut client, c, large) {
             Ok(()) => (),
             Error(TooLarge(n)) if n == large => (),
-            _ => fail("unexpected send refusal during path shrink"),
+            Ok(..)
+                | Error(
+                    quic.Config
+                        | quic.RetrySetting(..)
+                        | quic.AckSetting(..)
+                        | quic.PathSetting(..)
+                        | quic.Capacity(..)
+                        | quic.CidSetting(..)
+                        | quic.CidExhausted
+                        | quic.ReceiveWindow
+                        | quic.Limit
+                        | quic.Handshake(..)
+                        | quic.UnknownConnection
+                        | quic.UnknownStream
+                        | quic.StreamState
+                        | StreamReset(..)
+                        | quic.TooLarge(..)
+                        | quic.Unsupported
+                        | quic.Path(..),
+                ) => fail("unexpected send refusal during path shrink"),
         }
         let (_, lost) = raise_send(mut client, now, true, SHRUNK_PATH, 10 * MS, mut path)
         capped += lost

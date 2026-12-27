@@ -27,7 +27,27 @@ fn handshake_framing_limits() -> Result[(), ()] {
             match handshake.read_message(wire, mut at) {
                 Ok(msg) if extra == 0 => assert(msg.kind == kind && at == limit),
                 Error(DecodeError) if extra == 1 => assert(at == 0),
-                _ => fail("complete TLS message and CRYPTO declaration disagree"),
+                Ok(..)
+                    | Error(
+                        handshake.DecodeError
+                            | handshake.UnexpectedMessage
+                            | handshake.IllegalParameter
+                            | handshake.MissingExtension
+                            | handshake.EarlyDataForbidden
+                            | handshake.UnsupportedGroup
+                            | handshake.UnsupportedExtension
+                            | handshake.ProtocolVersion
+                            | handshake.HandshakeFailure
+                            | handshake.UnrecognizedName
+                            | handshake.NoApplicationProtocol
+                            | handshake.PinMismatch
+                            | handshake.BadCertificate
+                            | handshake.CertificateRequired
+                            | handshake.DecryptError
+                            | handshake.TransportParameterError
+                            | handshake.ProtocolViolation
+                            | handshake.LocalFailure,
+                    ) => fail("complete TLS message and CRYPTO declaration disagree"),
             }
         }
     }
@@ -47,7 +67,27 @@ fn handshake_framing_limits() -> Result[(), ()] {
         match handshake.read_offer(wire) {
             Ok(offer) if size == 8192 => assert(offer.name == Some(b"q") && offer.alpn[0] == b"h3"),
             Error(DecodeError) if size == 8193 => (),
-            _ => fail("padded ClientHello limit"),
+            Ok(..)
+                | Error(
+                    handshake.DecodeError
+                        | handshake.UnexpectedMessage
+                        | handshake.IllegalParameter
+                        | handshake.MissingExtension
+                        | handshake.EarlyDataForbidden
+                        | handshake.UnsupportedGroup
+                        | handshake.UnsupportedExtension
+                        | handshake.ProtocolVersion
+                        | handshake.HandshakeFailure
+                        | handshake.UnrecognizedName
+                        | handshake.NoApplicationProtocol
+                        | handshake.PinMismatch
+                        | handshake.BadCertificate
+                        | handshake.CertificateRequired
+                        | handshake.DecryptError
+                        | handshake.TransportParameterError
+                        | handshake.ProtocolViolation
+                        | handshake.LocalFailure,
+                ) => fail("padded ClientHello limit"),
         }
     }
     let mut reader = quic.crypto_reader()
@@ -176,7 +216,26 @@ fn configure_chain(sizes: List[u64], accepted: bool) {
     match quic.endpoint(provide.random(17), endpoint_config(), take profiles) {
         Ok(_) if accepted => (),
         Error(Config) if !accepted => (),
-        _ => fail("identity admission ignored certificate framing"),
+        Ok(..)
+            | Error(
+                quic.Config
+                    | quic.RetrySetting(..)
+                    | quic.AckSetting(..)
+                    | quic.PathSetting(..)
+                    | quic.Capacity(..)
+                    | quic.CidSetting(..)
+                    | quic.CidExhausted
+                    | quic.ReceiveWindow
+                    | quic.Limit
+                    | quic.Handshake(..)
+                    | quic.UnknownConnection
+                    | quic.UnknownStream
+                    | quic.StreamState
+                    | StreamReset(..)
+                    | quic.TooLarge(..)
+                    | quic.Unsupported
+                    | quic.Path(..),
+            ) => fail("identity admission ignored certificate framing"),
     }
 }
 
@@ -282,7 +341,27 @@ fn received_chain_case(extra: u64, count: u64, expected: bool) {
     match handshake.receive(mut client, Handshake, ids, wire) {
         Ok(_) if expected => (),
         Error(DecodeError) if !expected => (),
-        _ => fail("peer Certificate violated the DER or chain limit"),
+        Ok(..)
+            | Error(
+                handshake.DecodeError
+                    | handshake.UnexpectedMessage
+                    | handshake.IllegalParameter
+                    | handshake.MissingExtension
+                    | handshake.EarlyDataForbidden
+                    | handshake.UnsupportedGroup
+                    | handshake.UnsupportedExtension
+                    | handshake.ProtocolVersion
+                    | handshake.HandshakeFailure
+                    | handshake.UnrecognizedName
+                    | handshake.NoApplicationProtocol
+                    | handshake.PinMismatch
+                    | handshake.BadCertificate
+                    | handshake.CertificateRequired
+                    | handshake.DecryptError
+                    | handshake.TransportParameterError
+                    | handshake.ProtocolViolation
+                    | handshake.LocalFailure,
+            ) => fail("peer Certificate violated the DER or chain limit"),
     }
     if let Some(_) = handshake.peer_evidence(client) {
         fail("certificate without Finished")
@@ -421,7 +500,27 @@ fn role_specific_key_shares() -> Result[(), ()] {
                 handshake.group_code(option.unwrap(h.group)) == code && list.len(h.public) == size,
             ),
             Error(IllegalParameter) if size == 1216 => (),
-            _ => fail("server key share used the wrong group or width"),
+            Ok(..)
+                | Error(
+                    handshake.DecodeError
+                        | handshake.UnexpectedMessage
+                        | handshake.IllegalParameter
+                        | handshake.MissingExtension
+                        | handshake.EarlyDataForbidden
+                        | handshake.UnsupportedGroup
+                        | handshake.UnsupportedExtension
+                        | handshake.ProtocolVersion
+                        | handshake.HandshakeFailure
+                        | handshake.UnrecognizedName
+                        | handshake.NoApplicationProtocol
+                        | handshake.PinMismatch
+                        | handshake.BadCertificate
+                        | handshake.CertificateRequired
+                        | handshake.DecryptError
+                        | handshake.TransportParameterError
+                        | handshake.ProtocolViolation
+                        | handshake.LocalFailure,
+                ) => fail("server key share used the wrong group or width"),
         }
     }
     let policy = handshake.TlsPolicy(profile: OwnedHybrid1, epoch: 0, public_classical: false)
@@ -451,7 +550,27 @@ fn role_specific_key_shares() -> Result[(), ()] {
         ) {
             Error(HandshakeFailure) if i == 0 => (),
             Error(IllegalParameter) if i != 0 => (),
-            _ => fail("KEM role, PSK mode or provider refusal changed"),
+            Ok(..)
+                | Error(
+                    handshake.DecodeError
+                        | handshake.UnexpectedMessage
+                        | handshake.IllegalParameter
+                        | handshake.MissingExtension
+                        | handshake.EarlyDataForbidden
+                        | handshake.UnsupportedGroup
+                        | handshake.UnsupportedExtension
+                        | handshake.ProtocolVersion
+                        | handshake.HandshakeFailure
+                        | handshake.UnrecognizedName
+                        | handshake.NoApplicationProtocol
+                        | handshake.PinMismatch
+                        | handshake.BadCertificate
+                        | handshake.CertificateRequired
+                        | handshake.DecryptError
+                        | handshake.TransportParameterError
+                        | handshake.ProtocolViolation
+                        | handshake.LocalFailure,
+                ) => fail("KEM role, PSK mode or provider refusal changed"),
         }
     }
     Ok(())

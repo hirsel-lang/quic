@@ -355,7 +355,7 @@ fn next_tls(mut c: Connection, level: packet.Space) -> Result[Option[Bytes], u64
         Initial => tls_message(mut c.initial.crypto_in),
         Handshake => tls_message(mut c.encrypted.crypto_in),
         Application => tls_message(mut c.application.crypto_in),
-        _ => Ok(None),
+        Rtp | Rtcp => Ok(None),
     }
 }
 
@@ -407,7 +407,20 @@ fn tls_reason(e: handshake.Error) -> CloseReason {
         BadCertificate => Refused(Certificate),
         CertificateRequired => Refused(Certificate),
         NoApplicationProtocol => Refused(Alpn),
-        _ => Transport(code: handshake.error_code(e), frame: 0),
+        handshake.DecodeError
+            | handshake.UnexpectedMessage
+            | handshake.IllegalParameter
+            | handshake.MissingExtension
+            | handshake.EarlyDataForbidden
+            | handshake.UnsupportedGroup
+            | handshake.UnsupportedExtension
+            | handshake.ProtocolVersion
+            | handshake.HandshakeFailure
+            | handshake.UnrecognizedName
+            | handshake.DecryptError
+            | handshake.TransportParameterError
+            | handshake.ProtocolViolation
+            | handshake.LocalFailure => Transport(code: handshake.error_code(e), frame: 0),
     }
 }
 

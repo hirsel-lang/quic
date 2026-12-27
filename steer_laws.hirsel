@@ -119,7 +119,15 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
                 Closed(..) => {
                     gone = true
                 },
-                _ => (),
+                quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut events)
@@ -251,7 +259,19 @@ fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
         Ok(bound) => assert(bound == SIM_SERVER && list.len(members) == int.widen(STEER_MEMBERS)),
         Error(Denied) => fail("simulated UDP steering group denied"),
         Error(Other(code)) => fail("simulated UDP steering group failed with \(code)"),
-        Error(_) => fail("simulated UDP steering group could not bind"),
+        Error(
+            Refused
+                | Unreachable
+                | InUse
+                | Reset
+                | TimedOut
+                | Aborted
+                | Tls(..)
+                | BoundNotListening(..)
+                | Oversize(..)
+                | Exhausted
+                | NoSpace,
+        ) => fail("simulated UDP steering group could not bind"),
     }
     let mut server_tasks: List[Task[SteerServer]] = list.new()
     let mut member: u64 = int.widen(STEER_MEMBERS)
@@ -449,7 +469,15 @@ fn native_member(take plan: NativeMember) waits {
                     closed = true
                 },
                 Closed(..) => fail("unexpected close before drain"),
-                _ => (),
+                quic.Connected(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         if closed {

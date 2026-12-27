@@ -118,7 +118,8 @@ fn authenticate_leaf(
     let key = match std.x509_key.read(certificate) {
         P256(take point) => Elliptic(P256(take point)),
         Ed25519(take point) => Elliptic(Ed25519(take point)),
-        _ => rsae_key(certificate) ?=> |_| BadCertificate,
+        std.x509_key.P384(..)
+            | std.x509_key.Invalid => rsae_key(certificate) ?=> |_| BadCertificate,
     }
     Ok((take key, take pin))
 }
@@ -334,7 +335,7 @@ fn certificate_verify(
             }
             take der
         },
-        _ => take raw,
+        Ed25519 | Rs256 | MlDsa65 => take raw,
     }
     let mut body: Bytes = list.with_capacity(4 + list.len(signature))
     list.put_word_be(mut body, scheme)
@@ -359,7 +360,14 @@ fn verify_signature(
             n,
             e,
         ) if scheme == RSA_PSS_RSAE_SHA256_CODE => rsa.verify_pss_sha256(n, e, message, signature),
-        _ => false,
+        handshake.Elliptic(
+            std.x509_key.P256(..)
+                | std.x509_key.P384(..)
+                | std.x509_key.Invalid
+                | std.x509_key.Ed25519(..),
+        )
+            | handshake.Rsae(..)
+            | handshake.Unset => false,
     }
     if !valid {
         return Error(DecryptError)

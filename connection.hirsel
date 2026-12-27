@@ -542,7 +542,7 @@ fn amplification_blocked(c: Connection) -> bool noalloc {
 fn open_life(c: Connection) -> bool noalloc {
     match c.life {
         Open => true,
-        _ => false,
+        Closing(..) | Draining => false,
     }
 }
 
@@ -660,7 +660,7 @@ fn space_index(level: packet.Space) -> u64 noalloc {
     match level {
         Initial => recovery.INITIAL,
         Handshake => recovery.HANDSHAKE,
-        _ => recovery.APPLICATION,
+        Application | Rtp | Rtcp => recovery.APPLICATION,
     }
 }
 

@@ -794,7 +794,10 @@ fn apply_path_frame(
             }
             path_registry_frame(mut c, now, f)
         },
-        _ => path_registry_frame(mut c, now, f),
+        multipath.PathAbandon(..)
+            | multipath.MaxPathId(..)
+            | multipath.PathsBlocked(..)
+            | multipath.PathCidsBlocked(..) => path_registry_frame(mut c, now, f),
     }
 }
 
@@ -817,7 +820,20 @@ fn path_registry_frame(
     match outcome {
         Some(LocalCidRetired(cid: cid, ..)) => forget_path_cid(mut c, quic_cid(cid)),
         Some(PathAbandonedByPeer(outcome: o)) => peer_abandoned(mut c, now, o),
-        _ => (),
+        None
+            | Some(
+                multipath.RecvNoChange
+                    | multipath.RemoteMaxPathIdIncreased(..)
+                    | multipath.PathsBlockedObserved(..)
+                    | multipath.PathCidsBlockedObserved(..)
+                    | multipath.RemoteCidStored(..)
+                    | multipath.RemoteCidUpdated(..)
+                    | multipath.RemoteCidRetiredImmediate(..)
+                    | multipath.LocalCidRetired(..)
+                    | multipath.LocalCidAlreadyRetired(..)
+                    | multipath.PathAbandonedByPeer(..)
+                    | multipath.IgnoredClosedPath(..),
+            ) => (),
     }
     Ok(ElicitsAck)
 }
@@ -1694,7 +1710,15 @@ fn queue_nat(
 ) -> Result[(), QuicError] {
     match frame {
         AddAddress(..) | RemoveAddress(..) | ReachOut(..) => (),
-        _ => return Error(Unsupported),
+        multipath.PathAck(..)
+            | multipath.PathAbandon(..)
+            | multipath.PathStatusBackup(..)
+            | multipath.PathStatusAvailable(..)
+            | multipath.PathNewConnectionId(..)
+            | multipath.PathRetireConnectionId(..)
+            | multipath.MaxPathId(..)
+            | multipath.PathsBlocked(..)
+            | multipath.PathCidsBlocked(..) => return Error(Unsupported),
     }
     if let Error(_) = multipath.frame_encoded_len(frame) {
         return Error(Config)
@@ -1741,7 +1765,15 @@ fn queue_nat(
             }
             list.push(mut out.reached, addr)
         },
-        _ => return Error(Unsupported),
+        multipath.PathAck(..)
+            | multipath.PathAbandon(..)
+            | multipath.PathStatusBackup(..)
+            | multipath.PathStatusAvailable(..)
+            | multipath.PathNewConnectionId(..)
+            | multipath.PathRetireConnectionId(..)
+            | multipath.MaxPathId(..)
+            | multipath.PathsBlocked(..)
+            | multipath.PathCidsBlocked(..) => return Error(Unsupported),
     }
     list.push(mut out.frames, clone(frame))
     Ok(())
@@ -1843,7 +1875,22 @@ fn open_extra_path(
     let path = match allocated {
         Ok(p) => p,
         Error(MaxPathIdReached) => return Error(Path(NoPathId)),
-        Error(_) => return Error(Path(NoConnectionId)),
+        Error(
+            multipath.Wire(..)
+                | multipath.InvalidConfig
+                | multipath.PathCapacityExceeded
+                | multipath.CidLengthMismatch
+                | multipath.DuplicateLocalCid
+                | multipath.LocalCidLimitExceeded(..)
+                | multipath.ServerCannotOpenPath
+                | multipath.ClientCannotAcceptRemotePath
+                | multipath.RemoteCidsExhausted(..)
+                | multipath.PathAlreadyClosed(..)
+                | multipath.LastOpenPath
+                | multipath.ConnectionIdLimitExceeded(..)
+                | multipath.ProtocolViolation(..)
+                | multipath.UnhandledFrame(..),
+        ) => return Error(Path(NoConnectionId)),
     }
     let mut p = new_extra_path(c, path, to, false, now)?
     let mut opened = false
@@ -1929,7 +1976,22 @@ fn close_open_path(mut c: Connection, path: u32, code: u64, now: u64) -> Result[
             Error(LastOpenPath) => {
                 refusal = Some(LastPath)
             },
-            Error(_) => {
+            Error(
+                multipath.Wire(..)
+                    | multipath.InvalidConfig
+                    | multipath.PathCapacityExceeded
+                    | multipath.CidLengthMismatch
+                    | multipath.DuplicateLocalCid
+                    | multipath.LocalCidLimitExceeded(..)
+                    | multipath.ServerCannotOpenPath
+                    | multipath.ClientCannotAcceptRemotePath
+                    | multipath.MaxPathIdReached
+                    | multipath.RemoteCidsExhausted(..)
+                    | multipath.PathAlreadyClosed(..)
+                    | multipath.ConnectionIdLimitExceeded(..)
+                    | multipath.ProtocolViolation(..)
+                    | multipath.UnhandledFrame(..),
+            ) => {
                 refusal = Some(UnknownPath)
             },
         }

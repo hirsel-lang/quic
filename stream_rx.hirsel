@@ -436,6 +436,19 @@ fn stream_frame(
             }
             Ok(None)
         },
-        _ => Ok(None),
+        codec.Padding(..)
+            | codec.Ping
+            | codec.Ack(..)
+            | codec.Crypto(..)
+            | codec.NewToken(..)
+            | codec.DataBlocked(..)
+            | codec.StreamsBlocked(..)
+            | codec.NewConnectionId(..)
+            | codec.RetireConnectionId(..)
+            | codec.PathChallenge(..)
+            | codec.PathResponse(..)
+            | codec.TransportClose(..)
+            | codec.ApplicationClose(..)
+            | codec.HandshakeDone => Ok(None),
     }
 }

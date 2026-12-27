@@ -68,7 +68,7 @@ fn derive_keys(
             )
                 ?=> |e| match e {
                     Invalid => IllegalParameter,
-                    _ => LocalFailure,
+                    Denied | Issued | Spent | Capacity(..) => LocalFailure,
                 }
             return Ok(take keys)
         },
@@ -85,7 +85,7 @@ fn derive_keys(
             drop(take returned)
             match error {
                 Invalid => Error(IllegalParameter),
-                _ => Error(LocalFailure),
+                Denied | Issued | Spent | Capacity(..) => Error(LocalFailure),
             }
         },
     }
@@ -147,7 +147,7 @@ fn derive_psk_keys(
             drop(take returned)
             match error {
                 Invalid => Error(IllegalParameter),
-                _ => Error(LocalFailure),
+                Denied | Issued | Spent | Capacity(..) => Error(LocalFailure),
             }
         },
     }

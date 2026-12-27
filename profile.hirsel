@@ -57,7 +57,10 @@ fn permits_pinned_signature(p: TlsProfile, scheme: u16) -> bool noalloc {
         OwnedHybrid1 => false,
         _ if p == BridgeHybrid1
             || p == BridgeMlKem1024 => scheme == ED25519_CODE || scheme == ECDSA_P256_CODE,
-        _ => true,
+        handshake.Compatibility
+            | handshake.BridgeHybrid1
+            | handshake.BridgeMlKem1024
+            | handshake.PublicWeb1 => true,
     }
 }
 
@@ -106,7 +109,7 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
     }
     let raw = match h.raw {
         Some(RawKeys(peer: Some(_), ..)) => true,
-        Some(_) => return None,
+        Some(RawKeys(expected: _, peer: None | Some(..))) => return None,
         None => false,
     }
     if let None = h.pin {
@@ -116,7 +119,7 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
     }
     let name: Option[Bytes] = match h.side {
         Client if h.name_verified => Some(clone(h.name)),
-        _ => None,
+        Client | Server => None,
     }
     Some(PeerEvidence(
         profile: h.policy.profile,

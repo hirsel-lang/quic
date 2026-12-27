@@ -152,7 +152,15 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64, u64) waits {
                         }
                     }
                 },
-                _ => (),
+                quic.Opened(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..)
+                    | quic.Closed(..) => (),
             }
         }
         list.clear(mut events)

@@ -23,7 +23,25 @@ fn probing_frame(f: codec.Frame) -> bool {
         PathChallenge(_) => true,
         PathResponse(_) => true,
         NewConnectionId(..) => true,
-        _ => false,
+        codec.Ping
+            | codec.Ack(..)
+            | codec.ResetStream(..)
+            | codec.StopSending(..)
+            | codec.Crypto(..)
+            | codec.NewToken(..)
+            | codec.Stream(..)
+            | codec.MaxData(..)
+            | codec.MaxStreamData(..)
+            | codec.MaxStreams(..)
+            | codec.DataBlocked(..)
+            | codec.StreamDataBlocked(..)
+            | codec.StreamsBlocked(..)
+            | codec.RetireConnectionId(..)
+            | codec.TransportClose(..)
+            | codec.ApplicationClose(..)
+            | codec.HandshakeDone
+            | codec.ResetStreamAt(..)
+            | codec.Datagram(..) => false,
     }
 }
 

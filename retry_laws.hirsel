@@ -59,7 +59,7 @@ fn tag_verifies(retry: Bytes, odcid: Bytes) -> bool {
         mut empty,
     ) {
         Ok(0) => true,
-        _ => false,
+        Ok(..) | Error(..) => false,
     }
 }
 

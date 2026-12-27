@@ -110,7 +110,14 @@ fn any_delivery(events: List[quic.Event]) -> bool {
             Opened(..) => return true,
             Readable(..) => return true,
             Datagram(..) => return true,
-            _ => (),
+            quic.Connected(..)
+                | quic.EarlyDataRejected(..)
+                | quic.Writable(..)
+                | quic.Acked(..)
+                | quic.Reset(..)
+                | quic.Stopped(..)
+                | quic.DatagramRoomChanged(..)
+                | quic.Closed(..) => (),
         }
     }
     false
@@ -301,7 +308,14 @@ fn raw_refusal(random: Random, take presented: Presented) -> (List[quic.Event], 
 fn refused_as(events: List[quic.Event], code: u64) -> bool {
     match closed_by(events) {
         Some(Transport(code: got, frame: 0)) => got == code,
-        _ => false,
+        None
+            | Some(
+                quic.Transport(..)
+                    | quic.Application(..)
+                    | quic.Idle
+                    | quic.Reset
+                    | quic.Refused(..),
+            ) => false,
     }
 }
 

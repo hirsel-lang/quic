@@ -37,7 +37,7 @@ fn classical_group(group: secret.Group) -> Result[Group, Error] noalloc {
     match group {
         X25519 => Ok(X25519),
         P256 => Ok(P256),
-        _ => Error(UnsupportedGroup),
+        P384 => Error(UnsupportedGroup),
     }
 }
 
@@ -63,7 +63,7 @@ fn pq(group: Group) -> bool noalloc {
 fn peer_key_error(take e: KeyError) -> Error noalloc {
     match e {
         Invalid => IllegalParameter,
-        _ => LocalFailure,
+        Denied | Tampered | Capacity(..) => LocalFailure,
     }
 }
 

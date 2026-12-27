@@ -91,7 +91,12 @@ pub fn read_header(
             token = take_span(mut c, len)?
             take_span(mut c, 16)?
         },
-        _ => {
+        codec.Initial
+            | codec.ZeroRtt
+            | codec.Handshake
+            | codec.OneRtt
+            | codec.Negotiation
+            | codec.OtherVersion => {
             let len = end - bitpack.position(c)
             take_span(mut c, len)?
         },
@@ -141,7 +146,13 @@ pub fn read_first_header(
     match h.kind {
         OtherVersion if !server => Error(UnsupportedVersion),
         OtherVersion if len < 1200 => Error(SmallUnsupportedVersion),
-        _ => Ok(h),
+        codec.Initial
+            | codec.ZeroRtt
+            | codec.Handshake
+            | codec.Retry
+            | codec.OneRtt
+            | codec.Negotiation
+            | codec.OtherVersion => Ok(h),
     }
 }
 
@@ -289,7 +300,10 @@ pub fn write_long_header(
         Initial => 0xc0u8,
         ZeroRtt => 0xd0u8,
         Handshake => 0xe0u8,
-        _ => return Error(InvalidValue),
+        codec.Retry
+            | codec.OneRtt
+            | codec.Negotiation
+            | codec.OtherVersion => return Error(InvalidValue),
     }
     if list.len(destination) > 20 || list.len(source) > 20 {
         return Error(ConnectionIdLength)

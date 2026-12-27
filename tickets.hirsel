@@ -130,7 +130,10 @@ fn has_pin(pins: List[Pin], pin: Pin) -> bool noalloc {
         match (candidate, pin) {
             (Spki(a), Spki(b)) if a == b => return true,
             (Cert(a), Cert(b)) if a == b => return true,
-            _ => (),
+            (
+                handshake.Spki(..) | handshake.Cert(..),
+                handshake.Spki(..) | handshake.Cert(..)
+            ) => (),
         }
     }
     false

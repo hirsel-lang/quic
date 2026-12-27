@@ -4,7 +4,7 @@ fn received_number(c: Connection, level: packet.Space, n: u64) -> bool noalloc {
     match level {
         Initial => n < c.initial.discard_before || covers(c.initial.received, n, n),
         Handshake => n < c.encrypted.discard_before || covers(c.encrypted.received, n, n),
-        _ => {
+        Application | Rtp | Rtcp => {
             if c.rx_path != 0 {
                 return extra_received(c, n)
             }
@@ -45,7 +45,7 @@ fn note_receive(mut c: Connection, now: u64, level: packet.Space, number: u64, a
                 }
             }
         },
-        _ => {
+        Application | Rtp | Rtcp => {
             if c.rx_path != 0 {
                 note_extra_receive(mut c, now, number, ack, ecn)
             } else {
@@ -144,7 +144,7 @@ fn crypto_frame(mut c: Connection, level: packet.Space, offset: u64, data: Bytes
     match level {
         Initial => receive_crypto(mut c.initial.crypto_in, offset, data),
         Handshake => receive_crypto(mut c.encrypted.crypto_in, offset, data),
-        _ => receive_crypto(mut c.application.crypto_in, offset, data),
+        Application | Rtp | Rtcp => receive_crypto(mut c.application.crypto_in, offset, data),
     }
 }
 
@@ -152,7 +152,7 @@ fn check_ack(c: Connection, level: packet.Space, ranges: List[codec.AckRange]) -
     match level {
         Initial => valid_ack(c.initial, ranges),
         Handshake => valid_ack(c.encrypted, ranges),
-        _ => valid_ack(c.application, ranges),
+        Application | Rtp | Rtcp => valid_ack(c.application, ranges),
     }
 }
 
@@ -291,7 +291,20 @@ fn apply_frame(
             confirm(mut c, now)
             Ok(ElicitsAck)
         },
-        _ => match stream_frame(mut c.streams, c.handle, f, input, mut events)? {
+        codec.Ping
+            | codec.ResetStream(..)
+            | codec.StopSending(..)
+            | codec.Stream(..)
+            | codec.MaxData(..)
+            | codec.MaxStreamData(..)
+            | codec.MaxStreams(..)
+            | codec.DataBlocked(..)
+            | codec.StreamDataBlocked(..)
+            | codec.StreamsBlocked(..)
+            | codec.ResetStreamAt(..)
+            | codec.Datagram(
+                ..,
+            ) => match stream_frame(mut c.streams, c.handle, f, input, mut events)? {
             Some(reason) => Ok(Lost(reason)),
             None => Ok(ElicitsAck),
         },
@@ -302,7 +315,24 @@ fn codec_failure(e: codec.CodecError) -> ConnectionFailure noalloc {
     match e {
         FrameEncodingError(t) => Wire(0x07, t),
         ProtocolViolation(t) => Wire(0x0a, t),
-        _ => Wire(0x01, 0),
+        codec.Truncated
+            | codec.Bounds
+            | codec.VarintOverflow
+            | codec.PacketNumber
+            | codec.FixedBit
+            | codec.ReservedBits
+            | codec.ConnectionIdLength
+            | codec.VersionList
+            | codec.RetryToken
+            | codec.NoPacketNumber
+            | codec.SampleTooShort
+            | codec.DatagramTooShort
+            | codec.SmallUnsupportedVersion
+            | codec.UnsupportedVersion
+            | codec.CoalescedDestination
+            | codec.CoalescedUnnumbered
+            | codec.InvalidValue
+            | codec.RangeRoom(..) => Wire(0x01, 0),
     }
 }
 
@@ -433,7 +463,7 @@ fn apply_packet_with(
                 ElicitsAck => {
                     ack = true
                 },
-                _ => (),
+                quic.Quiet | quic.PeerClose(..) | quic.Lost(..) => (),
             }
             if !open_life(c) {
                 return Ok(())
@@ -447,7 +477,40 @@ fn apply_packet_with(
                 list.reserve(mut ack_ranges, n)
                 continue
             },
-            Error(e) => return Error(codec_failure(e)),
+            Error(codec.Truncated) => return Error(codec_failure(codec.Truncated)),
+            Error(codec.Bounds) => return Error(codec_failure(codec.Bounds)),
+            Error(codec.VarintOverflow) => return Error(codec_failure(codec.VarintOverflow)),
+            Error(codec.PacketNumber) => return Error(codec_failure(codec.PacketNumber)),
+            Error(codec.FixedBit) => return Error(codec_failure(codec.FixedBit)),
+            Error(codec.ReservedBits) => return Error(codec_failure(codec.ReservedBits)),
+            Error(
+                codec.ConnectionIdLength,
+            ) => return Error(codec_failure(codec.ConnectionIdLength)),
+            Error(codec.VersionList) => return Error(codec_failure(codec.VersionList)),
+            Error(codec.RetryToken) => return Error(codec_failure(codec.RetryToken)),
+            Error(codec.NoPacketNumber) => return Error(codec_failure(codec.NoPacketNumber)),
+            Error(codec.SampleTooShort) => return Error(codec_failure(codec.SampleTooShort)),
+            Error(codec.DatagramTooShort) => return Error(codec_failure(codec.DatagramTooShort)),
+            Error(
+                codec.SmallUnsupportedVersion,
+            ) => return Error(codec_failure(codec.SmallUnsupportedVersion)),
+            Error(
+                codec.UnsupportedVersion,
+            ) => return Error(codec_failure(codec.UnsupportedVersion)),
+            Error(
+                codec.CoalescedDestination,
+            ) => return Error(codec_failure(codec.CoalescedDestination)),
+            Error(
+                codec.CoalescedUnnumbered,
+            ) => return Error(codec_failure(codec.CoalescedUnnumbered)),
+            Error(codec.InvalidValue) => return Error(codec_failure(codec.InvalidValue)),
+            Error(
+                codec.FrameEncodingError(e),
+            ) => return Error(codec_failure(codec.FrameEncodingError(e))),
+            Error(
+                codec.ProtocolViolation(e),
+            ) => return Error(codec_failure(codec.ProtocolViolation(e))),
+
         }
         c.probing_only = c.probing_only && probing_frame(f)
         if kind == Initial || kind == Handshake {
@@ -568,7 +631,7 @@ fn open_for_connection(
             mut wire,
             mut plain,
         ),
-        _ => Error(Dropped(KeysUnavailable)),
+        codec.Retry | codec.Negotiation | codec.OtherVersion => Error(Dropped(KeysUnavailable)),
     }
 }
 

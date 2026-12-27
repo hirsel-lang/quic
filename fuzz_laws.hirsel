@@ -165,7 +165,7 @@ fn fz_frame_allowed_oracle(t: u64, kind: codec.PacketKind) -> bool noalloc {
             || t == 0x30
             || t == 0x31,
         OneRtt => t <= 0x1e || t == 0x24 || t == 0x30 || t == 0x31,
-        _ => false,
+        codec.Retry | codec.Negotiation | codec.OtherVersion => false,
     }
 }
 
@@ -541,7 +541,26 @@ fn fz_check_frame_roundtrip(mut rng: u64) {
             Padding(_) => false,
             Stream(explicit_len: el, ..) => el,
             Datagram(explicit_len: el, ..) => el,
-            _ => true,
+            codec.Ping
+                | codec.Ack(..)
+                | codec.ResetStream(..)
+                | codec.StopSending(..)
+                | codec.Crypto(..)
+                | codec.NewToken(..)
+                | codec.MaxData(..)
+                | codec.MaxStreamData(..)
+                | codec.MaxStreams(..)
+                | codec.DataBlocked(..)
+                | codec.StreamDataBlocked(..)
+                | codec.StreamsBlocked(..)
+                | codec.NewConnectionId(..)
+                | codec.RetireConnectionId(..)
+                | codec.PathChallenge(..)
+                | codec.PathResponse(..)
+                | codec.TransportClose(..)
+                | codec.ApplicationClose(..)
+                | codec.HandshakeDone
+                | codec.ResetStreamAt(..) => true,
         }
         if explicit && wlen > 1 {
             let expected_t = fz_frame_type_of(frame)
@@ -844,7 +863,20 @@ fn fz_frame_spans_valid(f: codec.Frame, end: u64) -> bool noalloc {
         TransportClose(reason: d, ..) => fz_span_in(d, end),
         ApplicationClose(reason: d, ..) => fz_span_in(d, end),
         Datagram(data: d, ..) => fz_span_in(d, end),
-        _ => true,
+        codec.Padding(..)
+            | codec.Ping
+            | codec.Ack(..)
+            | codec.ResetStream(..)
+            | codec.StopSending(..)
+            | codec.MaxData(..)
+            | codec.MaxStreamData(..)
+            | codec.MaxStreams(..)
+            | codec.DataBlocked(..)
+            | codec.StreamDataBlocked(..)
+            | codec.StreamsBlocked(..)
+            | codec.RetireConnectionId(..)
+            | codec.HandshakeDone
+            | codec.ResetStreamAt(..) => true,
     }
 }
 
@@ -898,7 +930,27 @@ fn fz_fuzz_raw_frames(mut rng: u64) {
                 },
                 Ok(None) => break,
                 Error(RangeRoom(_)) => break,
-                Error(_) => break,
+                Error(
+                    codec.Truncated
+                        | codec.Bounds
+                        | codec.VarintOverflow
+                        | codec.PacketNumber
+                        | codec.FixedBit
+                        | codec.ReservedBits
+                        | codec.ConnectionIdLength
+                        | codec.VersionList
+                        | codec.RetryToken
+                        | codec.NoPacketNumber
+                        | codec.SampleTooShort
+                        | codec.DatagramTooShort
+                        | codec.SmallUnsupportedVersion
+                        | codec.UnsupportedVersion
+                        | codec.CoalescedDestination
+                        | codec.CoalescedUnnumbered
+                        | codec.InvalidValue
+                        | codec.FrameEncodingError(..)
+                        | codec.ProtocolViolation(..),
+                ) => break,
             }
         }
         assert(steps <= wlen)
@@ -1258,7 +1310,32 @@ fn fz_check_pn_oracle(mut rng: u64) {
                         assert(a == b && (b & (w - 1)) == tr && b <= codec.MAX_VARINT)
                     },
                     (None, Error(PacketNumber)) => (),
-                    _ => fail("decode_packet_number edge mismatch"),
+                    (
+                        _,
+                        Ok(..)
+                            | Error(
+                                codec.Truncated
+                                    | codec.Bounds
+                                    | codec.VarintOverflow
+                                    | codec.PacketNumber
+                                    | codec.FixedBit
+                                    | codec.ReservedBits
+                                    | codec.ConnectionIdLength
+                                    | codec.VersionList
+                                    | codec.RetryToken
+                                    | codec.NoPacketNumber
+                                    | codec.SampleTooShort
+                                    | codec.DatagramTooShort
+                                    | codec.SmallUnsupportedVersion
+                                    | codec.UnsupportedVersion
+                                    | codec.CoalescedDestination
+                                    | codec.CoalescedUnnumbered
+                                    | codec.InvalidValue
+                                    | codec.FrameEncodingError(..)
+                                    | codec.ProtocolViolation(..)
+                                    | codec.RangeRoom(..),
+                            )
+                    ) => fail("decode_packet_number edge mismatch"),
                 }
             }
         }
@@ -1280,7 +1357,32 @@ fn fz_check_pn_oracle(mut rng: u64) {
                 assert(a == b && (b & (w - 1)) == tr && b <= codec.MAX_VARINT)
             },
             (None, Error(PacketNumber)) => (),
-            _ => fail("decode_packet_number PRNG mismatch"),
+            (
+                _,
+                Ok(..)
+                    | Error(
+                        codec.Truncated
+                            | codec.Bounds
+                            | codec.VarintOverflow
+                            | codec.PacketNumber
+                            | codec.FixedBit
+                            | codec.ReservedBits
+                            | codec.ConnectionIdLength
+                            | codec.VersionList
+                            | codec.RetryToken
+                            | codec.NoPacketNumber
+                            | codec.SampleTooShort
+                            | codec.DatagramTooShort
+                            | codec.SmallUnsupportedVersion
+                            | codec.UnsupportedVersion
+                            | codec.CoalescedDestination
+                            | codec.CoalescedUnnumbered
+                            | codec.InvalidValue
+                            | codec.FrameEncodingError(..)
+                            | codec.ProtocolViolation(..)
+                            | codec.RangeRoom(..),
+                    )
+            ) => fail("decode_packet_number PRNG mismatch"),
         }
     }
     for bad_size in [0u8, 5u8, 8u8, 255u8] {

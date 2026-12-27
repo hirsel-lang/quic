@@ -96,7 +96,7 @@ fn packet_permission(kind: PacketKind) -> u8 noalloc {
         Handshake => 2,
         ZeroRtt => 4,
         OneRtt => 8,
-        _ => 0,
+        codec.Retry | codec.Negotiation | codec.OtherVersion => 0,
     }
 }
 
@@ -153,7 +153,25 @@ pub fn next_frame(
             list.truncate(mut ack_ranges, mark)
             match e {
                 RangeRoom(n) => Error(RangeRoom(n)),
-                _ => Error(FrameEncodingError(t)),
+                codec.Truncated
+                    | codec.Bounds
+                    | codec.VarintOverflow
+                    | codec.PacketNumber
+                    | codec.FixedBit
+                    | codec.ReservedBits
+                    | codec.ConnectionIdLength
+                    | codec.VersionList
+                    | codec.RetryToken
+                    | codec.NoPacketNumber
+                    | codec.SampleTooShort
+                    | codec.DatagramTooShort
+                    | codec.SmallUnsupportedVersion
+                    | codec.UnsupportedVersion
+                    | codec.CoalescedDestination
+                    | codec.CoalescedUnnumbered
+                    | codec.InvalidValue
+                    | codec.FrameEncodingError(..)
+                    | codec.ProtocolViolation(..) => Error(FrameEncodingError(t)),
             }
         },
     }

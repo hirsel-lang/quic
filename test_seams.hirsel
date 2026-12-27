@@ -252,7 +252,26 @@ pub fn received_frames(e: Endpoint) -> (bool, bool, bool) {
             MaxData(_) => {
                 max_data = true
             },
-            _ => (),
+            codec.Padding(..)
+                | codec.Ping
+                | codec.ResetStream(..)
+                | codec.StopSending(..)
+                | codec.Crypto(..)
+                | codec.NewToken(..)
+                | codec.MaxStreamData(..)
+                | codec.MaxStreams(..)
+                | codec.DataBlocked(..)
+                | codec.StreamDataBlocked(..)
+                | codec.StreamsBlocked(..)
+                | codec.NewConnectionId(..)
+                | codec.RetireConnectionId(..)
+                | codec.PathChallenge(..)
+                | codec.PathResponse(..)
+                | codec.TransportClose(..)
+                | codec.ApplicationClose(..)
+                | codec.HandshakeDone
+                | codec.ResetStreamAt(..)
+                | codec.Datagram(..) => (),
         }
     }
     (stream, ack, max_data)

@@ -180,7 +180,27 @@ fn describe_frames(input: Bytes, at: u64, end: u64, kind: codec.PacketKind) -> L
                 list.reserve(mut ranges, n)
                 continue
             },
-            Error(_) => {
+            Error(
+                codec.Truncated
+                    | codec.Bounds
+                    | codec.VarintOverflow
+                    | codec.PacketNumber
+                    | codec.FixedBit
+                    | codec.ReservedBits
+                    | codec.ConnectionIdLength
+                    | codec.VersionList
+                    | codec.RetryToken
+                    | codec.NoPacketNumber
+                    | codec.SampleTooShort
+                    | codec.DatagramTooShort
+                    | codec.SmallUnsupportedVersion
+                    | codec.UnsupportedVersion
+                    | codec.CoalescedDestination
+                    | codec.CoalescedUnnumbered
+                    | codec.InvalidValue
+                    | codec.FrameEncodingError(..)
+                    | codec.ProtocolViolation(..),
+            ) => {
                 list.push(mut frames, Malformed(at: here))
                 break
             },
@@ -313,7 +333,11 @@ fn log_committed(
         match kind {
             Initial => take_sealed(mut c.initial, number),
             Handshake => take_sealed(mut c.encrypted, number),
-            _ => take_sealed(mut c.application, number),
+            codec.ZeroRtt
+                | codec.Retry
+                | codec.OneRtt
+                | codec.Negotiation
+                | codec.OtherVersion => take_sealed(mut c.application, number),
         }
     }
     let Some(l) = sealed else {

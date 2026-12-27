@@ -409,7 +409,7 @@ pub fn ecn_state(r: Recovery) -> Ecn noalloc {
 pub fn ecn_mark(r: Recovery) -> u8 noalloc {
     match r.ecn {
         Failed => 0,
-        _ => 2,
+        Testing | Capable => 2,
     }
 }
 
@@ -438,7 +438,7 @@ pub fn cubic_epoch(r: Recovery) -> Option[u64] noalloc {
 pub fn css(r: Recovery) -> Option[u64] noalloc {
     match r.hystart.phase {
         Css(rounds: n, ..) => Some(n),
-        _ => None,
+        SlowStart | Done => None,
     }
 }
 
@@ -475,7 +475,7 @@ pub fn on_sent(
             && in_flight
             && eliciting
             && !probe => Some(bbr_sent(mut r.bbr, now, inflight, size, r.app_limited)),
-        _ => None,
+        Reno | CubicHystart | Bbr2 => None,
     }
     if r.tracks[space].first > 0 {
         make_room(mut r.tracks[space])
@@ -807,7 +807,7 @@ fn on_lost(mut r: Recovery, now: u64) {
         }
         let contiguous = match (previous, p.prev) {
             (Some(a), Some(b)) => a == b,
-            _ => false,
+            (None | Some(..), None | Some(..)) => false,
         }
         if !contiguous {
             start = None
@@ -921,7 +921,7 @@ fn process_ecn(
 fn hystart_active(r: Recovery) -> bool noalloc {
     match r.hystart.phase {
         Done => false,
-        _ => {
+        SlowStart | Css(..) => {
             if let None = r.ssthresh {
                 return true
             }
@@ -1033,7 +1033,7 @@ fn cubic_acked(mut r: Recovery, now: u64, size: u64, sampled: bool) noalloc {
             Css(..) => {
                 r.window += size / CSS_GROWTH_DIVISOR
             },
-            _ => {
+            SlowStart | Done => {
                 r.window += size
             },
         }
@@ -1181,7 +1181,7 @@ fn loss_time_space(r: Recovery) -> Option[(u64, u64)] noalloc {
         if let Some(t) = r.tracks[space].loss_time {
             best = match best {
                 Some((b, s)) if b <= t => Some((b, s)),
-                _ => Some((t, space)),
+                None | Some(..) => Some((t, space)),
             }
         }
     }
@@ -1242,7 +1242,7 @@ fn pto_time_space(r: Recovery, now: u64) -> Option[(u64, u64)] noalloc {
         }
         best = match best {
             Some((b, s)) if b <= t => Some((b, s)),
-            _ => Some((t, space)),
+            None | Some(..) => Some((t, space)),
         }
     }
     best

@@ -113,7 +113,17 @@ fn handshake_led(first: u8) -> bool {
 fn connected_peer(event: quic.Event) -> quic.ConnectionHandle {
     match event {
         Connected(c: peer, alpn: alpn) if alpn == "h3" => peer,
-        _ => fail("a matching client certificate must connect with h3"),
+        quic.Connected(..)
+            | quic.Opened(..)
+            | quic.Readable(..)
+            | quic.EarlyDataRejected(..)
+            | quic.Writable(..)
+            | quic.Acked(..)
+            | quic.Reset(..)
+            | quic.Stopped(..)
+            | quic.Datagram(..)
+            | quic.DatagramRoomChanged(..)
+            | quic.Closed(..) => fail("a matching client certificate must connect with h3"),
     }
 }
 
@@ -375,7 +385,7 @@ fn profile_refused(take offer: List[String], rotated: bool, alert: u64) {
     let named = match reason {
         Alpn => alert == 0x0178,
         Pin => alert == 0x012a,
-        _ => false,
+        quic.Version | quic.Limit(..) | quic.Token | quic.Certificate => false,
     }
     if !named {
         fail("the server refused for another reason")
@@ -1439,7 +1449,15 @@ fn send_then_close(
             Closed(..) => {
                 closed = true
             },
-            _ => (),
+            quic.Connected(..)
+                | quic.Opened(..)
+                | quic.EarlyDataRejected(..)
+                | quic.Writable(..)
+                | quic.Acked(..)
+                | quic.Reset(..)
+                | quic.Stopped(..)
+                | quic.Datagram(..)
+                | quic.DatagramRoomChanged(..) => (),
         }
     }
     if !readable || !closed || quic.live_connections(server) != 0 {
@@ -1734,7 +1752,17 @@ fn keep_gaps(sent: List[u64], from: u64) -> List[u64] {
 fn keep_idle_closed(seen: Option[(u64, quic.CloseReason)]) -> Option[u64] {
     match seen {
         Some((at, Idle)) => Some(at),
-        _ => None,
+        None
+            | Some(
+                (
+                    _,
+                    quic.Transport(..)
+                        | quic.Application(..)
+                        | quic.Idle
+                        | quic.Reset
+                        | quic.Refused(..),
+                ),
+            ) => None,
     }
 }
 

@@ -216,7 +216,7 @@ fn check_external_flight(
                 fail("Finished or authenticated TLS state differs from the independent oracle")
             }
         },
-        _ => fail("signature verdict differs from the independent oracle"),
+        Ok(..) | Error(..) => fail("signature verdict differs from the independent oracle"),
     }
 }
 

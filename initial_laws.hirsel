@@ -214,7 +214,16 @@ fn server_vector() {
     }
     match (hello.suite, hello.group) {
         (Aes128GcmSha256, Some(X25519)) => (),
-        _ => fail("RFC 9001 A.3 suite and key share"),
+        (
+            Aes128GcmSha256 | Aes256GcmSha384 | ChaCha20Poly1305Sha256,
+            None
+                | Some(
+                    handshake.X25519
+                        | handshake.P256
+                        | handshake.X25519MlKem768
+                        | handshake.MlKem1024,
+                )
+        ) => fail("RFC 9001 A.3 suite and key share"),
     }
 }
 
@@ -594,7 +603,7 @@ fn reviewed_reassembled(raw: Bytes, ends: Bytes, wire: Bytes) -> bool {
     }
     match quic.crypto_message(mut reader) {
         Ok(Some(again)) => again == wire,
-        _ => false,
+        Ok(None | Some(..)) | Error(..) => false,
     }
 }
 

@@ -1146,7 +1146,14 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
     }
     match c4_closed {
         Some(Transport(code: 0x02, ..)) => (),
-        _ => fail("server did not answer limit exhaustion with CONNECTION_REFUSED (0x02)"),
+        None
+            | Some(
+                quic.Transport(..)
+                    | quic.Application(..)
+                    | quic.Idle
+                    | quic.Reset
+                    | quic.Refused(..),
+            ) => fail("server did not answer limit exhaustion with CONNECTION_REFUSED (0x02)"),
     }
     let mut at_server: List[quic.Event] = list.new()
     quic.timeout(mut server, mut at_server, 5040000000)

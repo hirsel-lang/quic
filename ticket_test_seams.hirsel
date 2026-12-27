@@ -39,7 +39,7 @@ pub fn ticket_psk_refuses_guest_key_for_law(s: ClientSession) -> bool {
     let mut out: Bytes = list.with_capacity(128)
     match secret.wrap(guest, s.psk, mut out) {
         Error(Denied) => list.len(out) == 0,
-        _ => false,
+        Ok(..) | Error(Denied | Invalid | Tampered | Capacity(..)) => false,
     }
 }
 

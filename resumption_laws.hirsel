@@ -230,7 +230,8 @@ fn reconnect_with_ticket(
         AlgorithmIdentifier(
             alg,
         ) => assert(alg == b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"),
-        _ => fail("missing issuer algorithm"),
+        handshake.UnavailableAlgorithm
+            | handshake.NoIssuerCertificate => fail("missing issuer algorithm"),
     }
     assert(evidence.verified_name == None)
     if resumed {
@@ -748,7 +749,16 @@ fn fallback_after_early_rejection(
                     delivered = true
                 },
                 Closed(..) => fail("server could not finish PSK resumption"),
-                _ => (),
+                quic.Connected(..)
+                    | quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut client_events)

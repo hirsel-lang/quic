@@ -387,7 +387,15 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
                     finished = result.unwrap(quic.read(mut client, c, id, mut body))
                 },
                 Closed(..) => fail("client closed during preferred-address transfer"),
-                _ => (),
+                quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut at_client)
@@ -626,7 +634,20 @@ fn sim_receive(
     match host.udp_recv(mut socket, mut data, mut packets, At(clock, order.max(wake, now + 1))) {
         Ok(_) => (),
         Error(TimedOut) => (),
-        Error(_) => fail("sim.udp receive failed"),
+        Error(
+            Denied
+                | Refused
+                | Unreachable
+                | InUse
+                | Reset
+                | Aborted
+                | Other(..)
+                | Tls(..)
+                | BoundNotListening(..)
+                | Oversize(..)
+                | Exhausted
+                | NoSpace,
+        ) => fail("sim.udp receive failed"),
     }
     let at = host.mono_ns(clock)
     for p in packets {
@@ -784,7 +805,14 @@ fn rebind_server(take plan: RebindEnd) -> RebindServer waits {
                 Closed(..) => {
                     trace.closed = true
                 },
-                _ => (),
+                quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut events)
@@ -1198,7 +1226,15 @@ fn bulk_run(
                     }
                 },
                 Closed(..) => fail("server closed during the download"),
-                _ => (),
+                quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         for event in at_client {
@@ -1209,7 +1245,16 @@ fn bulk_run(
                     }
                 },
                 Closed(..) => fail("client closed during the download"),
-                _ => (),
+                quic.Connected(..)
+                    | quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         list.clear(mut at_client)

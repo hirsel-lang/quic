@@ -436,7 +436,26 @@ fn check_reliable_delivery() {
     }
     match quic.read(mut server, s, id, mut into) {
         Error(StreamReset(7)) => (),
-        _ => fail("a read past the reliable size did not report the reset"),
+        Ok(..)
+            | Error(
+                quic.Config
+                    | quic.RetrySetting(..)
+                    | quic.AckSetting(..)
+                    | quic.PathSetting(..)
+                    | quic.Capacity(..)
+                    | quic.CidSetting(..)
+                    | quic.CidExhausted
+                    | quic.ReceiveWindow
+                    | quic.Limit
+                    | quic.Handshake(..)
+                    | quic.UnknownConnection
+                    | quic.UnknownStream
+                    | quic.StreamState
+                    | StreamReset(..)
+                    | quic.TooLarge(..)
+                    | quic.Unsupported
+                    | quic.Path(..),
+            ) => fail("a read past the reliable size did not report the reset"),
     }
 }
 
@@ -863,7 +882,24 @@ fn replay_flood(
                 Closed(_, Transport(code: 0x03, frame: 0x0a)) => {
                     refused = true
                 },
-                _ => (),
+                quic.Connected(..)
+                    | quic.Opened(..)
+                    | quic.Readable(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..)
+                    | quic.Closed(
+                        _,
+                        quic.Transport(..)
+                            | quic.Application(..)
+                            | quic.Idle
+                            | quic.Reset
+                            | quic.Refused(..),
+                    ) => (),
             }
         }
         list.clear(mut events)
@@ -2447,7 +2483,24 @@ fn check_reset_is_told(bidi: bool, reliable: u64, stops: bool) {
                         Error(StreamReset(code)) => {
                             assert(code == 7 && had == reliable)
                         },
-                        Error(_) => fail("the stream went before its reset was read"),
+                        Error(
+                            quic.Config
+                                | quic.RetrySetting(..)
+                                | quic.AckSetting(..)
+                                | quic.PathSetting(..)
+                                | quic.Capacity(..)
+                                | quic.CidSetting(..)
+                                | quic.CidExhausted
+                                | quic.ReceiveWindow
+                                | quic.Limit
+                                | quic.Handshake(..)
+                                | quic.UnknownConnection
+                                | quic.UnknownStream
+                                | quic.StreamState
+                                | quic.TooLarge(..)
+                                | quic.Unsupported
+                                | quic.Path(..),
+                        ) => fail("the stream went before its reset was read"),
                     }
                 }
                 assert(into == list.slice(b"body", 0, reliable))
@@ -2455,7 +2508,17 @@ fn check_reset_is_told(bidi: bool, reliable: u64, stops: bool) {
             Reset(s: of, code: 7, ..) if of == id => {
                 told = true
             },
-            _ => (),
+            quic.Connected(..)
+                | quic.Opened(..)
+                | quic.Readable(..)
+                | quic.EarlyDataRejected(..)
+                | quic.Writable(..)
+                | quic.Acked(..)
+                | quic.Reset(..)
+                | quic.Stopped(..)
+                | quic.Datagram(..)
+                | quic.DatagramRoomChanged(..)
+                | quic.Closed(..) => (),
         }
     }
     assert(readable && told)

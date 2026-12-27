@@ -183,7 +183,14 @@ fn qns_run(seed: u64, conns: u64) -> String {
                             }
                         }
                     },
-                    _ => (),
+                    quic.Opened(..)
+                        | quic.EarlyDataRejected(..)
+                        | quic.Writable(..)
+                        | quic.Acked(..)
+                        | quic.Reset(..)
+                        | quic.Stopped(..)
+                        | quic.Datagram(..)
+                        | quic.DatagramRoomChanged(..) => (),
                 }
             }
             list.clear(mut at_client)
@@ -209,10 +216,23 @@ fn qns_run(seed: u64, conns: u64) -> String {
                         match reason {
                             Application(code: 0) => (),
                             Idle => (),
-                            _ => return "seed \(seed) conn \(k): the server's connection failed",
+                            quic.Transport(..)
+                                | quic.Application(..)
+                                | quic.Reset
+                                | quic.Refused(
+                                    ..,
+                                ) => return "seed \(seed) conn \(k): the server's connection failed",
                         }
                     },
-                    _ => (),
+                    quic.Connected(..)
+                        | quic.Opened(..)
+                        | quic.EarlyDataRejected(..)
+                        | quic.Writable(..)
+                        | quic.Acked(..)
+                        | quic.Reset(..)
+                        | quic.Stopped(..)
+                        | quic.Datagram(..)
+                        | quic.DatagramRoomChanged(..) => (),
                 }
             }
             list.clear(mut at_server)

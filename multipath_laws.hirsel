@@ -291,14 +291,52 @@ fn path_of(states: List[quic.PathState], id: u32) -> Option[quic.PathState] {
 fn path_refused(r: Result[u32, quic.QuicError], expected: quic.PathRefusal) -> bool {
     match r {
         Error(Path(got)) => got == expected,
-        _ => false,
+        Ok(..)
+            | Error(
+                quic.Config
+                    | quic.RetrySetting(..)
+                    | quic.AckSetting(..)
+                    | quic.PathSetting(..)
+                    | quic.Capacity(..)
+                    | quic.CidSetting(..)
+                    | quic.CidExhausted
+                    | quic.ReceiveWindow
+                    | quic.Limit
+                    | quic.Handshake(..)
+                    | quic.UnknownConnection
+                    | quic.UnknownStream
+                    | quic.StreamState
+                    | StreamReset(..)
+                    | quic.TooLarge(..)
+                    | quic.Unsupported
+                    | quic.Path(..),
+            ) => false,
     }
 }
 
 fn close_refused(r: Result[(), quic.QuicError], expected: quic.PathRefusal) -> bool {
     match r {
         Error(Path(got)) => got == expected,
-        _ => false,
+        Ok(..)
+            | Error(
+                quic.Config
+                    | quic.RetrySetting(..)
+                    | quic.AckSetting(..)
+                    | quic.PathSetting(..)
+                    | quic.Capacity(..)
+                    | quic.CidSetting(..)
+                    | quic.CidExhausted
+                    | quic.ReceiveWindow
+                    | quic.Limit
+                    | quic.Handshake(..)
+                    | quic.UnknownConnection
+                    | quic.UnknownStream
+                    | quic.StreamState
+                    | StreamReset(..)
+                    | quic.TooLarge(..)
+                    | quic.Unsupported
+                    | quic.Path(..),
+            ) => false,
     }
 }
 

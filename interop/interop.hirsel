@@ -283,7 +283,15 @@ fn report(e: quic.Endpoint, event: quic.Event, out: Stdout) -> bool waits {
             }
             true
         },
-        _ => false,
+        Opened(..)
+            | Readable(..)
+            | EarlyDataRejected(..)
+            | Writable(..)
+            | Acked(..)
+            | Reset(..)
+            | Stopped(..)
+            | Datagram(..)
+            | DatagramRoomChanged(..) => false,
     }
 }
 
@@ -440,7 +448,20 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         match host.udp_recv(mut socket, mut data, mut packets, At(clock, until)) {
             Ok(_) => (),
             Error(TimedOut) => (),
-            Error(_) => fail("UDP receive failed"),
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => fail("UDP receive failed"),
         }
         let at = host.mono_ns(clock)
         for p in packets {
@@ -461,7 +482,15 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
                     Opened(c: _, s: s, ..) => {
                         tr.stream = Some(s)
                     },
-                    _ => (),
+                    Readable(..)
+                        | EarlyDataRejected(..)
+                        | Writable(..)
+                        | Acked(..)
+                        | Reset(..)
+                        | Stopped(..)
+                        | Datagram(..)
+                        | DatagramRoomChanged(..)
+                        | Closed(..) => (),
                 }
             }
             if report(e, event, out) {

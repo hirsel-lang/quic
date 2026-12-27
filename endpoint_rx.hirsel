@@ -499,16 +499,16 @@ fn admit(
     let verdict = check_token(e, now, from, token_view, dcid_view)
     let invalid = match verdict {
         Invalid => true,
-        _ => false,
+        quic.NoToken | quic.Retried(..) | quic.AddressValidated => false,
     }
     let no_token = match verdict {
         NoToken => true,
-        _ => false,
+        quic.Retried(..) | quic.AddressValidated | quic.Invalid => false,
     }
     let (retried_odcid, retried, validated) = match take verdict {
         Retried(take odcid) => (Some(take odcid), true, true),
         AddressValidated => (None, false, true),
-        _ => (None, false, false),
+        quic.NoToken | quic.Invalid => (None, false, false),
     }
     if !retried && h.destination.len < 8 {
         dropped(mut e.drops, MalformedHeader)
@@ -552,7 +552,24 @@ fn admit(
             dropped(mut e.drops, ReceiveBuffer)
             return
         },
-        Error(_) => return,
+        Error(
+            quic.Config
+                | quic.RetrySetting(..)
+                | quic.AckSetting(..)
+                | quic.PathSetting(..)
+                | quic.CidSetting(..)
+                | quic.CidExhausted
+                | quic.ReceiveWindow
+                | quic.Limit
+                | quic.Handshake(..)
+                | quic.UnknownConnection
+                | quic.UnknownStream
+                | quic.StreamState
+                | StreamReset(..)
+                | quic.TooLarge(..)
+                | quic.Unsupported
+                | quic.Path(..),
+        ) => return,
     }
     match open_for_connection(mut c, now, h, mut wire, mut e.plain) {
         Error(Dropped(reason)) => dropped(mut e.drops, reason),
@@ -619,7 +636,23 @@ fn header_drop(err: codec.CodecError) -> DropReason noalloc {
         DatagramTooShort => DatagramTooShort,
         SmallUnsupportedVersion => SmallUnsupportedVersion,
         UnsupportedVersion => UnsupportedVersion,
-        _ => MalformedHeader,
+        codec.Truncated
+            | codec.Bounds
+            | codec.VarintOverflow
+            | codec.PacketNumber
+            | codec.FixedBit
+            | codec.ReservedBits
+            | codec.ConnectionIdLength
+            | codec.VersionList
+            | codec.RetryToken
+            | codec.NoPacketNumber
+            | codec.SampleTooShort
+            | codec.CoalescedDestination
+            | codec.CoalescedUnnumbered
+            | codec.InvalidValue
+            | codec.FrameEncodingError(..)
+            | codec.ProtocolViolation(..)
+            | codec.RangeRoom(..) => MalformedHeader,
     }
 }
 

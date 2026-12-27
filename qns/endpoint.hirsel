@@ -304,7 +304,7 @@ fn packet_type(k: quic.codec.PacketKind) -> String {
         Initial => "initial",
         ZeroRtt => "0RTT",
         Handshake => "handshake",
-        _ => "1RTT",
+        Retry | OneRtt | Negotiation | OtherVersion => "1RTT",
     }
 }
 
@@ -545,7 +545,16 @@ fn bind(n: Net, out: Stdout, ip: Ip, port: u16) -> UdpSocket waits {
                     Denied => "denied",
                     InUse => "in use",
                     Exhausted => "exhausted",
-                    _ => "other",
+                    Refused
+                        | Unreachable
+                        | Reset
+                        | TimedOut
+                        | Aborted
+                        | Other(..)
+                        | Tls(..)
+                        | BoundNotListening(..)
+                        | Oversize(..)
+                        | NoSpace => "other",
                 },
             )
             if let Other(code) = err {
@@ -764,6 +773,7 @@ fn serve_round(
                 let _ = group(mut server.trace, c)
                 say(out, "connected")
             },
+            Connected(..) => (),
             Readable(c: c, s: s, ..) => {
                 let i = reply_for(mut server.replies, c, s)
                 if server.replies[i].ready {
@@ -784,7 +794,14 @@ fn serve_round(
                     }
                 }
             },
-            _ => (),
+            Opened(..)
+                | EarlyDataRejected(..)
+                | Writable(..)
+                | Acked(..)
+                | Reset(..)
+                | Stopped(..)
+                | Datagram(..)
+                | DatagramRoomChanged(..) => (),
         }
     }
     list.clear(mut events)
@@ -942,7 +959,15 @@ fn fetch(
                     say(out, "closed early: \(closed_reason(reason))")
                     return Error(Exit(status: 1))
                 },
-                _ => (),
+                Opened(..)
+                    | EarlyDataRejected(..)
+                    | Writable(..)
+                    | Acked(..)
+                    | Reset(..)
+                    | Stopped(..)
+                    | Datagram(..)
+                    | DatagramRoomChanged(..)
+                    | Closed(..) => (),
             }
         }
         list.clear(mut events)

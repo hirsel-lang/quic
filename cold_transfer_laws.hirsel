@@ -148,7 +148,14 @@ fn cold_case(algorithm: quic.Controller) -> (u64, u64) {
                     }
                 },
                 Closed(..) => fail("client closed before the cold transfer finished"),
-                _ => (),
+                quic.Opened(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         for ev in at_server {
@@ -173,7 +180,15 @@ fn cold_case(algorithm: quic.Controller) -> (u64, u64) {
                     }
                 },
                 Closed(..) => fail("server closed before the cold transfer finished"),
-                _ => (),
+                quic.Connected(..)
+                    | quic.Opened(..)
+                    | quic.EarlyDataRejected(..)
+                    | quic.Writable(..)
+                    | quic.Acked(..)
+                    | quic.Reset(..)
+                    | quic.Stopped(..)
+                    | quic.Datagram(..)
+                    | quic.DatagramRoomChanged(..) => (),
             }
         }
         if completed == COLD_STREAMS {

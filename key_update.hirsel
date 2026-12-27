@@ -64,7 +64,19 @@ pub fn try_key_update(mut e: Endpoint, id: ConnectionHandle) -> Result[bool, Qui
                 return match path_keys.initiate(mut keys) {
                     Ok(()) => Ok(true),
                     Error(Blocked) => Ok(false),
-                    Error(_) => Error(Handshake(LocalFailure)),
+                    Error(
+                        path_keys.Paths
+                            | path_keys.Unknown
+                            | path_keys.Present
+                            | path_keys.Range
+                            | path_keys.Exhausted
+                            | path_keys.KeyUpdate
+                            | path_keys.Integrity
+                            | path_keys.Protection
+                            | path_keys.Schedule(..)
+                            | path_keys.Packet(..)
+                            | path_keys.Capacity(..),
+                    ) => Error(Handshake(LocalFailure)),
                 }
             }
             return Ok(false)

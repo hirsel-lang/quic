@@ -339,7 +339,7 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
     let mut gone = take c
     let frame: Option[CloseFrame] = match gone.life {
         Closing(f) => Some(clone(f)),
-        _ => None,
+        quic.Open | quic.Draining => None,
     }
     // The peer hears a close only on a path that still reaches it.
     let on = if gone.route == 0 {
@@ -384,7 +384,7 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
     }
     let unread = match gone.life {
         Draining => unread_streams(gone.streams),
-        _ => list.new(),
+        quic.Open | quic.Closing(..) => list.new(),
     }
     // A record without a deadline stays owed until `stage_closes` dates it.
     let owed = list.len(wire) > 0 || gone.deadline == None

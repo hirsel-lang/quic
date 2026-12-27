@@ -657,7 +657,7 @@ fn free_pieces(mut s: Send, from: u64) -> u64 noalloc {
     if s.head < list.len(s.pieces) && s.pieces[s.head].offset < s.floor {
         let owned = match s.pieces[s.head].data {
             Owned(_) => true,
-            _ => false,
+            quic.Held(..) | quic.Freed => false,
         }
         if owned {
             let acked = s.floor - order.max(s.pieces[s.head].offset, from)
@@ -714,7 +714,16 @@ fn ack_frame(
             return 0
         },
         ResetSent(id) => id,
-        _ => return 0,
+        quic.StopSent(..)
+            | quic.MaxDataSent
+            | quic.MaxStreamDataSent(..)
+            | quic.MaxStreamsSent(..)
+            | quic.DataBlockedSent
+            | quic.StreamBlockedSent(..)
+            | quic.StreamsBlockedSent(..)
+            | quic.DatagramSent(..)
+            | quic.NewCidSent(..)
+            | quic.Raw => return 0,
     }
     let Some(i) = find(st, id) else {
         return 0
@@ -767,7 +776,22 @@ fn ack_frame(
                     }
                 }
             },
-            _ => {
+            quic.ResetSent(..)
+                | quic.StopSent(..)
+                | quic.MaxDataSent
+                | quic.MaxStreamDataSent(..)
+                | quic.MaxStreamsSent(..)
+                | quic.DataBlockedSent
+                | quic.StreamBlockedSent(..)
+                | quic.StreamsBlockedSent(..)
+                | quic.DatagramSent(..)
+                | quic.NewAddressTokenSent
+                | quic.NewCidSent(..)
+                | quic.RetireSent(..)
+                | quic.PathControlSent(..)
+                | quic.PathAbandonSent(..)
+                | quic.NatSent
+                | quic.Raw => {
                 s.reset_acked = true
                 s.reset_pending = false
             },
@@ -1066,7 +1090,18 @@ fn probeable_frame(f: SentFrame) -> bool noalloc {
         StreamBlockedSent(_) => false,
         StreamsBlockedSent(..) => false,
         Raw => false,
-        _ => true,
+        quic.Data(..)
+            | quic.ResetSent(..)
+            | quic.StopSent(..)
+            | quic.MaxDataSent
+            | quic.MaxStreamDataSent(..)
+            | quic.MaxStreamsSent(..)
+            | quic.NewAddressTokenSent
+            | quic.NewCidSent(..)
+            | quic.RetireSent(..)
+            | quic.PathControlSent(..)
+            | quic.PathAbandonSent(..)
+            | quic.NatSent => true,
     }
 }
 
@@ -1427,7 +1462,7 @@ fn fin_pop(mut q: FinQueue) -> Option[u64] noalloc {
 fn release_reply(mut st: Streams, i: u64) {
     match st.list[i].reply {
         NoReply | WaitingFin => return,
-        _ => {},
+        quic.StagedFin | quic.SentFin | quic.ReturnedCredit => {},
     }
     while let Some(id) = fin_pop(mut st.fin_waiters) {
         if let Some(k) = find(st, id) {

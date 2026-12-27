@@ -229,7 +229,7 @@ fn bbr_probe_window(mut b: Bbr, now: u64, rtt: u64, inflight: u64, bdp: u64, mss
                     bbr_down(mut b, now)
                 }
             },
-            _ => (),
+            None | Some(..) => (),
         }
         return
     }
@@ -261,7 +261,13 @@ fn bbr_probe_window(mut b: Bbr, now: u64, rtt: u64, inflight: u64, bdp: u64, mss
         ProbeUp if now - b.phase_at > b.min_rtt && inflight >= mul_div(bdp, 5, 4) => {
             bbr_down(mut b, now)
         },
-        _ => (),
+        recovery.Startup
+            | recovery.Drain
+            | recovery.ProbeDown
+            | recovery.ProbeCruise
+            | recovery.ProbeRefill
+            | recovery.ProbeUp
+            | recovery.ProbeRtt => (),
     }
 }
 
@@ -322,7 +328,7 @@ fn bbr_ack(
         Drain => 50,
         ProbeDown => 90,
         ProbeUp => 125,
-        _ => 100,
+        recovery.ProbeCruise | recovery.ProbeRefill | recovery.ProbeRtt => 100,
     }
     let paced = order.max(1u64, mul_div(bw_model, gain * 99, 10000))
     b.rate = if b.phase == Startup {

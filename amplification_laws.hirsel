@@ -102,7 +102,20 @@ fn amp_end(take plan: AmpEnd) -> AmpTrace waits {
         ) {
             Ok(_) => (),
             Error(TimedOut) => (),
-            Error(_) => fail("sim.udp receive failed"),
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => fail("sim.udp receive failed"),
         }
         let at = host.mono_ns(clock)
         for p in packets {

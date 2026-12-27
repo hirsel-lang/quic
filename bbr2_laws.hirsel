@@ -66,7 +66,20 @@ fn bbr_relay(take plan: BbrTestEnd) -> Relayed waits {
         match host.udp_recv(mut socket, mut buf, mut packets, At(clock, wake)) {
             Ok(_) => (),
             Error(TimedOut) => (),
-            Error(_) => fail("bottleneck receive failed"),
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => fail("bottleneck receive failed"),
         }
         let at = host.mono_ns(clock)
         for packet in packets {

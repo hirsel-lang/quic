@@ -194,7 +194,7 @@ fn check_token(e: Endpoint, now: u64, from: Addr, token: Bytes, dcid: Bytes) -> 
             Some(
                 take odcid,
             ) if list.len(odcid) >= 8 && list.len(odcid) <= 20 => Retried(take odcid),
-            _ => Invalid,
+            None | Some(..) => Invalid,
         }
     }
     if token[0] == TOKEN_ADDRESS && list.len(token) == 41 {

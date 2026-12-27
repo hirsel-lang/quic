@@ -174,7 +174,7 @@ fn start(
     let group: Group = match policy.profile {
         Compatibility => classical_group(config.group)?,
         BridgeMlKem1024 => MlKem1024,
-        _ => X25519MlKem768,
+        handshake.BridgeHybrid1 | handshake.OwnedHybrid1 | handshake.PublicWeb1 => X25519MlKem768,
     }
     let mut public: Bytes = list.with_capacity(share_size(group, Client))
     let share = offer_client(group, random, mut public)?
@@ -187,7 +187,7 @@ fn start(
         ) if !pq(
             group,
         ) => offered_psk(config, saved, policy, group, now, early && !strict(policy.profile))?,
-        _ => None,
+        None | Some(..) => None,
     }
     let initial = client_hello(
         policy,
@@ -206,7 +206,7 @@ fn start(
     record(mut log, initial)
     let early_keys = match psk {
         Some(p) if p.early_data => Some(early_schedule(p.early, Client, log, p.suite)?),
-        _ => None,
+        None | Some(..) => None,
     }
     let name: Bytes = clone(config.name)
     let h = Handshake(
@@ -456,7 +456,7 @@ fn accept(
     record(mut log, wire)
     let early = match psk {
         Some(p) if p.early_data => Some(early_schedule(p.early, Server, log, p.suite)?),
-        _ => None,
+        None | Some(..) => None,
     }
     record(mut log, initial)
     let mut keys = match psk {
@@ -512,7 +512,7 @@ fn accept(
     }
     let name = match offer.name {
         Some(n) if !raw => clone(n),
-        _ => b"",
+        None | Some(..) => b"",
     }
     let raw_keys = if raw {
         Some(RawKeys(expected: None, peer: None))
@@ -617,7 +617,7 @@ fn receive_hello(
     }
     match hello.group {
         Some(group) if group == h.group => (),
-        _ => return Error(IllegalParameter),
+        None | Some(..) => return Error(IllegalParameter),
     }
     let Some(take share) = replace(mut h.share, None) else {
         return Error(LocalFailure)
@@ -836,13 +836,21 @@ fn advance(
     let expected: packet.Space = match h.stage {
         AwaitServerHello => Initial,
         Complete => Application,
-        _ => Handshake,
+        handshake.AwaitExtensions
+            | handshake.AwaitRequestOrCertificate
+            | handshake.AwaitCertificate
+            | handshake.AwaitVerify
+            | handshake.AwaitFinished
+            | handshake.Failed => Handshake,
     }
     match (space, expected) {
         (Initial, Initial) => (),
         (Handshake, Handshake) => (),
         (Application, Application) => (),
-        _ => return Error(UnexpectedMessage),
+        (
+            Initial | Handshake | Application | Rtp | Rtcp,
+            Initial | Handshake | Application | Rtp | Rtcp
+        ) => return Error(UnexpectedMessage),
     }
     match h.stage {
         AwaitServerHello if message.kind
@@ -891,7 +899,14 @@ fn advance(
                 Server => Error(UnexpectedMessage),
             }
         },
-        _ => Error(UnexpectedMessage),
+        handshake.AwaitServerHello
+            | handshake.AwaitExtensions
+            | handshake.AwaitRequestOrCertificate
+            | handshake.AwaitCertificate
+            | handshake.AwaitVerify
+            | handshake.AwaitFinished
+            | handshake.Complete
+            | handshake.Failed => Error(UnexpectedMessage),
     }
 }
 
@@ -953,7 +968,13 @@ pkg fn settle(mut h: Handshake) {
 pub fn connected(h: Handshake) -> bool {
     match h.stage {
         Complete => true,
-        _ => false,
+        handshake.AwaitServerHello
+            | handshake.AwaitExtensions
+            | handshake.AwaitRequestOrCertificate
+            | handshake.AwaitCertificate
+            | handshake.AwaitVerify
+            | handshake.AwaitFinished
+            | handshake.Failed => false,
     }
 }
 
@@ -982,7 +1003,7 @@ pkg fn peer_raw_key(h: Handshake) -> Option[Bytes] {
     }
     match h.raw {
         Some(RawKeys(peer: Some(key), ..)) => Some(clone(key)),
-        _ => None,
+        None | Some(RawKeys(expected: _, peer: None | Some(..))) => None,
     }
 }
 

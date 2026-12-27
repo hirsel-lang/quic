@@ -11,7 +11,11 @@ fn packet_level(kind: codec.PacketKind) -> packet.Space noalloc {
     match kind {
         Initial => Initial,
         Handshake => Handshake,
-        _ => Application,
+        codec.ZeroRtt
+            | codec.Retry
+            | codec.OneRtt
+            | codec.Negotiation
+            | codec.OtherVersion => Application,
     }
 }
 
@@ -307,7 +311,7 @@ fn send_phase(s: Space, keys: Option[path_keys.PathKeys]) -> bool noalloc {
             Some(k) => path_keys.send_phase(k),
             None => false,
         },
-        _ => false,
+        None | Some(quic.Sealing(..) | quic.SendPath(..)) => false,
     }
 }
 

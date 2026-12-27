@@ -414,7 +414,7 @@ fn fill_packet(
             }
             let ack_path: u64 = match s.send {
                 Some(SendPath(id)) => id,
-                _ => 0,
+                None | Some(quic.Sealing(..) | quic.SendPath(..)) => 0,
             }
             if ack_path != 0 {
                 ack = write_path_ack(
