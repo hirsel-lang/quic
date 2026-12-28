@@ -1101,6 +1101,7 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
             },
             CloseReply(record: r, serial: serial, ..) => {
                 close_committed(mut e, r, serial)
+                log_close_committed(mut e, r, serial, now)
                 closes += 1
             },
             Packet(

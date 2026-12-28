@@ -71,8 +71,16 @@ fn matching_reset(e: Endpoint, from: Addr) -> Option[u64] noalloc {
 }
 
 /// RFC 9000 §10.3.1: a recognized reset ends the connection; it drains and sends nothing.
-fn reset_received(mut e: Endpoint, slot: u64, now: u64, mut events: List[Event]) {
+fn reset_received(
+    mut e: Endpoint,
+    slot: u64,
+    now: u64,
+    from: Addr,
+    size: u64,
+    mut events: List[Event],
+) {
     if let Some(mut c) = e.connections[slot] {
+        log_stateless_reset(mut c, now, from, size)
         start_draining(mut c, now)
         list.push(mut events, Closed(c.handle, Reset))
     }
@@ -110,7 +118,7 @@ fn short_unroutable(
     mut events: List[Event],
 ) {
     if let Some(slot) = matching_reset(e, from) {
-        reset_received(mut e, slot, now, mut events)
+        reset_received(mut e, slot, now, from, h.packet.len, mut events)
         return
     }
     let n = h.packet.len
@@ -133,7 +141,14 @@ fn short_unroutable(
 
 /// A packet routed to a connection that failed to open may be a reset carrying our
 /// CID (§10.3.1). Only that connection's token is compared.
-fn routed_reset(mut e: Endpoint, slot: u64, now: u64, from: Addr, mut events: List[Event]) -> bool {
+fn routed_reset(
+    mut e: Endpoint,
+    slot: u64,
+    now: u64,
+    from: Addr,
+    size: u64,
+    mut events: List[Event],
+) -> bool {
     let mut hit = false
     if let Some(c) = e.connections[slot] {
         if let Some(token) = c.peer_reset {
@@ -141,7 +156,7 @@ fn routed_reset(mut e: Endpoint, slot: u64, now: u64, from: Addr, mut events: Li
         }
     }
     if hit {
-        reset_received(mut e, slot, now, mut events)
+        reset_received(mut e, slot, now, from, size, mut events)
     }
     hit
 }

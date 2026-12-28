@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Breaking for programs that match exhaustively on `QlogEvent`: added `PacketLost`, `ProbeTimeout`, and `CongestionStateUpdated` (with `QlogSpace`, `LossTrigger`, and `CongestionState`) so the packet log records packet losses by rule (packet or time threshold), fired probe timeouts, and congestion-window or pacing hold transitions.
+- Breaking for programs that match exhaustively on `QlogEvent`: added `PacketLost`, `ProbeTimeout`, `CongestionStateUpdated` (with `QlogSpace`, `LossTrigger`, and `CongestionState`), and `StatelessResetReceived` so the packet log records packet losses by rule (packet or time threshold), fired probe timeouts, congestion-window or pacing hold transitions, and verified stateless resets.
+- `quic.take_qlog` now retains a closed connection's remaining events after `Closed` (or `quic.close`) for one drain and returns `UnknownConnection` thereafter, across local close, peer close, idle timeout, stateless reset, and transport errors. Closed logs are bounded to `max(1, limits.connections)` entries (oldest dropped first), and endpoints with logging off keep nothing after close.
 
 ## 3.0.3
 

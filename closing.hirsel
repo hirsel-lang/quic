@@ -10,6 +10,7 @@ type CloseRecord {
     cids: List[CidKey],
     initial: Option[CidKey],
     wire: Bytes,
+    close_log: List[CloseLogEntry],
     /// Three PTOs of the connection; the period ends that long after `deadline` is set.
     period: u64,
     deadline: Option[u64],
@@ -194,10 +195,17 @@ fn closing_route(e: Endpoint, h: codec.Header, from: Addr, wire: Bytes) -> Optio
 /// confirmation only 1-RTT keys remain. An application close at Initial or Handshake
 /// becomes APPLICATION_ERROR without its reason (§10.2.3). It is sealed to the packet
 /// limit alone: the anti-amplification limit (§8.1) holds its send in `stage_closes`.
-fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes {
+fn seal_close(
+    mut c: Connection,
+    frame: CloseFrame,
+    now: u64,
+    mtu: u64,
+) -> (Bytes, List[CloseLogEntry]) {
     let total = packet_limit(c, mtu)
     let mut out: Bytes = list.with_capacity(total)
     let mut frames: List[SentFrame] = list.new()
+    let mut close_log: List[CloseLogEntry] = list.new()
+    let log_on = qlog_on(c)
     let server = match c.side {
         Server => true,
         Client => false,
@@ -208,7 +216,9 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
         None => false,
     }
     if server || !handshake_keys {
-        let _ = tx_space(
+        if let Some(
+            (pkt, _),
+        ) = tx_space(
             mut c.initial,
             mut c.keys,
             mut c.streams,
@@ -229,9 +239,20 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
             mut c.tx_payload,
             mut frames,
             mut out,
-        )
+        ) {
+            if log_on {
+                if let Some(sealed) = take_sealed(mut c.initial, pkt.number) {
+                    list.push(
+                        mut close_log,
+                        CloseLogEntry(kind: Initial, path: 0, sealed: take sealed),
+                    )
+                }
+            }
+        }
     }
-    let _ = tx_space(
+    if let Some(
+        (pkt, _),
+    ) = tx_space(
         mut c.encrypted,
         mut c.keys,
         mut c.streams,
@@ -252,9 +273,20 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
         mut c.tx_payload,
         mut frames,
         mut out,
-    )
+    ) {
+        if log_on {
+            if let Some(sealed) = take_sealed(mut c.encrypted, pkt.number) {
+                list.push(
+                    mut close_log,
+                    CloseLogEntry(kind: Handshake, path: 0, sealed: take sealed),
+                )
+            }
+        }
+    }
     if !c.early_send {
-        let _ = tx_space(
+        if let Some(
+            (pkt, _),
+        ) = tx_space(
             mut c.application,
             mut c.keys,
             mut c.streams,
@@ -275,19 +307,38 @@ fn seal_close(mut c: Connection, frame: CloseFrame, now: u64, mtu: u64) -> Bytes
             mut c.tx_payload,
             mut frames,
             mut out,
-        )
+        ) {
+            if log_on {
+                if let Some(sealed) = take_sealed(mut c.application, pkt.number) {
+                    list.push(
+                        mut close_log,
+                        CloseLogEntry(kind: OneRtt, path: 0, sealed: take sealed),
+                    )
+                }
+            }
+        }
     }
-    take out
+    (take out, take close_log)
 }
 
 /// The close of a connection whose route is path `i` past path 0: one 1-RTT packet in that
 /// path's number space, under its connection ID.
-fn seal_path_close(mut c: Connection, i: u64, frame: CloseFrame, now: u64) -> Bytes {
+fn seal_path_close(
+    mut c: Connection,
+    i: u64,
+    frame: CloseFrame,
+    now: u64,
+) -> (Bytes, List[CloseLogEntry]) {
     let mut out: Bytes = list.with_capacity(BASE_MTU)
     let mut frames: List[SentFrame] = list.new()
+    let mut close_log: List[CloseLogEntry] = list.new()
+    let log_on = qlog_on(c)
     let server = is_server(c)
-    let dest = path_remote_id(c, c.paths[i].id)
-    let _ = tx_space(
+    let path_id = c.paths[i].id
+    let dest = path_remote_id(c, path_id)
+    if let Some(
+        (pkt, _),
+    ) = tx_space(
         mut c.paths[i].space,
         mut c.keys,
         mut c.streams,
@@ -308,8 +359,17 @@ fn seal_path_close(mut c: Connection, i: u64, frame: CloseFrame, now: u64) -> By
         mut c.tx_payload,
         mut frames,
         mut out,
-    )
-    take out
+    ) {
+        if log_on {
+            if let Some(sealed) = take_sealed(mut c.paths[i].space, pkt.number) {
+                list.push(
+                    mut close_log,
+                    CloseLogEntry(kind: OneRtt, path: path_id, sealed: take sealed),
+                )
+            }
+        }
+    }
+    (take out, take close_log)
 }
 
 /// Frees slot `slot` if its connection has left Open: its CIDs, close datagram and
@@ -353,12 +413,12 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
         peer = gone.paths[i].peer
         validated = gone.paths[i].validated
     }
-    let wire = match frame {
+    let (wire, close_log) = match frame {
         Some(f) => match on {
             Some(i) => seal_path_close(mut gone, i, f, now),
             None => seal_close(mut gone, f, now, mtu),
         },
-        None => b"",
+        None => (b"", list.new()),
     }
     let mut cids: List[
         CidKey,
@@ -397,6 +457,7 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
         cids: take cids,
         initial: initial,
         wire: take wire,
+        close_log: take close_log,
         period: three_pto(gone),
         deadline: gone.deadline,
         validated: validated,
@@ -409,7 +470,7 @@ fn retire_connection(mut e: Endpoint, slot: u64, now: u64) -> bool {
     )
     let handle = gone.handle
     let serial = record.serial
-    release_connection(mut e, slot, take gone)
+    release_connection(mut e, slot, take gone, serial)
     keep_record(mut e, take record)
     keep_unread(mut e, handle, serial, take unread)
     true

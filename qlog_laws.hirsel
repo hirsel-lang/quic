@@ -388,7 +388,8 @@ fn qlog_congestion_window_and_pacing_waits() -> Result[(), ()] {
                 | quic.PathMigrated(..)
                 | quic.PathAbandoned(..)
                 | quic.PacketLost(..)
-                | quic.ProbeTimeout(..) => (),
+                | quic.ProbeTimeout(..)
+                | quic.StatelessResetReceived(..) => (),
         }
     }
     assert(list.len(cc1) == 1)
@@ -478,7 +479,8 @@ fn qlog_congestion_window_and_pacing_waits() -> Result[(), ()] {
                 | quic.PathAbandoned(..)
                 | quic.PacketLost(..)
                 | quic.ProbeTimeout(..)
-                | quic.CongestionStateUpdated(..) => (),
+                | quic.CongestionStateUpdated(..)
+                | quic.StatelessResetReceived(..) => (),
         }
     }
     assert(option.unwrap(first_unblocked) < option.unwrap(first_sent))
@@ -503,5 +505,432 @@ fn qlog_congestion_window_and_pacing_waits() -> Result[(), ()] {
     let _ = poll_flight(mut tiny_client, t_end + 10 * MS)
     let capped = result.unwrap(quic.take_qlog(mut tiny_client, tc))
     assert(list.len(capped.events) == 2 && capped.dropped > 0)
+    Ok(())
+}
+
+type CloseWay: key =
+    EndLocalClose
+    | EndPeerClose
+    | EndIdleTimeout
+    | EndStatelessReset
+    | EndTransportError
+
+fn assert_qlog_unknown(r: Result[quic.QlogBatch, quic.QuicError]) {
+    if let Error(UnknownConnection) = r {
+        return
+    }
+    fail("expected UnknownConnection from take_qlog")
+}
+
+fn has_close_frame(
+    frames: List[quic.QlogFrame],
+    application: bool,
+    code: u64,
+    frame_type: u64,
+) -> bool {
+    for f in frames {
+        if f == ConnectionClose(application: application, code: code, frame_type: frame_type) {
+            return true
+        }
+    }
+    false
+}
+
+fn check_closed_way(way: CloseWay) {
+    match way {
+        EndLocalClose => {
+            let transport = stream_transport(64 * KIB, 64 * KIB, 64 * KIB)
+            let mut server = stream_server(clone(transport))
+            let mut client = qs3_client()
+            result.unwrap(quic.set_qlog(mut client, Some(65536)))
+            let (c, _, start) = handshake_rtt_pair(mut client, mut server, take transport, 5 * MS)
+            let _ = result.unwrap(quic.take_qlog(mut client, c))
+            let close_at = start + 10 * MS
+            quic.close(mut client, c, 0x2a, b"bye")
+            let sent = poll_flight(mut client, close_at)
+            assert(flight_datagrams(sent) == 1)
+            let batch = result.unwrap(quic.take_qlog(mut client, c))
+            assert(batch.dropped == 0)
+            let mut found = false
+            for e in batch.events {
+                if let PacketSent(at: at, kind: OneRtt, frames: frames, ..) = e {
+                    if at == close_at && has_close_frame(frames, true, 0x2a, 0) {
+                        found = true
+                    }
+                }
+            }
+            assert(found)
+            assert_qlog_unknown(quic.take_qlog(mut client, c))
+        },
+        EndPeerClose => {
+            let transport = stream_transport(64 * KIB, 64 * KIB, 64 * KIB)
+            let mut server = stream_server(clone(transport))
+            let mut client = qs3_client()
+            result.unwrap(quic.set_qlog(mut client, Some(65536)))
+            let (c, s, start) = handshake_rtt_pair(mut client, mut server, take transport, 5 * MS)
+            let _ = result.unwrap(quic.take_qlog(mut client, c))
+            let mut at_client: List[quic.Event] = list.new()
+            let t_send = start + 10 * MS
+            quic.close(mut server, s, 0x3b, b"peer")
+            let mut f = poll_flight(mut server, t_send)
+            assert(flight_datagrams(f) == 1)
+            let t_recv = t_send + 5 * MS
+            deliver_flight_except(mut f, None, mut client, SERVER_ADDR, t_recv, mut at_client)
+            let mut saw_closed = false
+            for ev in at_client {
+                if let Closed(handle, Application(code: 0x3b)) = ev {
+                    if handle == c {
+                        saw_closed = true
+                    }
+                }
+            }
+            assert(saw_closed)
+            let batch = result.unwrap(quic.take_qlog(mut client, c))
+            assert(batch.dropped == 0)
+            let mut found = false
+            for e in batch.events {
+                if let PacketReceived(at: at, kind: OneRtt, frames: frames, ..) = e {
+                    if at == t_recv && has_close_frame(frames, true, 0x3b, 0) {
+                        found = true
+                    }
+                }
+            }
+            assert(found)
+            assert_qlog_unknown(quic.take_qlog(mut client, c))
+        },
+        EndIdleTimeout => {
+            let transport = stream_transport(64 * KIB, 64 * KIB, 64 * KIB)
+            let mut server = stream_server(clone(transport))
+            let mut client = qs3_client()
+            result.unwrap(quic.set_qlog(mut client, Some(65536)))
+            let (c, _, start) = handshake_rtt_pair(mut client, mut server, take transport, 5 * MS)
+            let _ = result.unwrap(quic.take_qlog(mut client, c))
+            let id = result.unwrap(quic.open(mut client, c, true))
+            let _ = result.unwrap(quic.write(mut client, c, id, b"idle-probe", false))
+            let mut now = start + 10 * MS
+            let f = poll_flight(mut client, now)
+            assert(flight_datagrams(f) == 1)
+            let mut at_client: List[quic.Event] = list.new()
+            let mut saw_idle = false
+            let mut wake = f.wake
+            for _ in 0u64 .. 64 {
+                let Some(next_at) = wake else {
+                    break
+                }
+                now = next_at
+                quic.timeout(mut client, mut at_client, now)
+                for ev in at_client {
+                    if let Closed(handle, Idle) = ev {
+                        if handle == c {
+                            saw_idle = true
+                        }
+                    }
+                }
+                if saw_idle {
+                    break
+                }
+                let step = poll_flight(mut client, now)
+                wake = step.wake
+            }
+            assert(saw_idle)
+            let batch = result.unwrap(quic.take_qlog(mut client, c))
+            assert(batch.dropped == 0)
+            let StreamId(raw_id) = id
+            let mut saw_stream = false
+            let mut saw_pto = false
+            for e in batch.events {
+                match e {
+                    PacketSent(kind: OneRtt, frames: frames, ..) => {
+                        for frame in frames {
+                            if let Stream(stream: sid, len: 10, ..) = frame {
+                                if sid == raw_id {
+                                    saw_stream = true
+                                }
+                            }
+                        }
+                    },
+                    ProbeTimeout(space: ApplicationSpace, path: 0, ..) => {
+                        saw_pto = true
+                    },
+                    quic.PacketSent(..)
+                        | quic.PacketReceived(..)
+                        | quic.PathMigrated(..)
+                        | quic.PathAbandoned(..)
+                        | quic.PacketLost(..)
+                        | quic.ProbeTimeout(..)
+                        | quic.CongestionStateUpdated(..)
+                        | quic.StatelessResetReceived(..) => (),
+                }
+            }
+            assert(saw_stream && saw_pto)
+            assert_qlog_unknown(quic.take_qlog(mut client, c))
+        },
+        EndStatelessReset => {
+            let transport = stream_transport(64 * KIB, 64 * KIB, 64 * KIB)
+            let mut server = stream_server(clone(transport))
+            let mut client = qs3_client()
+            result.unwrap(quic.set_qlog(mut client, Some(65536)))
+            let (c, _, start) = handshake_rtt_pair(mut client, mut server, take transport, 5 * MS)
+            let _ = result.unwrap(quic.take_qlog(mut client, c))
+            let id = result.unwrap(quic.open(mut client, c, true))
+            let _ = result.unwrap(quic.write(mut client, c, id, b"after-restart", false))
+            let t_send = start + 10 * MS
+            let mut trigger = poll_flight(mut client, t_send)
+            assert(flight_datagrams(trigger) == 1)
+            // A restarted server holding the same reset_key answers with a stateless reset.
+            let mut restarted = stream_server(stream_transport(64 * KIB, 64 * KIB, 64 * KIB))
+            let mut at_restarted: List[quic.Event] = list.new()
+            deliver_flight_except(
+                mut trigger,
+                None,
+                mut restarted,
+                CLIENT_ADDR,
+                t_send + 5 * MS,
+                mut at_restarted,
+            )
+            let mut reset_flight = poll_flight(mut restarted, t_send + 5 * MS)
+            assert(flight_datagrams(reset_flight) == 1)
+            let reset_len = qlog_flight_bytes(reset_flight)
+            let mut at_client: List[quic.Event] = list.new()
+            let t_reset = t_send + 10 * MS
+            deliver_flight_except(
+                mut reset_flight,
+                None,
+                mut client,
+                SERVER_ADDR,
+                t_reset,
+                mut at_client,
+            )
+            assert(list.len(at_client) == 1)
+            if let Closed(handle, Reset) = at_client[0] {
+                assert(handle == c)
+            } else {
+                fail("expected Closed(Reset)")
+            }
+            let batch = result.unwrap(quic.take_qlog(mut client, c))
+            assert(batch.dropped == 0)
+            let mut found = false
+            for e in batch.events {
+                if e == StatelessResetReceived(at: t_reset, from: SERVER_ADDR, size: reset_len) {
+                    found = true
+                }
+            }
+            assert(found)
+            assert_qlog_unknown(quic.take_qlog(mut client, c))
+        },
+        EndTransportError => {
+            let mut client = qs3_client()
+            result.unwrap(quic.set_qlog(mut client, Some(65536)))
+            let c = result
+                .unwrap(quic.connect(
+                mut client,
+                0,
+                SERVER_ADDR,
+                "server",
+                Pins(cert_pin(old_digest())),
+                None,
+                transport_config(None),
+            ))
+            let first = poll_flight(mut client, 0)
+            assert(flight_datagrams(first) == 1)
+            let Transmit(at: pkt_at, len: pkt_len, ..) = first.packets[0] else {
+                fail("expected initial datagram")
+            }
+            let init_pkt = clone(list.slice(first.wire, pkt_at, pkt_at + pkt_len))
+            let mut at_hdr = 0u64
+            let header = result
+                .unwrap(codec.read_header(init_pkt, mut at_hdr, list.len(init_pkt), 8))
+            let dcid = list.slice(
+                init_pkt,
+                header.destination.at,
+                header.destination.at + header.destination.len,
+            )
+            let local = list.slice(init_pkt, header.source.at, header.source.at + header.source.len)
+            let _ = result.unwrap(quic.take_qlog(mut client, c))
+            // Forge a Server Initial packet carrying an ACK for unsent PN 99 (RFC 9000 §19.3).
+            let mut keys = result.unwrap(schedule.quic_initial(Server, dcid))
+            let mut sealer = result.unwrap(schedule.sealer(mut keys, Initial, 0, 0))
+            let mask = result.unwrap(schedule.header_mask(keys, Initial, true))
+            let mut reply: Bytes = list.with_capacity(80)
+            result
+                .unwrap(codec.write_long_header(
+                mut reply,
+                Initial,
+                local,
+                b"peer-cid",
+                b"",
+                codec.Number(truncated: 0, size: 4),
+                22,
+            ))
+            let body = list.len(reply)
+            // ACK frame: largest=99 (2-byte varint 0x4063), delay=0, range_count=0, first_range=0.
+            list.append(mut reply, b"\x02\x40\x63\x00\x00\x00")
+            let _ = result.unwrap(packet.seal(mut sealer, 0, mut reply, 0, body, b""))
+            let hp = packet.mask(mask, reply, body)
+            reply[0] = reply[0] ^ (hp[0] & 0x0f)
+            for i in 0u64 .. 4 {
+                reply[body - 4 + i] = reply[body - 4 + i] ^ hp[i + 1]
+            }
+            let n = list.len(reply)
+            let t_err = 5 * MS
+            let mut at_client: List[quic.Event] = list.new()
+            quic.receive_datagram(mut client, mut at_client, t_err, SERVER_ADDR, 0, mut reply, 0, n)
+            assert(list.len(at_client) == 1)
+            if let Closed(handle, Transport(code: 0x0a, frame: 2)) = at_client[0] {
+                assert(handle == c)
+            } else {
+                fail("expected Closed(Transport(0x0a, 2))")
+            }
+            let t_close = t_err + MS
+            let close_sent = poll_flight(mut client, t_close)
+            assert(flight_datagrams(close_sent) == 1)
+            let batch = result.unwrap(quic.take_qlog(mut client, c))
+            assert(batch.dropped == 0)
+            let mut saw_offender = false
+            let mut saw_close = false
+            for e in batch.events {
+                match e {
+                    PacketReceived(at: at, kind: Initial, number: 0, frames: frames, ..) => {
+                        if at == t_err {
+                            for frame in frames {
+                                if let Ack(largest: 99, ..) = frame {
+                                    saw_offender = true
+                                }
+                            }
+                        }
+                    },
+                    PacketSent(at: at, kind: Initial, frames: frames, ..) => {
+                        if at == t_close && has_close_frame(frames, false, 0x0a, 2) {
+                            saw_close = true
+                        }
+                    },
+                    quic.PacketSent(..)
+                        | quic.PacketReceived(..)
+                        | quic.PathMigrated(..)
+                        | quic.PathAbandoned(..)
+                        | quic.PacketLost(..)
+                        | quic.ProbeTimeout(..)
+                        | quic.CongestionStateUpdated(..)
+                        | quic.StatelessResetReceived(..) => (),
+                }
+            }
+            assert(saw_offender && saw_close)
+            assert_qlog_unknown(quic.take_qlog(mut client, c))
+        },
+    }
+}
+
+/// bug: take_qlog returns UnknownConnection as soon as a connection closes, losing the
+/// final events that explain why it ended.
+/// oracle: across all five ways a connection ends (local close, peer close, idle timeout,
+/// stateless reset, transport error), the first take_qlog after close returns the ending
+/// packet/event and the second returns UnknownConnection.
+@test
+fn qlog_preserved_once_after_every_close_reason() -> Result[(), ()] {
+    for way in [EndLocalClose, EndPeerClose, EndIdleTimeout, EndStatelessReset, EndTransportError] {
+        check_closed_way(way)
+    }
+    Ok(())
+}
+
+/// bug: closed qlogs grow without bound, keep connection slots occupied, leak across
+/// reused handles, or retain state when logging is off.
+/// oracle: a 2-slot endpoint keeps at most 2 undrained closed logs (oldest dropped first),
+/// frees slots immediately so new connections open without handle collisions, isolates
+/// each handle's close code, and keeps nothing after close when logging is off.
+@test
+fn qlog_closed_bound_handle_isolation_and_off() -> Result[(), ()] {
+    let mut cfg = endpoint_config()
+    cfg.limits = quic.EndpointLimits(connections: 2, unvalidated: 2, datagram_bytes: 0)
+    let mut client = result.unwrap(quic.endpoint(provide.random(51), take cfg, list.new()))
+    result.unwrap(quic.set_qlog(mut client, Some(65536)))
+    let mut server = stream_server(stream_transport(64 * KIB, 64 * KIB, 64 * KIB))
+
+    let mut handles: List[quic.ConnectionHandle] = list.new()
+    let codes = [0x11u64, 0x22u64, 0x33u64]
+    let mut now = 0u64
+    for i in 0u64 .. 3 {
+        let (
+            c,
+            _,
+            end_t,
+        ) = handshake_rtt_pair(
+            mut client,
+            mut server,
+            stream_transport(64 * KIB, 64 * KIB, 64 * KIB),
+            5 * MS,
+        )
+        let _ = result.unwrap(quic.take_qlog(mut client, c))
+        now = order.max(now + 10 * MS, end_t + 10 * MS)
+        quic.close(mut client, c, codes[i], b"")
+        let _ = poll_flight(mut client, now)
+        list.push(mut handles, c)
+    }
+    assert(handles[0] != handles[1] && handles[1] != handles[2] && handles[0] != handles[2])
+
+    // While 2 closed logs are still undrained, 2 new live connections fit in the 2 slots
+    // (the closed Connections themselves were not kept alive) and never reuse those handles.
+    let c4 = result
+        .unwrap(quic.connect(
+        mut client,
+        now + MS,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        transport_config(None),
+    ))
+    let c5 = result
+        .unwrap(quic.connect(
+        mut client,
+        now + MS,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        transport_config(None),
+    ))
+    assert(c4 != handles[1] && c4 != handles[2] && c5 != handles[1] && c5 != handles[2])
+
+    // Oldest closed log (handles[0]) was evicted by the 2-connection bound.
+    assert_qlog_unknown(quic.take_qlog(mut client, handles[0]))
+
+    // The 2 newest closed logs still return their own close code, once each.
+    for idx in 1u64 .. 3 {
+        let batch = result.unwrap(quic.take_qlog(mut client, handles[idx]))
+        let mut saw_own = false
+        let mut saw_other = false
+        for e in batch.events {
+            if let PacketSent(frames: frames, ..) = e {
+                if has_close_frame(frames, true, codes[idx], 0) {
+                    saw_own = true
+                }
+                for j in 0u64 .. 3 {
+                    if j != idx && has_close_frame(frames, true, codes[j], 0) {
+                        saw_other = true
+                    }
+                }
+            }
+        }
+        assert(saw_own && !saw_other)
+        assert_qlog_unknown(quic.take_qlog(mut client, handles[idx]))
+    }
+
+    // An endpoint with logging off keeps nothing after close.
+    let mut off_server = stream_server(stream_transport(64 * KIB, 64 * KIB, 64 * KIB))
+    let mut off_client = qs3_client()
+    let (
+        oc,
+        _,
+        t_off,
+    ) = handshake_rtt_pair(
+        mut off_client,
+        mut off_server,
+        stream_transport(64 * KIB, 64 * KIB, 64 * KIB),
+        5 * MS,
+    )
+    quic.close(mut off_client, oc, 0, b"")
+    let _ = poll_flight(mut off_client, t_off + MS)
+    assert_qlog_unknown(quic.take_qlog(mut off_client, oc))
     Ok(())
 }

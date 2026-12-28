@@ -102,6 +102,10 @@ pub type QlogEvent: key =
         congestion_window: u64,
         bytes_in_flight: u64,
     )
+    /// RFC 9000 §10.3.1: a verified stateless reset from `from` ended the connection
+    /// (`transport:packet_received` with `packet_type: "stateless_reset"` in
+    /// draft-ietf-quic-qlog-quic-events). The 16-byte reset token is never recorded.
+    | StatelessResetReceived(at: u64, from: Addr, size: u64)
 
 /// Events drained by `take_qlog`. `dropped` counts events lost to the capacity bound
 /// since the previous drain.
@@ -129,6 +133,19 @@ type SealedLog {
     frames: List[QlogFrame]
 }
 
+type ClosedQlog {
+    serial: u64,
+    capacity: u64,
+    dropped: u64,
+    events: List[QlogEvent]
+}
+
+type CloseLogEntry {
+    kind: codec.PacketKind,
+    path: u32,
+    sealed: SealedLog
+}
+
 /// Sealed packets one space keeps before the oldest is dropped unsent.
 const SEALED_LOG_LIMIT: u64 = 64
 
@@ -148,22 +165,123 @@ pub fn set_qlog(mut e: Endpoint, capacity: Option[u64]) -> Result[(), QuicError]
     Ok(())
 }
 
-/// Drain the connection's recorded events, oldest first. Works until the connection's
-/// slot is freed, so the events up to a close are still there after `Closed`.
+/// Drain the connection's recorded events, oldest first.
+///
+/// After `Closed` (or `close`), the remaining events stay available for one call to
+/// `take_qlog`; subsequent calls return `UnknownConnection`. An endpoint with logging
+/// enabled keeps at most `max(1, limits.connections)` closed connection logs, dropping
+/// the oldest first when more connections end before being drained. An endpoint with
+/// logging off keeps nothing after close.
 pub fn take_qlog(mut e: Endpoint, id: ConnectionHandle) -> Result[QlogBatch, QuicError] {
-    let Some(slot) = slot_at_mut(mut e, id) else {
-        return Error(UnknownConnection)
-    }
-    if let Some(mut c) = e.connections[slot] {
-        if let Some(mut q) = c.qlog {
-            return Ok(QlogBatch(
-                dropped: replace(mut q.dropped, 0),
-                events: replace(mut q.events, list.new()),
-            ))
+    if let Some(slot) = slot_at_mut(mut e, id) {
+        if let Some(mut c) = e.connections[slot] {
+            if let Some(mut q) = c.qlog {
+                return Ok(QlogBatch(
+                    dropped: replace(mut q.dropped, 0),
+                    events: replace(mut q.events, list.new()),
+                ))
+            }
+            return Ok(QlogBatch(dropped: 0, events: list.new()))
         }
-        return Ok(QlogBatch(dropped: 0, events: list.new()))
+    }
+    if let Some(take q) = map.remove(mut e.closed_qlog, id) {
+        let ClosedQlog(dropped: dropped, events: take events, ..) = take q
+        compact_closed_qlog_order(mut e)
+        return Ok(QlogBatch(dropped: dropped, events: take events))
     }
     Error(UnknownConnection)
+}
+
+fn keep_closed_qlog(mut e: Endpoint, id: ConnectionHandle, serial: u64, take q: Qlog) {
+    let Qlog(capacity: capacity, dropped: dropped, events: take events, ..) = take q
+    let bound = order.max(1u64, int.widen(e.config.limits.connections))
+    while map.len(e.closed_qlog) >= bound && e.closed_qlog_head < list.len(e.closed_qlog_order) {
+        let oldest = e.closed_qlog_order[e.closed_qlog_head]
+        e.closed_qlog_head += 1
+        let _ = map.remove(mut e.closed_qlog, oldest)
+    }
+    compact_closed_qlog_order(mut e)
+    map.insert(
+        mut e.closed_qlog,
+        id,
+        ClosedQlog(serial: serial, capacity: capacity, dropped: dropped, events: take events),
+    )
+    list.push(mut e.closed_qlog_order, id)
+}
+
+fn compact_closed_qlog_order(mut e: Endpoint) {
+    while e.closed_qlog_head < list.len(e.closed_qlog_order)
+        && !map.contains(e.closed_qlog, e.closed_qlog_order[e.closed_qlog_head]) {
+        e.closed_qlog_head += 1
+    }
+    let n = list.len(e.closed_qlog_order)
+    if e.closed_qlog_head == n {
+        list.clear(mut e.closed_qlog_order)
+        e.closed_qlog_head = 0
+        return
+    }
+    let bound = order.max(1u64, int.widen(e.config.limits.connections))
+    let live = map.len(e.closed_qlog)
+    if (e.closed_qlog_head >= 32 && 2 * e.closed_qlog_head >= n)
+        || (n >= 32 && n > 2 * order.max(bound, live)) {
+        let mut write = 0u64
+        for i in e.closed_qlog_head .. n {
+            let h = e.closed_qlog_order[i]
+            if map.contains(e.closed_qlog, h) {
+                e.closed_qlog_order[write] = h
+                write += 1
+            }
+        }
+        list.truncate(mut e.closed_qlog_order, write)
+        e.closed_qlog_head = 0
+    }
+}
+
+fn log_stateless_reset(mut c: Connection, now: u64, from: Addr, size: u64) {
+    if !qlog_on(c) {
+        return
+    }
+    qlog_push(mut c, StatelessResetReceived(at: now, from: from, size: size))
+}
+
+fn log_close_committed(mut e: Endpoint, r: u64, serial: u64, now: u64) {
+    if r >= list.len(e.closing) {
+        return
+    }
+    let info = match e.closing[r] {
+        Some(record) => if record.serial == serial && !list.is_empty(record.close_log) {
+            Some((record.handle, record.peer, clone(record.close_log)))
+        } else {
+            None
+        },
+        None => None,
+    }
+    let Some((handle, peer, entries)) = info else {
+        return
+    }
+    let Some(mut q) = map.remove(mut e.closed_qlog, handle) else {
+        return
+    }
+    if q.serial == serial {
+        for entry in entries {
+            let event = PacketSent(
+                at: now,
+                kind: entry.kind,
+                number: entry.sealed.number,
+                path: entry.path,
+                to: peer,
+                dcid: clone(entry.sealed.dcid),
+                size: entry.sealed.size,
+                frames: clone(entry.sealed.frames),
+            )
+            if list.len(q.events) >= q.capacity {
+                q.dropped += 1
+            } else {
+                list.push(mut q.events, take event)
+            }
+        }
+    }
+    map.insert(mut e.closed_qlog, handle, take q)
 }
 
 fn start_qlog(mut c: Connection, capacity: u64) {

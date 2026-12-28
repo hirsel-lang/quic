@@ -135,7 +135,8 @@ fn check_migration(mut e: quic.Endpoint, c: quic.ConnectionHandle, original: Add
                 | PacketReceived(..)
                 | PacketLost(..)
                 | ProbeTimeout(..)
-                | CongestionStateUpdated(..) => (),
+                | CongestionStateUpdated(..)
+                | StatelessResetReceived(..) => (),
         }
     }
     assert(finished)

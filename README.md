@@ -219,5 +219,9 @@ to record events for connections opened or accepted afterwards, and drain them w
 `quic.take_qlog`. The log records sent and received packets with frame summaries
 (without keys, secrets or stateless reset tokens), path migrations and abandonments,
 declared packet losses (with RFC 9002 packet- or time-threshold trigger), fired probe
-timeouts, and congestion-window or pacing wait state transitions with window and
-bytes-in-flight metrics. Events past `capacity` are counted in `QlogBatch.dropped`.
+timeouts, congestion-window or pacing wait state transitions with window and
+bytes-in-flight metrics, and verified stateless resets. Events past `capacity` are
+counted in `QlogBatch.dropped`. After a connection ends (`Closed` or `quic.close`),
+its remaining events remain available to one `take_qlog` call before returning
+`UnknownConnection`, bounded to at most `max(1, limits.connections)` undrained closed
+logs (oldest dropped first); endpoints with logging off keep nothing after close.

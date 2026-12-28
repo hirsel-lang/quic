@@ -556,6 +556,17 @@ fn drain_qlog(mut t: Trace, mut e: quic.Endpoint, c: quic.ConnectionHandle) wait
                     },
                 }
             },
+            StatelessResetReceived(at: at, from: from, size: z) => {
+                push_time(mut text, at, t.base)
+                string.push(
+                    mut text, ",\"group_id\":\"\(g)\",\"name\":\"transport:packet_received\",",
+                )
+                string.push(
+                    mut text, "\"data\":{\"header\":{\"packet_type\":\"stateless_reset\"},\"raw\":{\"length\":\(z)},\"from\":",
+                )
+                push_addr(mut text, from)
+                string.push(mut text, "}")
+            },
         }
         string.push(mut text, "}\n")
     }

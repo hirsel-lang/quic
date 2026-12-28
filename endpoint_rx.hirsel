@@ -77,6 +77,21 @@ fn negotiation(
             }
             at += 4
         }
+        if qlog_on(c) {
+            qlog_push(
+                mut c,
+                PacketReceived(
+                    at: now,
+                    kind: Negotiation,
+                    number: 0,
+                    path: 0,
+                    from: from,
+                    dcid: span_bytes(wire, h.destination),
+                    size: h.packet.len,
+                    frames: list.new(),
+                ),
+            )
+        }
         start_draining(mut c, now)
         list.push(mut events, Closed(c.handle, Refused(Version)))
         drained = true
@@ -312,7 +327,7 @@ fn receive_existing(
     }
     if let Some(reason) = failed {
         if h.kind == OneRtt && (reason == PacketProtection || reason == SampleTooShort) {
-            if routed_reset(mut e, i, now, from, mut events) {
+            if routed_reset(mut e, i, now, from, h.packet.len, mut events) {
                 return
             }
         }
