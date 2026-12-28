@@ -1220,6 +1220,48 @@ fn send_room_follows_acknowledgement_and_reset() -> Result[(), ()] {
     Ok(())
 }
 
+/// Remaining stream credit is independent of queued send memory and the peer's connection credit.
+@test
+fn stream_room_distinguishes_stream_and_connection_credit() -> Result[(), ()] {
+    let mut server = stream_server(stream_transport(16 * KIB, 8 * KIB, 64 * KIB))
+    let mut client = qs3_client()
+    let (c, s) = handshake_pair(mut client, mut server, stream_transport(0, 0, 64 * KIB))
+    let own = result.unwrap(quic.open(mut client, c, true))
+    let shared = result.unwrap(quic.open(mut client, c, true))
+    let receive_only = result.unwrap(quic.open(mut server, s, false))
+    if quic.stream_room(client, c, quic.StreamId(99)) != None
+        || quic.stream_room(client, c, receive_only) != None {
+        fail("unknown or receive-only stream exposed send credit")
+    }
+    assert(quic.stream_room(client, c, own) == Some(8 * KIB))
+    assert(quic.stream_room(client, c, shared) == Some(8 * KIB))
+    assert(result.unwrap(quic.write(mut client, c, own, pattern(8 * KIB, 1), false)) == 8 * KIB)
+    assert(result.unwrap(quic.write(mut client, c, shared, pattern(4 * KIB, 2), false)) == 4 * KIB)
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    settle(mut client, mut server, 2, mut at_server, mut at_client)
+    let mut body: Bytes = list.with_capacity(8 * KIB)
+    assert(!result.unwrap(quic.read(mut server, s, shared, mut body)))
+    settle(mut client, mut server, 3, mut at_server, mut at_client)
+    // Reading 4 KiB caused MAX_STREAM_DATA(12 KiB), so this stream has 8 KiB left.
+    assert(quic.stream_room(client, c, own) == Some(0))
+    assert(quic.stream_room(client, c, shared) == Some(8 * KIB))
+    assert(result.unwrap(quic.write(mut client, c, shared, pattern(4 * KIB, 3), false)) == 4 * KIB)
+    settle(mut client, mut server, 4, mut at_server, mut at_client)
+    // The connection's 16 KiB limit is now full, while `shared` still has stream credit.
+    assert(quic.stream_room(client, c, own) == Some(0))
+    assert(quic.stream_room(client, c, shared) == Some(4 * KIB))
+    let mut second: Bytes = list.with_capacity(8 * KIB)
+    assert(!result.unwrap(quic.read(mut server, s, shared, mut second)))
+    settle(mut client, mut server, 5, mut at_server, mut at_client)
+    assert(quic.stream_room(client, c, shared) == Some(8 * KIB))
+    result.unwrap(quic.write(mut client, c, own, b"", true))
+    assert(quic.stream_room(client, c, own) == None)
+    result.unwrap(quic.reset(mut client, c, shared, 7, 0))
+    assert(quic.stream_room(client, c, shared) == None)
+    Ok(())
+}
+
 fn stream_open_reports_blocked(bidi: bool, limit: u64) {
     let mut server_config = stream_transport(64 * KIB, 16 * KIB, 64 * KIB)
     server_config.max_streams_bidi = limit

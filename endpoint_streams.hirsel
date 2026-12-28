@@ -593,6 +593,27 @@ pub fn stream_held(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 noalloc
     0
 }
 
+/// The peer's remaining credit for stream `s`, including bytes queued but not sent.
+/// `Some(0)` means an active sending stream is stopped by its own stream limit. Unknown,
+/// receive-only, finished and reset streams return None.
+pub fn stream_room(e: Endpoint, c: ConnectionHandle, s: StreamId) -> Option[u64] noalloc {
+    let Some(i) = slot_at(e, c) else {
+        return None
+    }
+    let StreamId(id) = s
+    if let Some(conn) = e.connections[i] {
+        if let Some(k) = find(conn.streams, id) {
+            if let Some(tx) = conn.streams.list[k].send {
+                if tx.fin || tx.acked_reported || option.is_some(tx.reset) {
+                    return None
+                }
+                return Some(headroom(tx.credit, tx.written))
+            }
+        }
+    }
+    None
+}
+
 /// The largest offset received on a stream, read or not (WT-5).
 pub fn received(e: Endpoint, c: ConnectionHandle, s: StreamId) -> u64 noalloc {
     let StreamId(id) = s
