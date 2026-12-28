@@ -342,6 +342,7 @@ fn advance_tls(
                     preferred_cid(offer),
                     list.slice(offer, end - 16, end),
                 )?
+                c.move_owed = true
             }
             negotiate_paths(mut c, params, now)?
             let server = match c.side {

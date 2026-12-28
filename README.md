@@ -138,7 +138,9 @@ To offer a second server address, bind both UDP sockets and call
 socket and the optional second socket to `quic.drive_listeners`. In a custom
 event loop, use `quic.receive_preferred` for the second socket and
 `quic.preferred_sources` after polling to select the socket for each datagram.
-Clients automatically probe a same-family offer after handshake confirmation.
+Clients automatically probe a same-family offer once the server has acknowledged a
+spare client connection ID, which it needs to answer from the new address. A client
+that has no spare ID to give stays on the original address.
 Stream traffic continues on the original path until validation succeeds.
 
 To enable address validation on reconnect, set a lifetime with

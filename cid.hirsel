@@ -14,14 +14,16 @@ fn cid_key(id: Bytes) -> CidKey noalloc {
 }
 
 /// A CID this end issued and the peer has not retired. `pending` while its
-/// NEW_CONNECTION_ID still has to be sent (or sent again after a loss).
+/// NEW_CONNECTION_ID still has to be sent (or sent again after a loss), `held` once the
+/// peer is known to have it: from the handshake, or by its acknowledgement of the frame.
 type IssuedCid {
     seq: u64,
     id: CidKey,
     // Type, sequence (up to 8 bytes), zero retire-prior-to, length, CID and token.
     frame: Inline[u8, 47],
     frame_len: u8,
-    pending: bool
+    pending: bool,
+    held: bool
 }
 
 /// A CID the peer issued that is not in use and not retired. Fixed inline storage avoids
@@ -70,7 +72,7 @@ fn handshake_cid(mut cids: Cids, id: CidKey) {
     let seq = cids.next_seq
     list.push(
         mut cids.issued,
-        IssuedCid(seq: seq, id: id, frame: [0; 47], frame_len: 0, pending: false),
+        IssuedCid(seq: seq, id: id, frame: [0; 47], frame_len: 0, pending: false, held: true),
     )
     cids.next_seq += 1
 }
@@ -134,6 +136,7 @@ fn top_up_cids(mut e: Endpoint, slot: u64, require_confirmed: bool) {
                     frame: frame,
                     frame_len: int.narrow(list.len(encoded)),
                     pending: true,
+                    held: false,
                 ),
             )
             seq += 1
@@ -217,6 +220,29 @@ fn resend_new_cid(mut cids: Cids, seq: u64) noalloc {
             cids.issued[i].pending = true
         }
     }
+}
+
+/// The peer acknowledged a NEW_CONNECTION_ID, so a copy queued after a false loss is not
+/// needed.
+fn new_cid_acked(mut cids: Cids, seq: u64) noalloc {
+    for i in 0u64 .. list.len(cids.issued) {
+        if cids.issued[i].seq == seq {
+            cids.issued[i].pending = false
+            cids.issued[i].held = true
+        }
+    }
+}
+
+/// Whether the peer holds a CID of ours besides the one it sends to. It needs an unused one
+/// to answer from a new address (RFC 9000 §5.1.1 and §9.5).
+fn peer_has_spare(cids: Cids) -> bool noalloc {
+    let mut held = 0u64
+    for entry in cids.issued {
+        if entry.held {
+            held += 1
+        }
+    }
+    held >= 2
 }
 
 fn owe_retire(mut cids: Cids, seq: u64) -> Result[(), ConnectionFailure] {

@@ -1848,6 +1848,41 @@ pub fn paths(e: Endpoint, id: ConnectionHandle) -> List[PathState] {
     take out
 }
 
+fn path_cid_acked(mut st: Streams, path: u32) {
+    if !list.contains(st.paths_offered, path) {
+        list.push(mut st.paths_offered, path)
+    }
+}
+
+/// §3.1.1: a client opens a path only when each side has an unused connection ID for it.
+/// Path IDs only grow, so opening one ends the use of the offers up to it.
+fn allocate_offered_path(mut st: Streams) -> Result[u32, multipath.RegistryError] {
+    let mut next = match st.paths {
+        Some(reg) => clone(reg),
+        None => return Error(InvalidConfig),
+    }
+    let path = match multipath.allocate_path_id(mut next) {
+        Ok(p) => p,
+        Error(e) => {
+            st.paths = Some(take next)
+            return Error(e)
+        },
+    }
+    if !list.contains(st.paths_offered, path) {
+        return Error(RemoteCidsExhausted(path))
+    }
+    st.paths = Some(take next)
+    let mut i = 0u64
+    while i < list.len(st.paths_offered) {
+        if st.paths_offered[i] <= path {
+            let _ = list.swap_remove(mut st.paths_offered, i)
+        } else {
+            i += 1
+        }
+    }
+    Ok(path)
+}
+
 fn open_extra_path(
     mut c: Connection,
     to: Addr,
@@ -1870,11 +1905,7 @@ fn open_extra_path(
     if open_path_count(c) >= limit || list.len(c.paths) + 1 >= limit + limit {
         return Error(Path(NoPathId))
     }
-    let mut allocated: Result[u32, multipath.RegistryError] = Error(InvalidConfig)
-    if let Some(mut reg) = c.streams.paths {
-        allocated = multipath.allocate_path_id(mut reg)
-    }
-    let path = match allocated {
+    let path = match allocate_offered_path(mut c.streams) {
         Ok(p) => p,
         Error(MaxPathIdReached) => return Error(Path(NoPathId)),
         Error(
@@ -1912,7 +1943,9 @@ fn open_extra_path(
 
 /// Open a path from this client to `to` on connection `id` (§3.1): the next path ID with
 /// a connection ID from the peer, validated by PATH_CHALLENGE before it carries stream
-/// data. Only a client opens paths, only after its handshake is confirmed.
+/// data. Only a client opens paths, only after its handshake is confirmed. NoConnectionId
+/// refuses until the peer has sent an ID for the path and acknowledged one of ours: try
+/// again after more packets arrive.
 pub fn open_path(
     mut e: Endpoint,
     id: ConnectionHandle,

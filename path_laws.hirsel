@@ -197,21 +197,37 @@ fn capture_to(mut sender: quic.Endpoint, now: u64) -> List[(Addr, Bytes)] {
 
 /// RFC 9000 §9.6. Hold the server's validation flight while a download begins.
 /// Release it either during validation or after the client has abandoned the path.
+/// §5.1.1 and §9.5: the server answers a probe with an unused client ID, so it must hold
+/// one when the probe arrives, also when the first packet that offered them was lost. A
+/// client with none to offer stays on the original address.
 @test
 fn preferred_address_transfer() -> Result[(), ()] {
-    for late in [false, true] {
-        preferred_transfer(SERVER_ADDR, std.net.localhost(4443), CLIENT_ADDR, late)
-        preferred_transfer(
-            std.net.localhost_v6(443),
-            Addr(ip: V6(0xfd00, 0, 0, 0, 0, 0, 0, 2), port: 4443),
-            std.net.localhost_v6(24101),
-            late,
-        )
+    let spares: Inline[ClientSpares, 3] = [Delivered, LostOnce, NoneLeft]
+    for spare in spares {
+        for late in [false, true] {
+            preferred_transfer(SERVER_ADDR, std.net.localhost(4443), CLIENT_ADDR, late, spare)
+            preferred_transfer(
+                std.net.localhost_v6(443),
+                Addr(ip: V6(0xfd00, 0, 0, 0, 0, 0, 0, 2), port: 4443),
+                std.net.localhost_v6(24101),
+                late,
+                spare,
+            )
+        }
     }
     Ok(())
 }
 
-fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) {
+/// What becomes of the client's first NEW_CONNECTION_ID packet.
+type ClientSpares: key = Delivered | LostOnce | NoneLeft
+
+fn preferred_transfer(
+    original: Addr,
+    preferred: Addr,
+    local: Addr,
+    late: bool,
+    spare: ClientSpares,
+) {
     let mut server = stream_server(stream_transport(65536, 65536, 65536))
     result.unwrap(quic.set_preferred_address(mut server, preferred))
     let mut client = qs3_client()
@@ -225,6 +241,17 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
         None,
         stream_transport(65536, 65536, 65536),
     ))
+    if spare == NoneLeft {
+        quic.spend_cids(mut client)
+    }
+    let mut lose = spare == LostOnce
+    // Time for the client to notice the loss and send the lost frames again.
+    let shift = if lose {
+        10u64
+    } else {
+        0u64
+    }
+    let mut accepted: Option[quic.ConnectionHandle] = None
     let mut at_server: List[quic.Event] = list.new()
     let mut at_client: List[quic.Event] = list.new()
     let mut held: List[Bytes] = list.new()
@@ -239,19 +266,19 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
     let mut sent_tail = false
     let mut acked_tail = false
     let release = if late {
-        40u64
+        40 + shift
     } else {
-        20u64
+        20 + shift
     }
-    let expected = if late {
+    let expected = if late || spare == NoneLeft {
         original
     } else {
         preferred
     }
-    for step in 1u64 .. 100 {
+    for step in 1u64 .. 100 + shift {
         let now = (
             step * 4
-                + if late && step >= 40 {
+                + if late && step >= release {
                     2400u64
                 } else {
                     0u64
@@ -260,9 +287,17 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
             * MS
         quic.timeout(mut client, mut at_client, now)
         quic.timeout(mut server, mut at_server, now)
-        for (to, d) in capture_to(mut client, now) {
+        let unsent = quic.unsent_cids(client, c)
+        let sent = capture_to(mut client, now)
+        if lose && quic.unsent_cids(client, c) < unsent {
+            lose = false
+            // Hearing from the server says nothing of the lost frames.
+            result.unwrap(quic.send_frames(mut server, option.unwrap(accepted), b"\x01"))
+            continue
+        }
+        for (to, d) in sent {
             assert(to == original || to == preferred)
-            if step >= 50 {
+            if step >= 50 + shift {
                 assert(to == expected)
                 acked_tail = true
             }
@@ -270,6 +305,9 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
                 let id = list.slice(d, 1, 9)
                 if list.is_empty(next) {
                     assert(!list.is_empty(first) && id != first && list.len(d) == 1200)
+                    if quic.spare_peer_cids(server, option.unwrap(accepted)) == 0 {
+                        fail("client probed before the server held an unused connection ID")
+                    }
                     next = clone(id)
                 }
                 assert(id == next)
@@ -292,6 +330,9 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
             }
         }
         for event in at_server {
+            if let Connected(c: s, ..) = event {
+                accepted = Some(s)
+            }
             if let Readable(c: s, s: id, ..) = event {
                 let mut request: Bytes = list.with_capacity(32)
                 assert(result.unwrap(quic.read(mut server, s, id, mut request)))
@@ -304,7 +345,8 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
         }
         list.clear(mut at_server)
         if step == release {
-            assert(probes > 0 && !list.is_empty(held))
+            let moves = spare != NoneLeft
+            assert((probes > 0) == moves && list.is_empty(held) != moves)
             assert(body == list.slice(payload, 0, 2048))
             assert(quic.peer_addr(client, c) == Some(original) && quic.peer_cid(client, c) == first)
             let wrong_path = quic.drop_count(client, WrongPath)
@@ -317,18 +359,18 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
             if late {
                 assert(quic.drop_count(client, WrongPath) == wrong_path + list.len(held))
             } else {
-                assert(quic.peer_addr(client, c) == Some(preferred))
+                assert(quic.peer_addr(client, c) == Some(expected))
             }
         }
-        if step == 10 || step == 50 {
+        if step == 10 + shift || step == 50 + shift {
             let s = option.unwrap(sending)
             let id = option.unwrap(stream)
-            let start = if step == 10 {
+            let start = if step == 10 + shift {
                 0u64
             } else {
                 2048u64
             }
-            let end = if step == 10 {
+            let end = if step == 10 + shift {
                 2048u64
             } else {
                 8192u64
@@ -340,7 +382,7 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
                     s,
                     id,
                     list.slice(payload, start, end),
-                    step == 50,
+                    step == 50 + shift,
                 ))
                     == end - start,
             )
@@ -360,7 +402,7 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
                     original
                 }
                 i += 1
-                if step >= 50 {
+                if step >= 50 + shift {
                     assert(from == expected)
                     sent_tail = true
                 }
@@ -403,7 +445,10 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
     assert(finished && body == payload && sent_tail && acked_tail)
     assert(!quic.unacknowledged(server, option.unwrap(sending)))
     assert(quic.peer_addr(client, c) == Some(expected))
-    if late {
+    assert(!lose)
+    if spare == NoneLeft {
+        assert(quic.peer_cid(client, c) == first)
+    } else if late {
         assert(probes > 1 && quic.peer_cid(client, c) == first)
     } else {
         assert(quic.peer_cid(client, c) == next)

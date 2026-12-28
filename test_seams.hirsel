@@ -197,6 +197,46 @@ pub fn rotate_peer_cid(mut e: Endpoint, c: ConnectionHandle) -> bool {
     moved
 }
 
+/// The unused connection IDs `c` holds from its peer.
+pub fn spare_peer_cids(e: Endpoint, c: ConnectionHandle) -> u64 {
+    if let Some(i) = slot_at(e, c) {
+        if let Some(conn) = e.connections[i] {
+            return list.len(conn.streams.cids.peer)
+        }
+    }
+    0
+}
+
+/// Whether `c` holds a connection ID from its peer for multipath path `path`.
+pub fn holds_path_cid(e: Endpoint, c: ConnectionHandle, path: u32) -> bool {
+    if let Some(i) = slot_at(e, c) {
+        if let Some(conn) = e.connections[i] {
+            return has_path_cid(conn, path)
+        }
+    }
+    false
+}
+
+/// The connection IDs `c` issued and has still to send.
+pub fn unsent_cids(e: Endpoint, c: ConnectionHandle) -> u64 {
+    let mut n = 0u64
+    if let Some(i) = slot_at(e, c) {
+        if let Some(conn) = e.connections[i] {
+            for entry in conn.streams.cids.issued {
+                if entry.pending {
+                    n += 1
+                }
+            }
+        }
+    }
+    n
+}
+
+/// Leave the endpoint no further connection ID to issue.
+pub fn spend_cids(mut e: Endpoint) {
+    e.issuer.spent = true
+}
+
 /// Hand `packets` (ranges of `buf`) to the endpoint as drive hands one
 /// udp_recv batch, without a socket.
 pub fn receive_packets(

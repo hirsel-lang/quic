@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.3
+
+- A client moves to a server's preferred address only after the server has acknowledged a spare client connection ID. Before, it probed the new address first, and a server without an unused ID could not answer: neqo's dropped the connection. A client with no ID to give stays on the original address.
+- `quic.open_path` answers `Path(NoConnectionId)` until the peer has acknowledged a connection ID of ours for the new path, as it already did until the peer had sent one. Try again after more packets arrive.
+
 ## 3.0.2
 
 - Stream TX maintains an O(1) `(send_piece_idx, send_piece_off)` cursor advancing with `next`, binary-searches `pieces` for retransmissions, and coalesces small consecutive owned writes into the tail piece.

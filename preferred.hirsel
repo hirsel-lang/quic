@@ -122,20 +122,23 @@ fn preferred_index(cids: Cids, seq: Option[u64]) -> Option[u64] noalloc {
     None
 }
 
+/// The client moves only once the server can answer from the new address with an unused
+/// connection ID. Until then, or for good if this end has none to give, it stays on the
+/// address the handshake used (RFC 9000 §9.6.1).
 fn preferred_received(
     mut c: Connection,
     now: u64,
     from: Addr,
     arrived: u64,
     newest: bool,
-    was_confirmed: bool,
     random: Random,
 ) -> Result[(), ConnectionFailure] {
     if !confirmed(c) || !open_life(c) || c.path0_closed {
         return Ok(())
     }
     let server = is_server(c)
-    if !server && !was_confirmed {
+    if c.move_owed && peer_has_spare(c.streams.cids) {
+        c.move_owed = false
         if let Some(to) = preferred_peer(c) {
             start_preferred(mut c, to, now, random)
         }

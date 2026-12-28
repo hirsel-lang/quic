@@ -314,6 +314,8 @@ type Streams {
     cids: Cids,
     /// draft-ietf-quic-multipath path IDs and their connection IDs, once negotiated.
     paths: Option[multipath.PathCidRegistry],
+    /// Unopened paths whose PATH_NEW_CONNECTION_ID the peer acknowledged.
+    paths_offered: List[u32],
     abandons: List[AbandonOwed],
     nat_out: NatOut,
     address_token: Bytes,
@@ -409,6 +411,7 @@ fn no_streams(tie_order: StreamTieOrder) -> Streams {
         payload_copied: 0,
         cids: no_cids(),
         paths: None,
+        paths_offered: list.new(),
         abandons: list.new(),
         nat_out: NatOut(
             frames: list.new(),

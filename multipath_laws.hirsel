@@ -422,12 +422,75 @@ fn open_alt(
     t
 }
 
+/// Ask for a path before every client poll, and optionally lose the first poll after
+/// confirmation, which offers the client's IDs. When the path opens, the server must be
+/// able to answer on it.
+fn path_waits_for_ids(lose: bool) {
+    let mut server = stream_server(mp_transport("h3"))
+    result.unwrap(quic.set_multipath(mut server, 4))
+    let mut client = qs3_client()
+    result.unwrap(quic.set_multipath(mut client, 4))
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        mp_transport("h3"),
+    ))
+    let mut at_client: List[quic.Event] = list.new()
+    let mut at_server: List[quic.Event] = list.new()
+    let mut accepted: Option[quic.ConnectionHandle] = None
+    let mut losing = lose
+    for step in 1u64 .. 1000 {
+        let now = step * MS
+        quic.timeout(mut client, mut at_client, now)
+        quic.timeout(mut server, mut at_server, now)
+        match quic.open_path(mut client, c, SERVER_ALT, now) {
+            Ok(path) => {
+                if path != 1 || losing {
+                    fail("the wait for connection IDs used up a path ID")
+                }
+                if !quic.holds_path_cid(server, option.unwrap(accepted), path) {
+                    fail("a path opened before the server had a connection ID for it")
+                }
+                return
+            },
+            Error(e) => {
+                let sent = capture(mut client, now)
+                if losing && !path_refused(Error(e), NotConfirmed) {
+                    losing = false
+                } else {
+                    for d in sent {
+                        hand(mut server, now, CLIENT_ADDR, d, mut at_server)
+                    }
+                }
+            },
+        }
+        for event in at_server {
+            if let Connected(c: s, ..) = event {
+                accepted = Some(s)
+            }
+        }
+        list.clear(mut at_server)
+        for d in capture(mut server, now) {
+            hand(mut client, now, SERVER_ADDR, d, mut at_client)
+        }
+    }
+    fail("the client never opened a path")
+}
+
 /// bug: multipath runs, or a peer sees initial_max_path_id, when only one end opted in;
 /// or a one-sided offer disturbs ordinary QUIC.
 /// oracle: draft-ietf-quic-multipath §2: the extension is on only when both ends sent
 /// initial_max_path_id, which carries the path bound minus one; otherwise RFC 9000 holds.
+/// §3.1.1: a client opens a path only when each side has a connection ID for it.
 @test
 fn multipath_needs_both_offers() -> Result[(), ()] {
+    path_waits_for_ids(false)
+    path_waits_for_ids(true)
     let offers: List[(u32, u32)] = [(4, 4), (4, 0), (0, 4), (0, 0)]
     for (client_offer, server_offer) in offers {
         let mut server = stream_server(mp_transport("h3"))

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Law Q5 `interop_runner_cases` (docs/spec/quic.md): the QUIC Interop Runner's cases
-against quinn, quiche and msquic in both roles, and ngtcp2's client for the migration case.
+against quinn, quiche and msquic in both roles, and ngtcp2's client and neqo's server for the
+migration case.
 CELLS says which peer runs which case, and why.
 
 `run` builds the image from that context and runs the runner (a clone outside the repo at
@@ -88,7 +89,7 @@ Three more failures of the rebind cases are neither side's fault:
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
-Usage: run.py run --scratch DIR --peer quinn|quiche|msquic|ngtcp2 [--roles server,client]
+Usage: run.py run --scratch DIR --peer quinn|quiche|msquic|ngtcp2|neqo [--roles server,client]
                   [--cases CASE,...] [--runner /tmp/ref-quic-interop-runner]
        run.py summary --scratch DIR
 """
@@ -121,12 +122,15 @@ MSQUIC_KEYS = 'challenge-keys.log'
 # (RFC 9000 §9.6). As clients, quinn only stores the connection ID offered with it, msquic has
 # the move as a TODO and quiche does not decode the parameter, so none of them can test our
 # server. ngtcp2's client does move, so it runs that case, and only that one: the other three
-# already cover the rest. With Hirsel as client the case depends on the peer's server.
+# already cover the rest. With Hirsel as client the case depends on the peer's server. neqo's
+# drops a connection whose client probes before it has offered a spare connection ID, so it
+# runs that case too.
 CELLS = {
     **{(peer, 'server'): [case for case in CASES if case != 'connectionmigration']
        for peer in ('quinn', 'quiche', 'msquic')},
     **{(peer, 'client'): CASES for peer in ('quinn', 'quiche', 'msquic')},
     ('ngtcp2', 'server'): ['connectionmigration'],
+    ('neqo', 'client'): ['connectionmigration'],
 }
 # The simulator gives up when the server container is not listening within 10 s, which a busy
 # Docker host can exceed. A second -t overrides that; clients wait 30 s for the simulator.

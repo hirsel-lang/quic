@@ -698,9 +698,16 @@ fn ack_frame(
             settle_retire(mut st.cids, seq, true)
             return 0
         },
+        NewCidSent(seq) => {
+            new_cid_acked(mut st.cids, seq)
+            return 0
+        },
         PathControlSent(sent) => {
             if let Some(mut reg) = st.paths {
                 multipath.on_control_frame_acked(mut reg, sent)
+            }
+            if let SentPathNewCid(path_id: path, ..) = sent {
+                path_cid_acked(mut st, path)
             }
             return 0
         },
@@ -722,7 +729,6 @@ fn ack_frame(
             | quic.StreamBlockedSent(..)
             | quic.StreamsBlockedSent(..)
             | quic.DatagramSent(..)
-            | quic.NewCidSent(..)
             | quic.Raw => return 0,
     }
     let Some(i) = find(st, id) else {

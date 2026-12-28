@@ -1,5 +1,6 @@
 # Law Q5: the QUIC Interop Runner's cases against quinn, quiche and msquic, with Hirsel as
-# server and as client, and ngtcp2's client for connectionmigration (CELLS in qns/run.py).
+# server and as client, and ngtcp2's client and neqo's server for connectionmigration (CELLS
+# in qns/run.py).
 # Nightly, and on transport, endpoint or workflow changes.
 name: QUIC Interop Runner
 on:
@@ -60,6 +61,8 @@ jobs:
         include:
           - peer: ngtcp2
             role: server
+          - peer: neqo
+            role: client
     steps:
       - uses: actions/checkout@v4
         with:
