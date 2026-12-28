@@ -312,7 +312,7 @@ fn handshake_key_update() {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         key_transport(),
     ))

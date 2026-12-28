@@ -42,7 +42,7 @@ fn amp_end(take plan: AmpEnd) -> AmpTrace waits {
             0,
             SIM_SERVER,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             long_idle(),
         ))
@@ -269,7 +269,7 @@ fn padded_initial_datagram_credits_full_udp_length() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))

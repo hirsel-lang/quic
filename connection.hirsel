@@ -70,11 +70,12 @@ pub type TransportConfig {
     send_bytes: u64,
     flow: FlowPolicy,
     alpn: List[String],
-    client_pins: Option[List[handshake.Pin]]
+    client_trust: Option[handshake.Trust],
+    certificates: handshake.CertificateLimits
 }
 
-/// One protocol a listening endpoint serves. `transport.alpn` holds exactly the
-/// protocol ID that selects the profile. The optional default identity answers
+/// A profile serves the protocols in `transport.alpn` in preference order.
+/// The optional default identity answers
 /// names without an installed match and clients that omit the server name.
 pub type ListenerProfile {
     identity: Option[handshake.Identity],
@@ -394,7 +395,8 @@ fn unselected(idle_ms: u32) -> TransportConfig {
         send_bytes: 0,
         flow: flow_defaults(),
         alpn: list.new(),
-        client_pins: None,
+        client_trust: None,
+        certificates: handshake.certificate_defaults(),
     )
 }
 

@@ -15,6 +15,7 @@ pub fn share_session_for_law(s: ClientSession) -> ClientSession {
         issuer_signature: clone(s.issuer_signature),
         name_verified: s.name_verified,
         pin: clone(s.pin),
+        verified_chain: clone(s.verified_chain),
         parameters: clone(s.parameters),
         early_data: s.early_data,
     )

@@ -74,7 +74,8 @@ fn transport(server: bool) -> quic.TransportConfig {
         send_bytes: SEND_BYTES,
         flow: quic.flow_defaults(),
         alpn: take alpn,
-        client_pins: None,
+        client_trust: None,
+        certificates: quic.handshake.certificate_defaults(),
     )
 }
 
@@ -857,7 +858,7 @@ fn fetch(
         host.mono_ns(clock),
         to,
         take server,
-        pins(pin),
+        Pins(pins(pin)),
         None,
         transport(false),
         None,

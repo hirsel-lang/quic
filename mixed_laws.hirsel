@@ -120,7 +120,7 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64, u64) waits {
         0,
         BBR_RELAY,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         mixed_transport(end),
     ))
@@ -438,7 +438,7 @@ fn fresh_streams_cannot_monopolize_packets(clock: Clock) -> Result[(), ()] waits
             host.mono_ns(clock),
             SERVER_ADDR,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             take t,
         ))

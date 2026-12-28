@@ -15,7 +15,8 @@ fn stream_transport(window: u64, stream_window: u64, send_bytes: u64) -> quic.Tr
         send_bytes: send_bytes,
         flow: quic.flow_defaults(),
         alpn: take alpn,
-        client_pins: None,
+        client_trust: None,
+        certificates: handshake.certificate_defaults(),
     )
 }
 
@@ -96,7 +97,7 @@ fn handshake_pair(
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         take t,
     ))
@@ -717,7 +718,7 @@ fn record_flood(window: u64) -> List[Step] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(0, 0, 4 * window),
     ))
@@ -951,7 +952,7 @@ fn record_openers(slots: u64, window: u64, one_byte: bool) -> List[Step] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(0, 0, 64 * KIB),
     ))
@@ -1719,7 +1720,7 @@ fn unfunded_connection(take window: u64) -> bool {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(window, 4096, 65536),
     )
@@ -1740,7 +1741,7 @@ fn unfunded_listener(take window: u64) -> bool {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(4096, 4096, 65536),
     ))
@@ -1929,7 +1930,7 @@ fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
             0,
             SERVER_ADDR,
             "server",
-            list.new(),
+            Pins(cert_pin(old_digest())),
             None,
             take wide,
         ) {} else {

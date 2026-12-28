@@ -85,7 +85,8 @@ fn config_client(
     handshake.ClientConfig(
         name: b"q",
         protocols: take protocols,
-        pins: take pins,
+        trust: Pins(take pins),
+        certificates: handshake.certificate_defaults(),
         identity: take identity,
         group: X25519,
         parameters: take p,
@@ -102,7 +103,11 @@ fn config_server(rotated: bool, take pins: Option[List[handshake.Pin]]) -> hands
         protocol: b"h3",
         suites: take suites,
         identity: p256_identity(rotated),
-        client_pins: take pins,
+        client_trust: match take pins {
+            Some(take values) => Some(Pins(take values)),
+            None => None,
+        },
+        certificates: handshake.certificate_defaults(),
         parameters: take p,
     )
 }
@@ -144,7 +149,7 @@ fn feed_flight(
     let mut returned: Bytes = list.new()
     while at < list.len(wire) {
         let start = at
-        let _ = handshake.read_message(wire, mut at)?
+        let _ = handshake.read_message(wire, mut at, handshake.certificate_defaults())?
         let flight = handshake.receive(mut peer, Handshake, ids, list.slice(wire, start, at))?
         list.append(mut returned, flight.encrypted)
     }
@@ -202,7 +207,8 @@ fn check_external_flight(
     if tamper {
         let mut at = 0u64
         while at < list.len(encrypted) {
-            let message = result.unwrap(handshake.read_message(encrypted, mut at))
+            let message = result
+                .unwrap(handshake.read_message(encrypted, mut at, handshake.certificate_defaults()))
             if message.kind == 15 {
                 encrypted[at - 1] = encrypted[at - 1] ^ 1
                 break
@@ -439,5 +445,160 @@ fn rsa_pss_certificate_verify() -> Result[(), ()] {
         true,
     )
     check_external_flight(cert_pin(rsa_digest()), reference_rsa_zero_salt(), b"", false, true)
+    Ok(())
+}
+
+fn test_roots() -> handshake.TrustRoots {
+    handshake.TrustRoots(der: [path_anchor()], now_ms: 1798761600000)
+}
+
+fn path_identity(take leaf: Bytes, include_issuer: bool, usage: String) -> handshake.Identity {
+    let Identity(key: key, alg: alg, ..) = p256_identity_for(false, usage)
+    let mut chain: List[Bytes] = [take leaf]
+    if include_issuer {
+        list.push(mut chain, path_issuer())
+    }
+    Identity(chain: take chain, key: take key, alg: alg)
+}
+
+fn check_path_peer(
+    take leaf: Bytes,
+    include_issuer: bool,
+    take name: Bytes,
+    take trust: handshake.Trust,
+    expected: Option[handshake.Error],
+    dual: bool,
+) {
+    let mut dial = config_client([], None)
+    dial.trust = take trust
+    dial.name = clone(name)
+    let (
+        take pending,
+        take first,
+    ) = result.unwrap(handshake.start_client(client_random_tape(), take dial))
+    let mut client = take pending
+    let mut served = config_server(false, None)
+    served.identity = path_identity(take leaf, include_issuer, "tls_serve")
+    let (
+        _,
+        take flight,
+    ) = result
+        .unwrap(handshake.accept_client(
+        server_random_tape(),
+        served,
+        client_ids(),
+        first.initial,
+        result.unwrap(handshake.read_offer(first.initial)),
+    ))
+    let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
+    match feed_flight(mut client, server_ids(), flight.encrypted) {
+        Error(reason) => assert_refused(client, reason, option.unwrap(expected), 0x012a),
+        Ok(_) => {
+            assert(option.is_none(expected))
+            let e = option.unwrap(handshake.peer_evidence(client))
+            assert(e.verified_name == Some(name) && e.leaf_signature == Scheme(0x0403))
+            if dual {
+                assert(e.authentication == PrivatePkixAndPin && e.validation == ChainAndPinVerified)
+                let Some(Cert(digest)) = handshake.peer_pin(client) else {
+                    fail("missing leaf pin")
+                }
+                assert(digest == std.sha256.hash(path_service()))
+            } else {
+                assert(e.authentication == PrivatePkix && e.validation == ChainVerified)
+                assert(option.is_none(handshake.peer_pin(client)))
+            }
+        },
+    }
+}
+
+/// RFC 5280 §§4.2, 6 and RFC 9525 §6. The leaf expires in 2030. The unrelated
+/// root has the same subject and a different key. The wildcard spans one label.
+@test
+fn server_path_and_pin_are_independent() -> Result[(), ()] {
+    let name = b"Api.Example.Test"
+    let bad: Option[handshake.Error] = Some(BadCertificate)
+    check_path_peer(path_service(), true, clone(name), Roots(test_roots()), None, false)
+    check_path_peer(path_service(), true, b"192.0.2.1", Roots(test_roots()), None, false)
+    check_path_peer(
+        path_service(),
+        true,
+        clone(name),
+        RootsAndPins(test_roots(), cert_pin(std.sha256.hash(path_service()))),
+        None,
+        true,
+    )
+    check_path_peer(
+        path_service(),
+        true,
+        clone(name),
+        RootsAndPins(test_roots(), wrong_pins()),
+        Some(PinMismatch),
+        true,
+    )
+    check_path_peer(
+        path_service(),
+        true,
+        b"deep.api.example.test",
+        RootsAndPins(test_roots(), cert_pin(std.sha256.hash(path_service()))),
+        bad,
+        true,
+    )
+    check_path_peer(path_service(), false, clone(name), Roots(test_roots()), bad, false)
+    let mut roots = test_roots()
+    roots.now_ms = 1893456001000
+    check_path_peer(path_service(), true, clone(name), Roots(take roots), bad, false)
+    let mut other = test_roots()
+    other.der[0] = path_unrelated()
+    check_path_peer(path_service(), true, clone(name), Roots(take other), bad, false)
+    check_path_peer(path_unknown(), true, clone(name), Roots(test_roots()), bad, false)
+    check_path_peer(path_device(), true, b"client.example.test", Roots(test_roots()), bad, false)
+    check_path_peer(path_outside(), true, b"outside.test", Roots(test_roots()), bad, false)
+    Ok(())
+}
+
+/// RFC 5280 §4.2.1.12. The same key signs both responses. Only the clientAuth leaf qualifies.
+@test
+fn client_path_requires_client_auth() -> Result[(), ()] {
+    for device in [true, false] {
+        let leaf = if device {
+            path_device()
+        } else {
+            path_service()
+        }
+        let id = path_identity(take leaf, true, "sign(p256)")
+        let dial = config_client(cert_pin(old_digest()), Some(take id))
+        let (
+            take pending,
+            take first,
+        ) = result.unwrap(handshake.start_client(client_random_tape(), take dial))
+        let mut client = take pending
+        let mut served = config_server(false, None)
+        served.client_trust = Some(Roots(test_roots()))
+        let (
+            take state,
+            take flight,
+        ) = result
+            .unwrap(handshake.accept_client(
+            server_random_tape(),
+            served,
+            client_ids(),
+            first.initial,
+            result.unwrap(handshake.read_offer(first.initial)),
+        ))
+        let mut server = take state
+        let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
+        let response = result.unwrap(feed_flight(mut client, server_ids(), flight.encrypted))
+        match feed_flight(mut server, client_ids(), response) {
+            Ok(_) if device => {
+                let e = option.unwrap(handshake.peer_evidence(server))
+                assert(e.validation == ChainVerified && e.authentication == PrivatePkix)
+                assert(
+                    option.is_none(e.verified_name) && option.is_none(handshake.peer_pin(server)),
+                )
+            },
+            Error(e) if !device => assert_refused(server, e, BadCertificate, 0x012a),
+            Ok(..) | Error(..) => fail("client certificate purpose"),
+        }
+    }
     Ok(())
 }

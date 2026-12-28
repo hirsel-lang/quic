@@ -1,7 +1,8 @@
 pub type ClientConfig {
     name: Bytes,
     protocols: List[Bytes],
-    pins: List[Pin],
+    trust: Trust,
+    certificates: CertificateLimits,
     identity: Option[Identity],
     group: secret.Group,
     parameters: TransportParameters
@@ -11,7 +12,8 @@ pub type ServerConfig {
     protocol: Bytes,
     suites: List[schedule.Suite13],
     identity: Identity,
-    client_pins: Option[List[Pin]],
+    client_trust: Option[Trust],
+    certificates: CertificateLimits,
     parameters: TransportParameters
 }
 
@@ -55,7 +57,10 @@ pub opaque type Handshake {
     name_verified: bool,
     client: Option[ClientConfig],
     client_signatures: Option[List[u16]],
-    pins: List[Pin],
+    client_trust: Option[Trust],
+    certificates: CertificateLimits,
+    path_verified: bool,
+    verified_chain: List[Bytes],
     random: Random,
     client_random: Bytes,
     retried: bool,
@@ -139,7 +144,7 @@ pkg fn start_raw_client(
     expected: Bytes,
     policy: TlsPolicy,
 ) -> Result[(Handshake, Flight), Error] {
-    if !raw_key_valid(expected) || list.len(config.name) != 0 || list.len(config.pins) != 0 {
+    if !raw_key_valid(expected) || list.len(config.name) != 0 {
         return Error(LocalFailure)
     }
     if let None = config.identity {
@@ -159,12 +164,16 @@ fn start(
     take raw: Option[RawKeys],
     tickets: bool,
 ) -> Result[(Handshake, Flight), Error] {
+    if !valid_certificate_limits(config.certificates)
+        || (!raw_mode(raw) && !valid_trust(config.trust)) {
+        return Error(LocalFailure)
+    }
     let multipath = config.parameters.initial_max_path_id != None
     if early && strict(policy.profile) {
         return Error(EarlyDataForbidden)
     }
     if let Some(id) = config.identity {
-        if !identity_fits(id) {
+        if !identity_fits(id, config.certificates) {
             return Error(LocalFailure)
         }
     }
@@ -218,9 +227,12 @@ fn start(
         leaf_signature: NoPeerCertificate,
         issuer_signature: NoIssuerCertificate,
         name_verified: false,
+        certificates: config.certificates,
         client: Some(take config),
         client_signatures: None,
-        pins: list.new(),
+        client_trust: None,
+        path_verified: false,
+        verified_chain: list.new(),
         random: random,
         client_random: take client_random,
         retried: false,
@@ -290,9 +302,9 @@ fn choose_share(
     Error(HandshakeFailure)
 }
 
-fn only_message(wire: Bytes) -> Result[Message, Error] {
+fn only_message(wire: Bytes, limits: CertificateLimits) -> Result[Message, Error] {
     let mut at = 0u64
-    let message = read_message(wire, mut at)?
+    let message = read_message(wire, mut at, limits)?
     if at != list.len(wire) {
         return Error(DecodeError)
     }
@@ -307,7 +319,7 @@ fn send(mut log: Transcript, mut out: Bytes, wire: Bytes) {
 /// Parse a complete Initial ClientHello, so the caller can select by its ALPN list
 /// before it builds the ServerConfig.
 pub fn read_offer(wire: Bytes) -> Result[ClientOffer, Error] {
-    let message = only_message(wire)?
+    let message = only_message(wire, certificate_defaults())?
     if message.kind != CLIENT_HELLO {
         return Error(UnexpectedMessage)
     }
@@ -374,7 +386,7 @@ pkg fn accept_raw_client(
     offer: ClientOffer,
     policy: TlsPolicy,
 ) -> Result[(Handshake, Flight), Error] {
-    if let Some(_) = config.client_pins {
+    if let Some(_) = config.client_trust {
         return Error(LocalFailure)
     }
     if !list.contains(offer.client_types, RAW_PUBLIC_KEY)
@@ -401,10 +413,13 @@ fn accept(
         return Error(IllegalParameter)
     }
     let peer_parameters = read_parameters(offer.parameters, Client, ids)?
+    if !list.contains(offer.alpn, config.protocol) {
+        return Error(NoApplicationProtocol)
+    }
     let alpn: Bytes = clone(config.protocol)
     let ticket_enabled = if pq(group) || raw || !offer.psk_dhe {
         false
-    } else if let None = config.client_pins {
+    } else if let None = config.client_trust {
         if let Some(_) = tickets {
             true
         } else {
@@ -437,7 +452,7 @@ fn accept(
     let (chain, alg) = match config.identity {
         Identity(chain: chain, alg: alg, ..) => (chain, alg),
     }
-    if !identity_fits(config.identity) {
+    if !identity_fits(config.identity, config.certificates) {
         return Error(LocalFailure)
     }
     if selected == None && list.len(offer.signatures) == 0 {
@@ -482,21 +497,22 @@ fn accept(
     let mut parameters: Bytes = list.new()
     write_parameters(mut parameters, config.parameters, Server)?
     send(mut log, mut encrypted, encrypted_extensions(alpn, parameters, early_data, raw)?)
-    let (stage, pins) = match config.client_pins {
-        Some(pins) => {
+    let stage = match config.client_trust {
+        Some(trust) => {
+            if !valid_trust(trust) {
+                return Error(LocalFailure)
+            }
             send(mut log, mut encrypted, certificate_request(false)?)
-            let mut saved: List[Pin] = list.with_capacity(list.len(pins))
-            list.append(mut saved, pins)
-            (AwaitCertificate, take saved)
+            AwaitCertificate
         },
         None if raw => {
             send(mut log, mut encrypted, certificate_request(true)?)
-            (AwaitCertificate, list.new())
+            AwaitCertificate
         },
-        None => (AwaitFinished, list.new()),
+        None => AwaitFinished,
     }
     if selected == None {
-        send(mut log, mut encrypted, certificate_message(chain)?)
+        send(mut log, mut encrypted, certificate_message(chain, config.certificates)?)
         let verify = certificate_verify(
             config.identity,
             random,
@@ -530,7 +546,10 @@ fn accept(
         name_verified: false,
         client: None,
         client_signatures: None,
-        pins: take pins,
+        client_trust: clone(config.client_trust),
+        certificates: config.certificates,
+        path_verified: false,
+        verified_chain: list.new(),
         random: random,
         client_random: b"",
         retried: false,
@@ -638,7 +657,9 @@ fn receive_hello(
                 Some(value) => value,
                 None => return Error(LocalFailure),
             }
-            h.pin = Some(clone(saved.pin))
+            h.pin = clone(saved.pin)
+            h.verified_chain = clone(saved.verified_chain)
+            h.path_verified = !list.is_empty(h.verified_chain)
             if saved.group != h.group {
                 return Error(IllegalParameter)
             }
@@ -677,7 +698,7 @@ fn receive_extensions(
     ) = read_encrypted_extensions(
         message.body,
         c.protocols,
-        list.len(c.name) != 0,
+        sends_sni(c.name),
         ids,
         offered,
         raw_mode(h.raw),
@@ -714,7 +735,7 @@ fn receive_raw_certificate(mut h: Handshake, message: Message, wire: Bytes) -> R
         Client => Server,
         Server => Client,
     }
-    let public = read_raw_certificate(message.body, of)?
+    let public = read_raw_certificate(message.body, of, h.certificates)?
     if let Some(mut raw) = h.raw {
         if let Some(expected) = raw.expected {
             if public != expected {
@@ -735,25 +756,31 @@ fn receive_certificate(mut h: Handshake, message: Message, wire: Bytes) -> Resul
     if let Some(_) = h.raw {
         return receive_raw_certificate(mut h, message, wire)
     }
-    let leaf = read_certificate(message.body)?
-    let (key, pin) = match h.side {
+    let chain = read_certificate(message.body, h.certificates)?
+    let (key, pin, path) = match h.side {
         Client => {
-            let c = match h.client {
-                Some(config) => config,
-                None => return Error(LocalFailure),
+            let Some(c) = h.client else {
+                return Error(LocalFailure)
             }
-            authenticate_leaf(leaf, c.pins, Server)?
+            authenticate_chain(chain, c.trust, Server, h.name)?
         },
-        Server => authenticate_leaf(leaf, h.pins, Client)?,
+        Server => {
+            let Some(trust) = h.client_trust else {
+                return Error(LocalFailure)
+            }
+            authenticate_chain(chain, trust, Client, b"")?
+        },
     }
-    if let Some(der) = leaf {
-        h.issuer_signature = issuer_algorithm(der)
-        if let Client = h.side {
-            h.name_verified = pinned_dns_name(der, h.name)
+    h.issuer_signature = issuer_algorithm(chain[0])
+    if let Client = h.side {
+        h.name_verified = path || pinned_dns_name(chain[0], h.name)
+        if path && h.ticket_enabled {
+            h.verified_chain = take chain
         }
     }
+    h.path_verified = path
     h.peer_key = take key
-    h.pin = Some(take pin)
+    h.pin = take pin
     record(mut h.log, wire)
     h.stage = AwaitVerify
     Ok(())
@@ -773,13 +800,13 @@ fn client_authentication(
             Identity(chain: chain, alg: alg, ..) => (chain, alg),
         }
         if list.len(chain) > 0 && list.contains(signatures, signature_code(alg)?) {
-            send(mut h.log, mut out, certificate_message(chain)?)
+            send(mut h.log, mut out, certificate_message(chain, h.certificates)?)
             let verify = certificate_verify(id, h.random, Client, transcript_hash(h.log, h.suite))?
             send(mut h.log, mut out, verify)
             return Ok(())
         }
     }
-    send(mut h.log, mut out, certificate_message(list.new())?)
+    send(mut h.log, mut out, certificate_message(list.new(), h.certificates)?)
     Ok(())
 }
 
@@ -832,7 +859,7 @@ fn advance(
     mut flight: Flight,
     now: u64,
 ) -> Result[(), Error] {
-    let message = only_message(wire)?
+    let message = only_message(wire, h.certificates)?
     let expected: packet.Space = match h.stage {
         AwaitServerHello => Initial,
         Complete => Application,
@@ -948,7 +975,7 @@ pkg fn settle(mut h: Handshake) {
     }
     h.client = None
     h.client_signatures = None
-    h.pins = list.new()
+    h.client_trust = None
     h.client_random = b""
     h.public = b""
     h.log = transcript()
@@ -986,6 +1013,19 @@ pub fn negotiated(h: Handshake) -> Option[(Bytes, TransportParameters)] {
         Some(p) => Some((clone(h.alpn), clone(p))),
         None => None,
     }
+}
+
+/// The server selects before opening early streams. A client reports only a confirmed selection.
+pub fn selected_alpn(h: Handshake) -> Option[Bytes] {
+    if let Client = h.side {
+        if !connected(h) {
+            return None
+        }
+    }
+    if list.is_empty(h.alpn) {
+        return None
+    }
+    Some(clone(h.alpn))
 }
 
 pub fn peer_pin(h: Handshake) -> Option[Pin] {
@@ -1053,9 +1093,8 @@ fn receive_ticket(mut h: Handshake, body: Bytes, now: u64) -> Result[(), Error] 
         Some(item) => item,
         None => return Error(LocalFailure),
     }
-    let pin = match h.pin {
-        Some(item) => item,
-        None => return Error(LocalFailure),
+    if !h.path_verified && !option.is_some(h.pin) {
+        return Error(LocalFailure)
     }
     let parameters = match h.peer_parameters {
         Some(item) => item,
@@ -1077,7 +1116,8 @@ fn receive_ticket(mut h: Handshake, body: Bytes, now: u64) -> Result[(), Error] 
         leaf_signature: h.leaf_signature,
         issuer_signature: clone(h.issuer_signature),
         name_verified: h.name_verified,
-        pin: clone(pin),
+        pin: clone(h.pin),
+        verified_chain: clone(h.verified_chain),
         parameters: remembered_parameters(parameters),
         early_data: ticket_body.early_data,
     ))

@@ -1054,7 +1054,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1075,7 +1075,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1090,7 +1090,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1105,7 +1105,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1136,7 +1136,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1167,7 +1167,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1183,7 +1183,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1193,7 +1193,7 @@ fn connection_handles_wrap_past_u32_limit() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))

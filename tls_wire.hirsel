@@ -130,20 +130,14 @@ pub type Message {
 
 const HELLO_BYTES: u64 = 8192
 
-/// A Certificate message is bounded by bytes alone: the 64 KiB CRYPTO reassembly
-/// bound (`space.CRYPTO_LIMIT`), however many certificates the chain carries.
-const CERTIFICATE_BYTES: u64 = 65536
-
-const DER_BYTES: u64 = 24576
-
 const SIGNATURE_BYTES: u64 = 4627
 
 /// Total framed size, including the TLS handshake header.
-pub fn message_fits(kind: u8, size: u64) -> bool noalloc {
+pub fn message_fits(kind: u8, size: u64, limits: CertificateLimits) -> bool noalloc {
     match kind {
         1 => size <= HELLO_BYTES,
         2 => size <= HELLO_BYTES,
-        11 => size <= CERTIFICATE_BYTES,
+        11 => size <= limits.message_bytes,
         15 => size <= 8 + SIGNATURE_BYTES,
         _ => size <= 16384,
     }
@@ -151,14 +145,14 @@ pub fn message_fits(kind: u8, size: u64) -> bool noalloc {
 
 /// Read one complete TLS handshake message from reassembled CRYPTO bytes.
 /// The caller retains incomplete data until the four-byte header and body arrive.
-pub fn read_message(data: Bytes, mut at: u64) -> Result[Message, Error] {
+pub fn read_message(data: Bytes, mut at: u64, limits: CertificateLimits) -> Result[Message, Error] {
     let mut r = Reader(at: at, end: list.len(data))
     if at > r.end {
         return Error(DecodeError)
     }
     let kind: u8 = int.narrow(read_uint(data, mut r, 1)?)
     let body = read_vector(data, mut r, 3)?
-    if !message_fits(kind, remaining(body) + 4) {
+    if !message_fits(kind, remaining(body) + 4, limits) {
         return Error(DecodeError)
     }
     at = r.at
@@ -166,7 +160,11 @@ pub fn read_message(data: Bytes, mut at: u64) -> Result[Message, Error] {
 }
 
 fn encode_message(kind: u8, body: Bytes) -> Result[Bytes, Error] {
-    if !message_fits(kind, list.len(body) + 4) {
+    encode_framed(kind, body, certificate_defaults())
+}
+
+fn encode_framed(kind: u8, body: Bytes, limits: CertificateLimits) -> Result[Bytes, Error] {
+    if !message_fits(kind, list.len(body) + 4, limits) {
         return Error(LocalFailure)
     }
     let mut out: Bytes = list.with_capacity(4 + list.len(body))

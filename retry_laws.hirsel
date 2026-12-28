@@ -80,7 +80,7 @@ fn get_retry(mut server: quic.Endpoint, seed: u64) -> Retried {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -220,7 +220,7 @@ fn limits_precede_retry(connections: u32, unvalidated: u32, fill: bool) {
         20,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -341,7 +341,7 @@ fn initial_with_token(seed: u64, take token: Bytes) -> Bytes {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -408,7 +408,7 @@ fn address_token_reconnect(start: u64, from: Addr, accepted: bool) {
         start,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
         Some(take token),

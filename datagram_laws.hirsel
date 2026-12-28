@@ -156,7 +156,7 @@ fn datagram_client(take plan: DatagramEnd) -> DatagramSender waits {
         0,
         SIM_SERVER,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         datagram_transport(),
     ))
@@ -407,7 +407,7 @@ fn mtu_client(take plan: DatagramEnd) -> MtuSender waits {
         0,
         SIM_SERVER,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         mtu_transport(),
     ))
@@ -584,7 +584,7 @@ fn refused_client(take plan: DatagramEnd) -> u64 waits {
             0,
             peer,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             datagram_transport(),
         ))
@@ -953,7 +953,7 @@ fn path_mtu_reprobes_after_raise_timer() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         raise_transport(),
     ))
@@ -1134,7 +1134,7 @@ fn mtu_pair(controller: quic.Controller) -> (quic.Endpoint, quic.Endpoint, quic.
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         take transport,
     ))

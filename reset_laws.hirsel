@@ -80,7 +80,7 @@ fn restart_is_recognized() {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))

@@ -1,6 +1,56 @@
 //! TLS 1.3 handshake state machine, X.509 verification, and QUIC key schedule (RFC 9001).
 
-pub type Pin = Spki(Inline[u8, 32]) | Cert(Inline[u8, 32])
+pub type Pin: send = Spki(Inline[u8, 32]) | Cert(Inline[u8, 32])
+
+/// DER trust anchors and the caller's UTC time in Unix milliseconds.
+pub type TrustRoots: send {
+    der: List[Bytes],
+    now_ms: u64
+}
+
+/// The reference identity for server verification is ClientConfig.name.
+pub type Trust: send = Pins(List[Pin]) | Roots(TrustRoots) | RootsAndPins(TrustRoots, List[Pin])
+
+/// Bounds on the leaf-first list, one DER entry and the complete framed TLS Certificate.
+pub type CertificateLimits: key + send {
+    entries: u64,
+    der_bytes: u64,
+    message_bytes: u64
+}
+
+pub fn certificate_defaults() -> CertificateLimits noalloc {
+    CertificateLimits(entries: (65536 - 8) / 6, der_bytes: 24576, message_bytes: 65536)
+}
+
+pkg fn valid_certificate_limits(limits: CertificateLimits) -> bool noalloc {
+    limits.entries > 0
+        && limits.der_bytes > 0
+        && limits.message_bytes >= 14
+        && limits.message_bytes <= 0xffffff + 4
+}
+
+pkg fn valid_trust(trust: Trust) -> bool noalloc {
+    match trust {
+        Pins(pins) => !list.is_empty(pins),
+        Roots(roots) => !list.is_empty(roots.der),
+        RootsAndPins(roots, pins) => !list.is_empty(roots.der) && !list.is_empty(pins),
+    }
+}
+
+fn verify_path(
+    chain: List[Bytes],
+    roots: TrustRoots,
+    of: schedule.Side,
+    name: Bytes,
+) -> Result[(), Error] {
+    let anchors = std.x509_key.anchors_from_der(roots.der) ?=> |_| BadCertificate
+    let purpose: std.x509_key.ChainPurpose = match of {
+        Server => ServerName(string.from_utf8(clone(name)) ?=> |_| BadCertificate),
+        Client => ClientAuth,
+    }
+    std.x509_key.verify_chain(chain, anchors, purpose, roots.now_ms) ?=> |_| BadCertificate
+    Ok(())
+}
 
 /// A DER certificate chain, leaf first, and its private key. Serving requires
 /// tls_serve. Client authentication requires sign for the matching algorithm.
@@ -100,50 +150,63 @@ fn rsae_key(certificate: Bytes) -> Result[VerifyKey, Error] {
     Ok(Rsae(rsa_integer(certificate, modulus)?, rsa_integer(certificate, exponent)?))
 }
 
-fn authenticate_leaf(
-    leaf: Option[Bytes],
-    pins: List[Pin],
+fn authenticate_chain(
+    chain: List[Bytes],
+    trust: Trust,
     of: schedule.Side,
-) -> Result[(VerifyKey, Pin), Error] {
-    let certificate = match leaf {
-        Some(der) => der,
-        None => {
-            if let Client = of {
-                return Error(CertificateRequired)
-            }
-            return Error(BadCertificate)
+    name: Bytes,
+) -> Result[(VerifyKey, Option[Pin], bool), Error] {
+    if list.is_empty(chain) {
+        if let Client = of {
+            return Error(CertificateRequired)
+        }
+        return Error(BadCertificate)
+    }
+    let certificate = view chain[0]
+    let (pin, path) = match trust {
+        Pins(pins) => (Some(check_pins(certificate, pins)?), false),
+        Roots(roots) => {
+            verify_path(chain, roots, of, name)?
+            (None, true)
+        },
+        RootsAndPins(roots, pins) => {
+            let matched = check_pins(certificate, pins)?
+            verify_path(chain, roots, of, name)?
+            (Some(take matched), true)
         },
     }
-    let pin = check_pins(certificate, pins)?
     let key = match std.x509_key.read(certificate) {
         P256(take point) => Elliptic(P256(take point)),
         Ed25519(take point) => Elliptic(Ed25519(take point)),
         std.x509_key.P384(..)
             | std.x509_key.Invalid => rsae_key(certificate) ?=> |_| BadCertificate,
     }
-    Ok((take key, take pin))
+    Ok((take key, take pin, path))
 }
 
-fn chain_fits(chain: List[Bytes]) -> bool noalloc {
+fn chain_fits(chain: List[Bytes], limits: CertificateLimits) -> bool noalloc {
+    if !valid_certificate_limits(limits) || list.len(chain) > limits.entries {
+        return false
+    }
     let mut total = 8u64
     for der in chain {
         let n = list.len(der)
-        if n == 0 || n > DER_BYTES {
+        if n == 0 || n > limits.der_bytes || n > 0xffffff || n + 5 > limits.message_bytes - total {
             return false
         }
         total += 5 + n
     }
-    total <= CERTIFICATE_BYTES
+    true
 }
 
-pub fn identity_fits(id: Identity) -> bool noalloc {
+pub fn identity_fits(id: Identity, limits: CertificateLimits) -> bool noalloc {
     match id {
-        Identity(chain: chain, ..) => list.len(chain) > 0 && chain_fits(chain)
+        Identity(chain: chain, ..) => list.len(chain) > 0 && chain_fits(chain, limits)
     }
 }
 
-fn certificate_message(chain: List[Bytes]) -> Result[Bytes, Error] {
-    if !chain_fits(chain) {
+fn certificate_message(chain: List[Bytes], limits: CertificateLimits) -> Result[Bytes, Error] {
+    if !chain_fits(chain, limits) {
         return Error(LocalFailure)
     }
     let mut entries: Bytes = list.new()
@@ -154,7 +217,7 @@ fn certificate_message(chain: List[Bytes]) -> Result[Bytes, Error] {
     let mut body: Bytes = list.with_capacity(4 + list.len(entries))
     list.push(mut body, 0)
     push_vector(mut body, entries, 3)?
-    encode_message(CERTIFICATE, body)
+    encode_framed(CERTIFICATE, body, limits)
 }
 
 // RFC 8410 §4: the SubjectPublicKeyInfo of an Ed25519 key, before its 32 bytes.
@@ -220,7 +283,11 @@ pkg fn raw_client_identity(public: Bytes, key: Secret[Bytes]) -> Result[Identity
 }
 
 /// RFC 7250 §3: one entry holding an Ed25519 SubjectPublicKeyInfo. Returns its key.
-fn read_raw_certificate(data: Bytes, of: schedule.Side) -> Result[Bytes, Error] {
+fn read_raw_certificate(
+    data: Bytes,
+    of: schedule.Side,
+    limits: CertificateLimits,
+) -> Result[Bytes, Error] {
     let mut r = reader(data)
     let context = read_vector(data, mut r, 1)?
     if remaining(context) != 0 {
@@ -235,6 +302,9 @@ fn read_raw_certificate(data: Bytes, of: schedule.Side) -> Result[Bytes, Error] 
         return Error(BadCertificate)
     }
     let entry = read_vector(data, mut entries, 3)?
+    if remaining(entry) > limits.der_bytes {
+        return Error(DecodeError)
+    }
     let ext = extensions(data, mut entries)?
     if map.len(ext) != 0 {
         return Error(UnsupportedExtension)
@@ -254,7 +324,7 @@ fn read_raw_certificate(data: Bytes, of: schedule.Side) -> Result[Bytes, Error] 
     Ok(take public)
 }
 
-fn read_certificate(data: Bytes) -> Result[Option[Bytes], Error] {
+fn read_certificate(data: Bytes, limits: CertificateLimits) -> Result[List[Bytes], Error] {
     let mut r = reader(data)
     let context = read_vector(data, mut r, 1)?
     if remaining(context) != 0 {
@@ -262,21 +332,21 @@ fn read_certificate(data: Bytes) -> Result[Option[Bytes], Error] {
     }
     let mut entries = read_vector(data, mut r, 3)?
     exact(r)?
-    let mut leaf: Option[Bytes] = None
+    let mut chain: List[Bytes] = list.new()
     while remaining(entries) > 0 {
         let certificate = read_vector(data, mut entries, 3)?
-        if remaining(certificate) == 0 || remaining(certificate) > DER_BYTES {
+        if remaining(certificate) == 0
+            || remaining(certificate) > limits.der_bytes
+            || list.len(chain) >= limits.entries {
             return Error(DecodeError)
         }
         let ext = extensions(data, mut entries)?
         if map.len(ext) != 0 {
             return Error(UnsupportedExtension)
         }
-        if let None = leaf {
-            leaf = Some(bytes_at(data, certificate))
-        }
+        list.push(mut chain, bytes_at(data, certificate))
     }
-    Ok(take leaf)
+    Ok(take chain)
 }
 
 fn certificate_request(raw: bool) -> Result[Bytes, Error] {

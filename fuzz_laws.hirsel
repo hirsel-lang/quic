@@ -2578,7 +2578,7 @@ fn fz_check_unconfirmed_max_delay_e2e() {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(64 * KIB, 16 * KIB, 64 * KIB),
     ))

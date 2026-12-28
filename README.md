@@ -24,6 +24,22 @@ when the send queue holds larger datagrams.
 CertificateVerify supports Ed25519, ECDSA P-256, and RSA-PSS with SHA-256
 and an RSA encryption key. Local identities sign with Ed25519 or P-256.
 
+Pass `Pins(pins)`, `Roots(roots)` or `RootsAndPins(roots, pins)` to `quic.connect`.
+Construct `quic.handshake.TrustRoots(der: certificates, now_ms: utc_ms)` with
+DER anchors and Unix milliseconds. Root verification checks the supplied
+server name against DNS or IP subjectAltNames. A pin covers the leaf DER
+(`Cert`) or SubjectPublicKeyInfo (`Spki`). The combined policy requires both.
+Set `TransportConfig.client_trust` to `Some(trust)` for a client certificate
+with the selected proof. `None` permits anonymous clients. Authorize the
+authenticated client separately.
+
+List the protocols in `TransportConfig.alpn`. The server chooses in listener
+profile order, then name order within that profile. Use `quic.selected_alpn`
+before processing early streams, or the name in `Connected` for 1-RTT.
+`quic.handshake.session_alpn` identifies the protocol for a ticket. A change
+in selection prevents resumption and early delivery. Root-based sessions
+recheck the saved chain against the new roots, time and name before offering a PSK.
+
 For mutual Ed25519 raw public key authentication use `quic.listen_raw` and
 `quic.connect_raw`. The client supplies the expected server key. On the server,
 authorize the authenticated `quic.peer_raw_key` before delivering application data.
@@ -157,12 +173,13 @@ in 0-RTT. The application decides which requests it can process early.
 hirsel test . --all --frozen --package-store vendor --grant Tasks --grant Random --grant Clock --grant Net -j 2
 ```
 
-Version 1.1.0 accepts Hello messages up to 8 KiB and Certificate messages up to
-64 KiB including framing, the CRYPTO reassembly bound. A chain is limited by
-those bytes and not by count; each certificate is up to 24 KiB.
-CertificateVerify signatures can occupy up to 4,627 bytes. Each CRYPTO level
-buffers at most 64 KiB ahead of its read position. Large flights span
-datagrams and remain subject to the 3× address-validation budget.
+Set `TransportConfig.certificates` to `quic.handshake.certificate_defaults()`
+or supply `CertificateLimits` for both directions. The defaults admit 24 KiB
+per DER entry and 64 KiB for the framed Certificate message, at most 10,921
+minimal entries. The Handshake CRYPTO window grows to accommodate a larger
+message limit. The other levels keep 64 KiB windows. Hello messages fit 8 KiB
+and CertificateVerify signatures fit 4,627 bytes. Large flights span datagrams
+and remain subject to the 3× address-validation budget.
 
 Use `quic.connect_with_policy` on a dialer and `quic.set_tls_policy` on a
 listener ALPN. Existing entry points use `Compatibility`. `BridgeHybrid1` and

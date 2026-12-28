@@ -159,6 +159,18 @@ fn server_name(data: Bytes, r: Reader) -> Result[Bytes, Error] {
     Ok(bytes_at(data, name))
 }
 
+fn sends_sni(name: Bytes) -> bool {
+    if list.is_empty(name) {
+        return false
+    }
+    if let Ok(text) = string.from_utf8(clone(name)) {
+        if let Ok(_) = std.net.parse_ip(text) {
+            return false
+        }
+    }
+    true
+}
+
 fn name_bytes(name: Bytes) -> Result[Bytes, Error] {
     let mut entry: Bytes = list.with_capacity(3 + list.len(name))
     list.push(mut entry, 0)
@@ -351,7 +363,7 @@ fn client_hello(
     } else {
         extension(mut ext, SIGNATURE_ALGORITHMS, bytebuf.as_bytes(SIGNATURE_SCHEMES))?
     }
-    if list.len(name) > 0 {
+    if sends_sni(name) {
         extension(mut ext, SERVER_NAME, name_bytes(name)?)?
     }
     extension(mut ext, ALPN, alpn_bytes(protocols)?)?

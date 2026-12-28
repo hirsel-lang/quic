@@ -1,7 +1,4 @@
-/// QUIC-9: CRYPTO reassembly per encryption level, a denial-of-service bound and not a
-/// capacity setting. It caps what an unauthenticated peer can make the endpoint hold
-/// before the handshake completes: bytes ahead of the read position and one reassembled
-/// message. Past it the handshake is CRYPTO_BUFFER_EXCEEDED.
+/// Initial and Application keep a fixed window. Handshake admits one configured Certificate.
 const CRYPTO_LIMIT: u64 = 65536
 
 pub fn ack_defaults() -> AckPolicy {
@@ -218,7 +215,7 @@ fn record_received(mut s: Space, number: u64) {
     }
 }
 
-fn receive_crypto(mut r: Reassembly, offset: u64, data: Bytes) -> bool {
+fn receive_crypto(mut r: Reassembly, offset: u64, data: Bytes, limit: u64) -> bool {
     let len = list.len(data)
     let Some(end) = int.checked_add(offset, len) else {
         return false
@@ -226,7 +223,7 @@ fn receive_crypto(mut r: Reassembly, offset: u64, data: Bytes) -> bool {
     if end <= r.at {
         return true
     }
-    if end - r.at > CRYPTO_LIMIT {
+    if end - r.at > limit {
         return false
     }
     if len == 0 {
@@ -234,7 +231,7 @@ fn receive_crypto(mut r: Reassembly, offset: u64, data: Bytes) -> bool {
     }
     let old = list.len(r.data)
     if end - r.at > old {
-        let size = order.max(end - r.at, order.min(CRYPTO_LIMIT, order.max(1200, old * 2)))
+        let size = order.max(end - r.at, order.min(limit, order.max(1200, old * 2)))
         let mut grown: Bytes = list.with_capacity(size)
         let mut present: List[bool] = list.with_capacity(size)
         list.fill(mut grown, size, 0)
@@ -261,7 +258,10 @@ fn receive_crypto(mut r: Reassembly, offset: u64, data: Bytes) -> bool {
     true
 }
 
-fn tls_message(mut r: Reassembly) -> Result[Option[Bytes], u64] {
+fn tls_message(
+    mut r: Reassembly,
+    limits: handshake.CertificateLimits,
+) -> Result[Option[Bytes], u64] {
     if r.contiguous - r.at < 4 {
         return Ok(None)
     }
@@ -271,7 +271,7 @@ fn tls_message(mut r: Reassembly) -> Result[Option[Bytes], u64] {
         len = len * 256 + int.widen(r.data[(r.at + i) % size])
     }
     len += 4
-    if len > CRYPTO_LIMIT || !handshake.message_fits(r.data[r.at % size], len) {
+    if !handshake.message_fits(r.data[r.at % size], len, limits) {
         return Error(0x0d)
     }
     if r.contiguous - r.at < len {

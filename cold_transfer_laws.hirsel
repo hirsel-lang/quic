@@ -83,7 +83,7 @@ fn cold_case(algorithm: quic.Controller) -> (u64, u64) {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         cold_transport(algorithm),
     ))

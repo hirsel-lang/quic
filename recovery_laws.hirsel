@@ -273,7 +273,7 @@ fn paced_sender(
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(0, 0, 256 * KIB),
     ))
@@ -682,7 +682,7 @@ fn sim_endpoint(client: bool) -> quic.Endpoint {
             0,
             SIM_SERVER,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             long_idle(),
         ))
@@ -964,7 +964,7 @@ fn handshake_done_is_retransmitted() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -1160,7 +1160,7 @@ fn q9_client(take plan: Q9Plan) -> Q9Trace waits {
         0,
         SIM_SERVER,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -1582,7 +1582,7 @@ fn ack_ecn_validation_and_congestion_reaction() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         take client_cfg,
     ))

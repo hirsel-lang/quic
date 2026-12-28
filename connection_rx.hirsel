@@ -142,9 +142,16 @@ fn record_packet(mut s: Space, now: u64, number: u64, ack: bool, ecn: u8, wait_n
 
 fn crypto_frame(mut c: Connection, level: packet.Space, offset: u64, data: Bytes) -> bool {
     match level {
-        Initial => receive_crypto(mut c.initial.crypto_in, offset, data),
-        Handshake => receive_crypto(mut c.encrypted.crypto_in, offset, data),
-        Application | Rtp | Rtcp => receive_crypto(mut c.application.crypto_in, offset, data),
+        Initial => receive_crypto(mut c.initial.crypto_in, offset, data, CRYPTO_LIMIT),
+        Handshake => receive_crypto(
+            mut c.encrypted.crypto_in,
+            offset,
+            data,
+            order.max(CRYPTO_LIMIT, c.transport.certificates.message_bytes),
+        ),
+        Application
+            | Rtp
+            | Rtcp => receive_crypto(mut c.application.crypto_in, offset, data, CRYPTO_LIMIT),
     }
 }
 

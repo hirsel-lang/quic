@@ -37,7 +37,11 @@ fn transport_config(take pins: Option[List[handshake.Pin]]) -> quic.TransportCon
         send_bytes: 16384,
         flow: quic.flow_defaults(),
         alpn: take alpn,
-        client_pins: take pins,
+        client_trust: match take pins {
+            Some(take values) => Some(Pins(take values)),
+            None => None,
+        },
+        certificates: handshake.certificate_defaults(),
     )
 }
 
@@ -141,7 +145,7 @@ fn client_pin_case(take required: List[handshake.Pin], with_identity: bool, expe
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         take identity,
         transport_config(None),
     ))
@@ -262,7 +266,11 @@ fn profile_transport(
         send_bytes: 16384,
         flow: quic.flow_defaults(),
         alpn: take names,
-        client_pins: take pins,
+        client_trust: match take pins {
+            Some(take values) => Some(Pins(take values)),
+            None => None,
+        },
+        certificates: handshake.certificate_defaults(),
     )
 }
 
@@ -292,6 +300,7 @@ fn profile_server() -> quic.Endpoint {
             transport: profile_transport("law-b", 7000, 3, 2, 0, Some(cert_pin(old_digest()))),
         ),
     )
+    list.push(mut profiles[0].transport.alpn, "law-c")
     result.unwrap(quic.endpoint(provide.random(17), endpoint_config(), take profiles))
 }
 
@@ -313,7 +322,7 @@ fn profile_dial(take offer: List[String], rotated: bool) -> ProfileDial {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         Some(p256_identity_for(rotated, "sign(p256)")),
         take t,
     ))
@@ -416,6 +425,8 @@ fn alpn_offer(take first: String, take second: Option[String]) -> List[String] {
 fn listener_profiles_select_by_alpn() -> Result[(), ()] {
     profile_selected(alpn_offer("law-a", None), true, "law-a", 5000, 1200, 0, 0)
     profile_selected(alpn_offer("law-x", Some("law-b")), false, "law-b", 7000, 0, 3, 2)
+    profile_selected(alpn_offer("law-c", Some("law-a")), true, "law-a", 5000, 1200, 0, 0)
+    profile_selected(alpn_offer("law-b", Some("law-c")), true, "law-c", 5000, 1200, 0, 0)
     profile_refused(alpn_offer("law-x", None), true, 0x0178)
     profile_refused(alpn_offer("law-b", None), true, 0x012a)
     Ok(())
@@ -450,7 +461,7 @@ fn listening_dialer_is_a_client() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         Some(p256_identity_for(true, "sign(p256)")),
         take t,
     ))
@@ -479,7 +490,7 @@ fn listening_dialer_is_a_client() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -598,7 +609,7 @@ fn check_uncommitted_ack() {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -747,7 +758,7 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
             0,
             SERVER_ADDR,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             sched_transport(5000),
         ))
@@ -925,7 +936,7 @@ fn scheduler_fairness_partial_batch_and_slot_reuse() -> Result[(), ()] {
             expire_at,
             SERVER_ADDR,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             sched_transport(5000),
         ))
@@ -994,7 +1005,7 @@ fn sni_dial(
         clock,
         SERVER_ADDR,
         string.from(name),
-        cert_pin(pin),
+        Pins(cert_pin(pin)),
         None,
         transport_config(None),
     ))
@@ -1172,7 +1183,7 @@ fn server_close_reaches_initial_only_client() {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1212,7 +1223,7 @@ fn client_close_reaches_handshake_server() {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1294,7 +1305,7 @@ fn closing_frees_its_slot_and_answers_until_its_deadline() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1327,7 +1338,7 @@ fn closing_frees_its_slot_and_answers_until_its_deadline() -> Result[(), ()] {
         t0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ))
@@ -1417,7 +1428,7 @@ fn send_then_close(
         now,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(window, window, window),
     ))
@@ -1701,7 +1712,7 @@ fn keep_pair(
         MS,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         sched_transport(idle_ms),
     ))

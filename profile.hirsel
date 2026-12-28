@@ -74,7 +74,7 @@ fn profile_code(p: TlsProfile) -> u64 noalloc {
     }
 }
 
-pub type PeerAuth: key = Pinned | PrivatePkix | PublicPkix | Psk | RawKey
+pub type PeerAuth: key = Pinned | PrivatePkix | PrivatePkixAndPin | Psk | RawKey
 
 pub type SignatureEvidence: key = Scheme(u16) | NoPeerCertificate
 
@@ -82,10 +82,15 @@ pub type IssuerSignature = AlgorithmIdentifier(Bytes) | UnavailableAlgorithm | N
 
 /// KeyVerified: the peer proved possession of the Ed25519 raw public key it presented
 /// (RFC 7250); a client also required that key to equal the one it expected.
-pub type Validation: key = PinVerified | TicketVerified | KeyVerified
+pub type Validation: key =
+    PinVerified
+    | ChainVerified
+    | ChainAndPinVerified
+    | TicketVerified
+    | KeyVerified
 
 /// leaf_signature is the verified CertificateVerify scheme. issuer_signature is
-/// the signature algorithm declared on the pinned leaf. Pinning does not verify a CA path.
+/// the signature algorithm declared on the leaf. Pinning does not verify a CA path.
 pub type PeerEvidence {
     profile: TlsProfile,
     revision: u64,
@@ -95,7 +100,7 @@ pub type PeerEvidence {
     authentication: PeerAuth,
     leaf_signature: SignatureEvidence,
     issuer_signature: IssuerSignature,
-    /// A dNSName on the authenticated leaf matched the requested name.
+    /// A subjectAltName on the authenticated leaf matched the reference identity.
     verified_name: Option[Bytes],
     alpn: Bytes,
     resumed: bool,
@@ -113,7 +118,7 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
         None => false,
     }
     if let None = h.pin {
-        if !h.resumed && !raw {
+        if !h.resumed && !raw && !h.path_verified {
             return None
         }
     }
@@ -131,6 +136,10 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
             Psk
         } else if raw {
             RawKey
+        } else if h.path_verified && option.is_some(h.pin) {
+            PrivatePkixAndPin
+        } else if h.path_verified {
+            PrivatePkix
         } else {
             Pinned
         },
@@ -144,6 +153,10 @@ pub fn peer_evidence(h: Handshake) -> Option[PeerEvidence] {
             TicketVerified
         } else if raw {
             KeyVerified
+        } else if h.path_verified && option.is_some(h.pin) {
+            ChainAndPinVerified
+        } else if h.path_verified {
+            ChainVerified
         } else {
             PinVerified
         },

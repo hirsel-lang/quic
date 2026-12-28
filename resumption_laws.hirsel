@@ -79,7 +79,7 @@ fn initial_ticket(mut s: quic.Endpoint, random: Random, now: u64) -> handshake.C
         now,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         ticket_transport("h3"),
     ))
@@ -157,7 +157,7 @@ fn reconnect_with_ticket(
         now,
         SERVER_ADDR,
         clone(name),
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         ticket_transport(protocol),
         None,
@@ -526,7 +526,7 @@ fn early_request_case(random: Random, lost: Option[u64], reversed: bool) -> u64 
         100 * MS,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         ticket_transport("h3"),
         None,
@@ -656,7 +656,7 @@ fn zero_rtt_replay_is_issuer_local(tasks: Tasks, random: Random) -> Result[(), (
         100 * MS,
         std.net.localhost(24104),
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         ticket_transport("h3"),
         None,
@@ -702,7 +702,7 @@ fn zero_rtt_replay_is_issuer_local(tasks: Tasks, random: Random) -> Result[(), (
         300 * MS,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         ticket_transport("h3"),
         None,
@@ -770,7 +770,7 @@ fn fallback_after_early_rejection(
 
 fn second_message_kind(flight: Bytes) -> u8 {
     let mut at = 0u64
-    let _ = result.unwrap(handshake.read_message(flight, mut at))
+    let _ = result.unwrap(handshake.read_message(flight, mut at, handshake.certificate_defaults()))
     flight[at]
 }
 
@@ -898,5 +898,120 @@ fn opaque_tickets_resume_with_host_random(random: Random) -> Result[(), ()] {
     )
     reconnect_with_ticket(mut other, random, take ticket, 40 * MS, "server", "h3", true)
     assert_tickets_follow_listed_modes(random, clock, key)
+    Ok(())
+}
+
+/// RFC 9001 §4.6.1 and RFC 8446 §4.2.10. Both names are still offered. The
+/// new first choice needs its own authentication and only receives the retry.
+@test
+fn changed_protocol_rejects_early_streams(random: Random) -> Result[(), ()] {
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let key = result.unwrap(secret.ticket_key(random))
+    let mut issuer = ticket_listener(random, clock, p256_identity(false), key, KEY_EPOCH, "h3")
+    let ticket = initial_ticket(mut issuer, random, 0)
+    assert(handshake.session_alpn(ticket) == b"h3")
+    let mut changed = ticket_transport("hq")
+    list.push(mut changed.alpn, "h3")
+    let mut server = result
+        .unwrap(quic.endpoint(
+        random,
+        endpoint_config(),
+        serving(p256_identity(false), take changed),
+    ))
+    result.unwrap(quic.enable_tickets(mut server, clock, handshake.ticket_defaults()))
+    install_ticket_keys(mut server, key, KEY_EPOCH, None)
+    let mut client = ticket_client(random)
+    let mut offered = ticket_transport("h3")
+    list.push(mut offered.alpn, "hq")
+    let c = result
+        .unwrap(quic.connect_resuming(
+        mut client,
+        100 * MS,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        take offered,
+        None,
+        take ticket,
+        true,
+    ))
+    write_ticket_request(mut client, c, bytebuf.as_bytes(EARLY_PAYLOAD))
+    let mut events: List[quic.Event] = []
+    pipe(mut client, mut server, CLIENT_ADDR, 100 * MS, mut events)
+    assert(!any_delivery(events))
+    fallback_after_early_rejection(mut server, mut client, c, SERVER_ADDR, mut events, 101 * MS)
+    let evidence = option.unwrap(quic.peer_evidence(client, c))
+    assert(!evidence.resumed && !evidence.early_data && evidence.alpn == b"hq")
+    let peer = option.unwrap(connected_with(events, "hq"))
+    assert(quic.selected_alpn(server, peer) == Some("hq"))
+    Ok(())
+}
+
+@test
+fn ticket_rechecks_certificate_trust(random: Random) -> Result[(), ()] {
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let key = result.unwrap(secret.ticket_key(random))
+    let mut issuer = ticket_listener(
+        random,
+        clock,
+        path_identity(path_service(), true, "tls_serve"),
+        key,
+        KEY_EPOCH,
+        "h3",
+    )
+    let mut saved: Option[handshake.ClientSession] = None
+    for attempt in 0u64 .. 4 {
+        let now = attempt * 100 * MS
+        let mut client = ticket_client(random)
+        let mut roots = test_roots()
+        if attempt == 1 {
+            roots.der[0] = path_unrelated()
+        }
+        if attempt == 2 {
+            roots.now_ms = 1893456001000
+        }
+        let ticket = match saved {
+            Some(original) => Some(handshake.share_session_for_law(original)),
+            None => None,
+        }
+        let dial = quic.connect_with_policy(
+            mut client,
+            now,
+            SERVER_ADDR,
+            "api.example.test",
+            Roots(take roots),
+            None,
+            ticket_transport("h3"),
+            None,
+            take ticket,
+            true,
+            handshake.compatibility(),
+        )
+        if attempt == 1 || attempt == 2 {
+            if let Error(Handshake(IllegalParameter)) = dial {} else {
+                fail("ticket granted early keys under changed or expired trust")
+            }
+            continue
+        }
+        let c = result.unwrap(dial)
+        let mut se: List[quic.Event] = []
+        let mut ce: List[quic.Event] = []
+        for i in 0u64 .. 20 {
+            pipe(mut client, mut issuer, CLIENT_ADDR, now + i * MS, mut se)
+            pipe(mut issuer, mut client, SERVER_ADDR, now + i * MS, mut ce)
+        }
+        let e = option.unwrap(quic.peer_evidence(client, c))
+        assert(
+            e.verified_name == Some(b"api.example.test")
+                && option.is_none(quic.peer_pin(client, c)),
+        )
+        if attempt == 0 {
+            assert(e.validation == ChainVerified)
+            saved = quic.take_session_ticket(mut client, c)
+        } else {
+            assert(e.resumed && e.early_data && e.validation == TicketVerified)
+        }
+    }
     Ok(())
 }

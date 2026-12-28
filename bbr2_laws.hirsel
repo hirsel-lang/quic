@@ -113,7 +113,7 @@ fn bbr_test_client(take plan: BbrTestEnd) -> () waits {
         0,
         BBR_RELAY,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         bbr_test_transport(),
     ))

@@ -105,7 +105,11 @@ fn crypto_message(wire: Bytes, mut frames: codec.FrameReader, expected: u64) -> 
     }
     let mut at = 0u64
     let message = result
-        .unwrap(handshake.read_message(list.slice(wire, range.at, range.at + range.len), mut at))
+        .unwrap(handshake.read_message(
+        list.slice(wire, range.at, range.at + range.len),
+        mut at,
+        handshake.certificate_defaults(),
+    ))
     if at != expected {
         fail("whole TLS handshake message")
     }
@@ -647,7 +651,7 @@ fn reviewed_crypto_case(raw: Bytes, ends: Bytes) -> (u8, Bytes, u64) {
         return (9u8, b"", partials)
     }
     let mut at = 0u64
-    let message = match handshake.read_message(wire, mut at) {
+    let message = match handshake.read_message(wire, mut at, handshake.certificate_defaults()) {
         Ok(m) => m,
         Error(e) => return (2u8, reviewed_labelled(b"code=", handshake.error_code(e)), partials),
     }

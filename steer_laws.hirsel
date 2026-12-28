@@ -67,7 +67,7 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
         0,
         SIM_SERVER,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         steer_transport(),
     ))
@@ -400,7 +400,7 @@ fn retired_cids_exhaust_member_space() -> Result[(), ()] {
         300,
         CLIENT_ADDR,
         "client",
-        list.new(),
+        Pins(cert_pin(old_digest())),
         None,
         transport_config(None),
     ) {} else {
@@ -530,7 +530,7 @@ fn native_dial(clock: Clock, server: Addr, owner: u64) -> (quic.Endpoint, quic.C
             host.mono_ns(clock),
             server,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             steer_transport(),
         ))

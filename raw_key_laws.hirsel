@@ -178,6 +178,8 @@ fn raw_keys_authenticate_both_ends(random: Random) -> Result[(), ()] {
     result.unwrap(quic.enable_tickets(mut server, clock, handshake.ticket_defaults()))
     install_ticket_keys(mut server, result.unwrap(secret.ticket_key(random)), KEY_EPOCH, None)
     let mut client = dialer(random)
+    let mut offered = raw_transport()
+    list.push(mut offered.alpn, "h3")
     let c = result
         .unwrap(quic.connect_raw(
         mut client,
@@ -186,7 +188,7 @@ fn raw_keys_authenticate_both_ends(random: Random) -> Result[(), ()] {
         server_public(),
         client_public(),
         client_key("sign(ed25519)"),
-        raw_transport(),
+        take offered,
     ))
     let mut at_client: List[quic.Event] = list.new()
     let mut at_server: List[quic.Event] = list.new()
@@ -234,7 +236,7 @@ fn raw_keys_authenticate_both_ends(random: Random) -> Result[(), ()] {
         260 * MS,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         x509_transport(),
     ))
@@ -394,7 +396,7 @@ fn raw_keys_refuse_x509_peers(random: Random) -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(std.sha256.hash(cert_ed25519())),
+        Pins(cert_pin(std.sha256.hash(cert_ed25519()))),
         None,
         raw_transport(),
         None,
@@ -451,7 +453,8 @@ fn raw_client_config() -> handshake.ClientConfig {
     handshake.ClientConfig(
         name: b"",
         protocols: take protocols,
-        pins: list.new(),
+        trust: Pins([]),
+        certificates: handshake.certificate_defaults(),
         identity: Some(result
             .unwrap(handshake.raw_client_identity(client_public(), client_key("sign(ed25519)")))),
         group: X25519,
@@ -474,7 +477,8 @@ fn raw_server_config(random: Random) -> handshake.ServerConfig {
             server_public(),
             server_key("tls_serve"),
         )),
-        client_pins: None,
+        client_trust: None,
+        certificates: handshake.certificate_defaults(),
         parameters: take p,
     )
 }
@@ -484,7 +488,8 @@ fn messages(wire: Bytes) -> List[Bytes] {
     let mut at = 0u64
     while at < list.len(wire) {
         let start = at
-        let _ = result.unwrap(handshake.read_message(wire, mut at))
+        let _ = result
+            .unwrap(handshake.read_message(wire, mut at, handshake.certificate_defaults()))
         list.push(mut out, clone(list.slice(wire, start, at)))
     }
     take out
@@ -735,7 +740,7 @@ fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
     }
     let mut pinned = raw_transport()
     pinned.alpn[0] = "pinned"
-    pinned.client_pins = Some(cert_pin(old_digest()))
+    pinned.client_trust = Some(Pins(cert_pin(old_digest())))
     let mut pinned_profiles: List[quic.ListenerProfile] = list.with_capacity(1)
     list.push(mut pinned_profiles, quic.ListenerProfile(identity: None, transport: take pinned))
     let mut with_pins = result
@@ -751,7 +756,7 @@ fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
         quic.set_identity(mut e, "raw", Some(p256_identity(true))),
         quic.set_sni_identity(mut e, "raw", "server", Some(p256_identity(true))),
         quic.set_tls_policy(mut e, "raw", handshake.compatibility()),
-        quic.set_client_pins(mut e, "raw", Some(cert_pin(old_digest()))),
+        quic.set_client_trust(mut e, "raw", Some(Pins(cert_pin(old_digest())))),
     ] {
         if let Error(Config) = refused {} else {
             fail("an X.509 setting changed a raw key profile")
@@ -759,8 +764,8 @@ fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
     }
 
     let mut client = dialer(random)
-    let mut two = raw_transport()
-    list.push(mut two.alpn, "h3")
+    let mut invalid = raw_transport()
+    list.push(mut invalid.alpn, "")
     for refused in [
         quic.connect_raw(
             mut client,
@@ -805,7 +810,7 @@ fn raw_keys_require_matching_role_keys(random: Random) -> Result[(), ()] {
             server_public(),
             client_public(),
             client_key("sign(ed25519)"),
-            take two,
+            take invalid,
         ),
     ] {
         if let Error(Config) = refused {} else {

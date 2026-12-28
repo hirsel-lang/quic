@@ -103,7 +103,8 @@ fn qns_transport(server: bool) -> quic.TransportConfig {
         send_bytes: 1048576,
         flow: quic.flow_defaults(),
         alpn: take alpn,
-        client_pins: None,
+        client_trust: None,
+        certificates: handshake.certificate_defaults(),
     )
 }
 
@@ -135,7 +136,7 @@ fn qns_run(seed: u64, conns: u64) -> String {
             now,
             SERVER_ADDR,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             None,
             qns_transport(false),
         ))
@@ -373,7 +374,7 @@ fn blocked_server_completes_its_flight_on_its_third_copy() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         qns_transport(false),
     ))
@@ -492,7 +493,7 @@ fn server_serves_a_request_that_overtook_the_clients_finished() -> Result[(), ()
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         qns_transport(false),
     ))
@@ -651,7 +652,7 @@ fn recover_first_request(lose_retransmission: bool) -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -782,7 +783,7 @@ fn missing_finished(
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         qns_transport(false),
     ))
@@ -967,7 +968,7 @@ fn missing_server_hello(late_gap: bool) -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))

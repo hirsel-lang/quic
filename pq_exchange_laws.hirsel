@@ -24,7 +24,7 @@ fn pq_endpoint_handshakes(random: Random) -> Result[(), ()] {
     for (profile, group) in pq_routes() {
         let policy = pq_policy(profile)
         let mut tr = long_idle()
-        tr.client_pins = Some(cert_pin(rotated_digest()))
+        tr.client_trust = Some(Pins(cert_pin(rotated_digest())))
         let mut server = result
             .unwrap(quic.endpoint(random, endpoint_config(), serving(large_identity(), take tr)))
         result.unwrap(quic.set_tls_policy(mut server, "h3", policy))
@@ -35,7 +35,7 @@ fn pq_endpoint_handshakes(random: Random) -> Result[(), ()] {
             0,
             SERVER_ADDR,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             Some(p256_identity_for(true, "sign(p256)")),
             long_idle(),
             None,
@@ -171,7 +171,8 @@ fn pq_retry_peer(
     let mut at = 0u64
     for _ in 0u64 .. 2 {
         let start = at
-        let _ = result.unwrap(handshake.read_message(fixture, mut at))
+        let _ = result
+            .unwrap(handshake.read_message(fixture, mut at, handshake.certificate_defaults()))
         let _ = result
             .unwrap(handshake.receive(
             mut client,

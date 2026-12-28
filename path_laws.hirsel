@@ -221,7 +221,7 @@ fn preferred_transfer(original: Addr, preferred: Addr, local: Addr, late: bool) 
         0,
         original,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         stream_transport(65536, 65536, 65536),
     ))
@@ -672,7 +672,7 @@ fn rebind_client(take plan: MovingEnd) -> RebindClient waits {
         0,
         SIM_SERVER,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         rebind_transport(),
     ))
@@ -1100,7 +1100,7 @@ fn bulk_pair(probes: u8, reprobe_ns: u64) -> (quic.Endpoint, quic.Endpoint) {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         take transport,
     ))

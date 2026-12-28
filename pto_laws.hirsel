@@ -68,7 +68,7 @@ fn server_pto_probes_initial_and_handshake_together() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -157,7 +157,7 @@ fn application_pto_retransmits_stream_and_confirms_on_1rtt_ack() -> Result[(), (
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -294,7 +294,7 @@ fn unconfirmed_client_handshake_pto_resends_lost_1rtt_data() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -404,7 +404,7 @@ fn server_resends_initial_crypto_on_duplicate_client_initial() -> Result[(), ()]
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -534,7 +534,7 @@ fn stale_handshake_ack_does_not_inflate_the_first_rtt_sample() -> Result[(), ()]
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -620,7 +620,7 @@ fn consecutive_application_ptos_probe_successive_lost_packets() -> Result[(), ()
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -727,7 +727,7 @@ fn application_probe_repeats_a_lost_ack() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -859,7 +859,7 @@ fn probe_in_room_is_answered(room: u64) -> bool {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -963,7 +963,7 @@ fn client_resends_initial_when_handshake_arrives_without_keys() -> Result[(), ()
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -1042,7 +1042,7 @@ fn client_opens_handshake_packets_that_overtook_the_server_hello() -> Result[(),
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -1081,7 +1081,7 @@ fn client_opens_handshake_packets_that_overtook_the_server_hello() -> Result[(),
 fn no_handshake_packet_leaves_before_the_whole_server_hello(random: Random) -> Result[(), ()] {
     let policy = pq_policy(BridgeHybrid1)
     let mut mutual = long_idle()
-    mutual.client_pins = Some(cert_pin(rotated_digest()))
+    mutual.client_trust = Some(Pins(cert_pin(rotated_digest())))
     let mut server = result
         .unwrap(quic.endpoint(
         random,
@@ -1098,7 +1098,7 @@ fn no_handshake_packet_leaves_before_the_whole_server_hello(random: Random) -> R
             0,
             SERVER_ADDR,
             "server",
-            cert_pin(old_digest()),
+            Pins(cert_pin(old_digest())),
             Some(p256_identity_for(true, "sign(p256)")),
             long_idle(),
             None,
@@ -1160,7 +1160,7 @@ fn late_copy_of_the_first_initial_is_not_a_new_attempt() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -1221,7 +1221,7 @@ fn client_resends_finished_when_server_repeats_its_flight() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -1296,7 +1296,7 @@ fn initial_probe_recovers_missing_client_hello() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         q9_transport(),
     ))
@@ -1350,7 +1350,7 @@ fn late_client_initial_recovers_within_first_pto() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         long_idle(),
     ))
@@ -1401,7 +1401,7 @@ fn initial_reopens_credit_before_idle() -> Result[(), ()] {
         0,
         SERVER_ADDR,
         "server",
-        cert_pin(old_digest()),
+        Pins(cert_pin(old_digest())),
         None,
         take transport,
     ))

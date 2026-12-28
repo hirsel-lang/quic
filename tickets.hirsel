@@ -105,9 +105,15 @@ pub opaque type ClientSession {
     leaf_signature: SignatureEvidence,
     issuer_signature: IssuerSignature,
     name_verified: bool,
-    pin: Pin,
+    pin: Option[Pin],
+    verified_chain: List[Bytes],
     parameters: TransportParameters,
     early_data: bool
+}
+
+/// The application protocol of this ticket, including any streams sent before Finished.
+pub fn session_alpn(session: ClientSession) -> Bytes {
+    clone(session.alpn)
 }
 
 type ClientPsk {
@@ -139,6 +145,27 @@ fn has_pin(pins: List[Pin], pin: Pin) -> bool noalloc {
     false
 }
 
+fn ticket_trusted(c: ClientConfig, saved: ClientSession) -> bool {
+    let path = !list.is_empty(saved.verified_chain)
+    match (c.trust, saved.pin) {
+        (Pins(pins), Some(pin)) => !path && has_pin(pins, pin),
+        (
+            Roots(roots),
+            None
+        ) => path
+            && chain_fits(saved.verified_chain, c.certificates)
+            && result.is_ok(verify_path(saved.verified_chain, roots, Server, c.name)),
+        (
+            RootsAndPins(roots, pins),
+            Some(pin)
+        ) => path
+            && has_pin(pins, pin)
+            && chain_fits(saved.verified_chain, c.certificates)
+            && result.is_ok(verify_path(saved.verified_chain, roots, Server, c.name)),
+        (Pins(_), None) | (Roots(_), Some(_)) | (RootsAndPins(_, _), None) => false,
+    }
+}
+
 fn offered_psk(
     c: ClientConfig,
     saved: ClientSession,
@@ -158,9 +185,8 @@ fn offered_psk(
         return Ok(None)
     }
     if c.name != saved.name
-        || list.len(c.protocols) == 0
-        || c.protocols[0] != saved.alpn
-        || !has_pin(c.pins, saved.pin) {
+        || !list.contains(c.protocols, saved.alpn)
+        || !ticket_trusted(c, saved) {
         return Error(IllegalParameter)
     }
     let age = ((now - saved.received) / 1000000 + saved.age_add) & 0xffffffff

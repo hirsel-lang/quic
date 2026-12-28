@@ -194,7 +194,7 @@ fn trial(
         start,
         to,
         "localhost",
-        take certs,
+        Pins(take certs),
         None,
         take config,
         None,

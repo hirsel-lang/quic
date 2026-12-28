@@ -2,6 +2,10 @@
 // handshake and transfer halves, and Q16's client pins).
 // Usage: interop server CLIENT_PIN_HEX|none [N [retry|hybrid|mlkem1024]]
 //        interop client SERVER_PORT SERVER_PIN_HEX [N [hybrid|mlkem1024]]
+//        interop client SERVER_PORT ROOT_DER_HEX 0 roots NAME UNIX_MS FIRST SECOND
+//        interop server none 0 reorder
+// The reorder server shares one certificate and ticket key across two connections,
+// reversing its preference after the first closes.
 // With `retry`, the server answers every Initial without a token with a Retry.
 // With N > 0, a transfer: the client opens one bidirectional stream and sends N bytes of
 // pattern() with FIN; the server reads them all, then sends N bytes back with FIN; the
@@ -102,7 +106,7 @@ fn pins(text: String) -> List[quic.handshake.Pin] {
 }
 
 fn transport(
-    take client_pins: Option[List[quic.handshake.Pin]],
+    take client_trust: Option[quic.handshake.Trust],
     transfer: bool,
 ) -> quic.TransportConfig {
     let mut alpn: List[String] = list.with_capacity(1)
@@ -118,7 +122,8 @@ fn transport(
             send_bytes: SEND_BYTES,
             flow: quic.flow_defaults(),
             alpn: take alpn,
-            client_pins: take client_pins,
+            client_trust: take client_trust,
+            certificates: quic.handshake.certificate_defaults(),
         )
     }
     quic.TransportConfig(
@@ -131,7 +136,8 @@ fn transport(
         send_bytes: 16384,
         flow: quic.flow_defaults(),
         alpn: take alpn,
-        client_pins: take client_pins,
+        client_trust: take client_trust,
+        certificates: quic.handshake.certificate_defaults(),
     )
 }
 
@@ -320,6 +326,61 @@ fn flush(mut e: quic.Endpoint, mut socket: UdpSocket, clock: Clock) -> Option[u6
     next
 }
 
+fn ticket_identity(r: Random) -> (quic.handshake.Identity, Bytes) {
+    let mut point: Bytes = list.with_capacity(65)
+    let signing = result.unwrap(secret.sign_key(P256, r, "sign(p256)", mut point))
+    let ca = std.x509_build.Issuer(key: take signing, public: take point, common_name: "Interop")
+    let start = option.unwrap(std.time.from_unix(1704067200, 0))
+    let end = option.unwrap(std.time.from_unix(2524608000, 0))
+    let mut anchor: Bytes = []
+    result.unwrap(std.x509_build.ca_p256(mut anchor, ca, r, 1, start, end))
+    let mut public: Bytes = list.with_capacity(65)
+    let generated = result.unwrap(secret.sign_key(P256, r, "tls_serve sign(p256)", mut public))
+    let key = result.unwrap(secret.narrow(generated, "tls_serve"))
+    let mut der: Bytes = []
+    result
+        .unwrap(std.x509_build.leaf_p256(
+        mut der,
+        ca,
+        r,
+        public,
+        2,
+        "localhost",
+        [Dns("localhost")],
+        start,
+        end,
+    ))
+    (Identity(chain: [take der], key: take key, alg: P256), take anchor)
+}
+
+fn ticket_listener(
+    r: Random,
+    clock: Clock,
+    key: Secret[Bytes],
+    id: quic.handshake.Identity,
+    reverse: bool,
+) -> quic.Endpoint {
+    let Identity(chain: chain, key: signing, alg: alg) = id
+    let mut t = transport(None, true)
+    t.alpn = if reverse {
+        ["alternate", "hq-interop"]
+    } else {
+        ["hq-interop", "alternate"]
+    }
+    let profile = quic.ListenerProfile(
+        identity: Some(Identity(chain: clone(chain), key: secret.share(signing), alg: alg)),
+        transport: take t,
+    )
+    let mut endpoint = result.unwrap(quic.endpoint(r, endpoint_config(r, false), [take profile]))
+    result.unwrap(quic.enable_tickets(mut endpoint, clock, quic.handshake.ticket_defaults()))
+    let row = quic.handshake.TicketKey(
+        protector: result.unwrap(quic.handshake.ticket_protector(key)),
+        issued_at: host.wall_ms(clock),
+    )
+    result.unwrap(quic.set_ticket_keys(mut endpoint, [take row]))
+    take endpoint
+}
+
 pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(), Exit] waits {
     let client = argument(a, 0) == "client"
     let (
@@ -380,18 +441,32 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         sent: 0,
         done: false,
     )
+    let mut next_listener: Option[quic.Endpoint] = None
     let mut e = if client {
         let port: u16 = result.unwrap(int.parse(argument(a, 1)))
         let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
+        let mut t = transport(None, transfer)
+        let (name, trust) = if mode == "roots" {
+            let mut der: Bytes = []
+            assert(std.hex.decode(mut der, string.as_bytes(argument(a, 2))))
+            let roots = quic.handshake.TrustRoots(
+                der: [take der],
+                now_ms: result.unwrap(int.parse(argument(a, 6))),
+            )
+            t.alpn = [argument(a, 7), argument(a, 8)]
+            (argument(a, 5), quic.handshake.Roots(take roots))
+        } else {
+            ("localhost", quic.handshake.Pins(pins(argument(a, 2))))
+        }
         let c = result
             .unwrap(quic.connect_with_policy(
             mut e,
             host.mono_ns(clock),
             std.net.localhost(port),
-            "localhost",
-            pins(argument(a, 2)),
+            take name,
+            take trust,
             None,
-            transport(None, transfer),
+            take t,
             None,
             None,
             false,
@@ -401,12 +476,19 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
             tr.conn = Some(c)
         }
         take e
+    } else if mode == "reorder" {
+        assert(argument(a, 1) == "none" && !transfer)
+        let (id, der) = ticket_identity(r)
+        say(out, "anchor", der)
+        let key = result.unwrap(secret.ticket_key(r))
+        next_listener = Some(ticket_listener(r, clock, key, id, true))
+        ticket_listener(r, clock, key, id, false)
     } else {
         let required = argument(a, 1)
-        let client_pins: Option[List[quic.handshake.Pin]] = if required == "none" {
+        let client_trust: Option[quic.handshake.Trust] = if required == "none" {
             None
         } else {
-            Some(pins(required))
+            Some(Pins(pins(required)))
         }
         let (id, der) = identity(r)
         say(out, "certificate", digest_bytes(std.sha256.hash(der)))
@@ -415,7 +497,7 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
             mut profiles,
             quic.ListenerProfile(
                 identity: Some(take id),
-                transport: transport(take client_pins, transfer),
+                transport: transport(take client_trust, transfer),
             ),
         )
         let mut listener = result
@@ -493,7 +575,17 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
                         | Closed(..) => (),
                 }
             }
+            if mode == "reorder" {
+                if let Readable(c: c, early_data: true, ..) = event {
+                    say_text(out, "early", option.unwrap(quic.selected_alpn(e, c)))
+                }
+            }
             if report(e, event, out) {
+                if let Some(take next) = replace(mut next_listener, None) {
+                    e = take next
+                    say(out, "reordered", b"")
+                    break
+                }
                 ended = true
             }
         }

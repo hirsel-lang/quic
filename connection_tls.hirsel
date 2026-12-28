@@ -18,7 +18,7 @@ fn start_client(
     random: Random,
     mtu: u16,
     take name: String,
-    take pins: List[handshake.Pin],
+    take trust: handshake.Trust,
     take identity: Option[handshake.Identity],
     take ticket: Option[handshake.ClientSession],
     now: u64,
@@ -30,7 +30,8 @@ fn start_client(
     let config = handshake.ClientConfig(
         name: string.into_bytes(take name),
         protocols: protocols(c.transport),
-        pins: take pins,
+        trust: take trust,
+        certificates: c.transport.certificates,
         identity: take identity,
         group: X25519,
         parameters: parameters(
@@ -78,13 +79,12 @@ fn start_client(
     }
 }
 
-/// RFC 7301 §3.2 with the client's order as the preference: the first offered
-/// protocol that a profile serves selects that profile.
-fn select_profile(profiles: List[Listener], offered: List[Bytes]) -> Option[u64] {
-    for name in offered {
-        for i in 0u64 .. list.len(profiles) {
-            if profiles[i].alpn == name {
-                return Some(i)
+/// RFC 7301 §3.2. The listener orders profiles, then names within each profile.
+fn select_profile(profiles: List[Listener], offered: List[Bytes]) -> Option[(u64, Bytes)] {
+    for i in 0u64 .. list.len(profiles) {
+        for name in profiles[i].transport.alpn {
+            if list.contains(offered, string.as_bytes(name)) {
+                return Some((i, clone(string.as_bytes(name))))
             }
         }
     }
@@ -115,7 +115,7 @@ fn select_identity(profile: Listener, name: Option[String]) -> Option[handshake.
 }
 
 /// The complete ClientHello selects the listener profile. Its transport, receive pool,
-/// client pins and identity apply from here on. Nothing of a profile applies earlier.
+/// client trust and identity apply from here on. Nothing of a profile applies earlier.
 fn accept_tls(
     mut c: Connection,
     now: u64,
@@ -127,12 +127,12 @@ fn accept_tls(
     mut tickets: Option[handshake.TicketServer],
 ) -> Result[(), ConnectionFailure] {
     let offer = handshake.read_offer(wire) ?=> Tls
-    let Some(chosen) = select_profile(profiles, offer.alpn) else {
+    let Some((chosen, take protocol)) = select_profile(profiles, offer.alpn) else {
         return Error(Tls(NoApplicationProtocol))
     }
     let profile = profiles[chosen]
     if profile.raw {
-        return accept_raw(mut c, now, profile, random, mtu, ids, wire, offer)
+        return accept_raw(mut c, now, profile, take protocol, random, mtu, ids, wire, offer)
     }
     let name = match offer.name {
         Some(offered) => {
@@ -146,10 +146,11 @@ fn accept_tls(
     }
     let p = apply_profile(mut c, now, profile, mtu)?
     let config = handshake.ServerConfig(
-        protocol: clone(profile.alpn),
+        protocol: take protocol,
+        certificates: c.transport.certificates,
         suites: suites(),
         identity: take identity,
-        client_pins: clone(c.transport.client_pins),
+        client_trust: clone(c.transport.client_trust),
         parameters: take p,
     )
     let permit_early = match c.retry_source {
@@ -223,6 +224,7 @@ fn accept_raw(
     mut c: Connection,
     now: u64,
     profile: Listener,
+    take protocol: Bytes,
     random: Random,
     mtu: u16,
     ids: handshake.PeerConnectionIds,
@@ -234,10 +236,11 @@ fn accept_raw(
     }
     let p = apply_profile(mut c, now, profile, mtu)?
     let config = handshake.ServerConfig(
-        protocol: clone(profile.alpn),
+        protocol: take protocol,
+        certificates: c.transport.certificates,
         suites: suites(),
         identity: share_identity(identity),
-        client_pins: None,
+        client_trust: None,
         parameters: take p,
     )
     let (
@@ -352,9 +355,9 @@ fn advance_tls(
 
 fn next_tls(mut c: Connection, level: packet.Space) -> Result[Option[Bytes], u64] {
     match level {
-        Initial => tls_message(mut c.initial.crypto_in),
-        Handshake => tls_message(mut c.encrypted.crypto_in),
-        Application => tls_message(mut c.application.crypto_in),
+        Initial => tls_message(mut c.initial.crypto_in, handshake.certificate_defaults()),
+        Handshake => tls_message(mut c.encrypted.crypto_in, c.transport.certificates),
+        Application => tls_message(mut c.application.crypto_in, handshake.certificate_defaults()),
         Rtp | Rtcp => Ok(None),
     }
 }
