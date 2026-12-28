@@ -495,6 +495,67 @@ fn drain_qlog(mut t: Trace, mut e: quic.Endpoint, c: quic.ConnectionHandle) wait
                 push_addr(mut text, to)
                 string.push(mut text, "}")
             },
+            PacketLost(at: at, space: sp, number: n, path: p, trigger: tr) => {
+                let space_name = match sp {
+                    InitialSpace => "initial",
+                    HandshakeSpace => "handshake",
+                    ApplicationSpace => "application_data",
+                }
+                let trigger_name = match tr {
+                    PacketThreshold => "reordering_threshold",
+                    TimeThreshold => "time_threshold",
+                }
+                push_time(mut text, at, t.base)
+                string.push(mut text, ",\"group_id\":\"\(g)\",\"name\":\"recovery:packet_lost\",")
+                string.push(
+                    mut text, "\"data\":{\"header\":{\"packet_type\":\"\(space_name)\",\"packet_number\":\(n)},\"path_id\":\(p),\"trigger\":\"\(trigger_name)\"}",
+                )
+            },
+            ProbeTimeout(at: at, space: sp, path: p, count: count) => {
+                let space_name = match sp {
+                    InitialSpace => "initial",
+                    HandshakeSpace => "handshake",
+                    ApplicationSpace => "application_data",
+                }
+                push_time(mut text, at, t.base)
+                string.push(
+                    mut text, ",\"group_id\":\"\(g)\",\"name\":\"recovery:loss_timer_updated\",",
+                )
+                string.push(
+                    mut text, "\"data\":{\"event_type\":\"expired\",\"timer_type\":\"pto\",\"packet_number_space\":\"\(space_name)\",\"path_id\":\(p),\"pto_count\":\(count)}",
+                )
+            },
+            CongestionStateUpdated(
+                at: at,
+                path: p,
+                state: st,
+                congestion_window: cwnd,
+                bytes_in_flight: bif,
+            ) => {
+                push_time(mut text, at, t.base)
+                string.push(
+                    mut text, ",\"group_id\":\"\(g)\",\"name\":\"recovery:congestion_state_updated\",",
+                )
+                match st {
+                    Unblocked => {
+                        string.push(
+                            mut text, "\"data\":{\"new\":\"unblocked\",\"path_id\":\(p),\"congestion_window\":\(cwnd),\"bytes_in_flight\":\(bif)}",
+                        )
+                    },
+                    CongestionWindowLimited => {
+                        string.push(
+                            mut text, "\"data\":{\"new\":\"congestion_window_limited\",\"path_id\":\(p),\"congestion_window\":\(cwnd),\"bytes_in_flight\":\(bif)}",
+                        )
+                    },
+                    PacingLimited(until: until) => {
+                        string.push(
+                            mut text, "\"data\":{\"new\":\"pacing_limited\",\"path_id\":\(p),\"congestion_window\":\(cwnd),\"bytes_in_flight\":\(bif),\"release_at\":",
+                        )
+                        push_time(mut text, until, t.base)
+                        string.push(mut text, "}")
+                    },
+                }
+            },
         }
         string.push(mut text, "}\n")
     }

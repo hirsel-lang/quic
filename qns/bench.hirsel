@@ -132,7 +132,10 @@ fn check_migration(mut e: quic.Endpoint, c: quic.ConnectionHandle, original: Add
                     | quic.codec.OtherVersion,
                 ..,
             )
-                | PacketReceived(..) => (),
+                | PacketReceived(..)
+                | PacketLost(..)
+                | ProbeTimeout(..)
+                | CongestionStateUpdated(..) => (),
         }
     }
     assert(finished)

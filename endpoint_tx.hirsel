@@ -198,6 +198,7 @@ fn staged_connection(
     if replies_limited {
         return true
     }
+    let log_on = qlog_on(c)
     let mut pending = reply_bytes
     let mut limited = true
     let mut level = 0u64
@@ -306,6 +307,9 @@ fn staged_connection(
                 send = false
                 c.wake = earliest(c.wake, Some(at))
             }
+        }
+        if log_on && pending == 0 && send {
+            qlog_unblock_path(mut c, now, 0)
         }
         if !send {
             limited = c.transport.flow.congestion_controller == Cubic
@@ -539,6 +543,9 @@ fn staged_connection(
     }
     // B.5: a sender held back by nothing it controls is application limited.
     recovery.set_app_limited(mut c.recovery, limited)
+    if log_on && pending == 0 {
+        qlog_note_path0_wait(mut c, now, mtu)
+    }
     c.datagram_due = datagram_wake(c.streams)
     c.release_due = gate_wake(c.streams, now)
     if late_mtu {
@@ -1138,6 +1145,9 @@ pub fn committed(mut e: Endpoint, now: u64, k: u64) {
                             slot_dropped_initial = true
                         }
                         if is_last_for_slot {
+                            if qlog_on(c) {
+                                qlog_note_committed_waits(mut c, now, mtu)
+                            }
                             more_work = has_immediate_work(c, mtu, slot_dropped_initial)
                         }
                     }

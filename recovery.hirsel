@@ -701,6 +701,14 @@ fn peer_validated(r: Recovery) -> bool noalloc {
     r.server || r.handshake_acked || r.confirmed
 }
 
+/// True when RFC 9002 §6.1.1's packet threshold holds for `number` in `space`.
+pkg fn loss_is_packet_threshold(r: Recovery, space: u64, number: u64) -> bool noalloc {
+    match r.tracks[space].largest {
+        Some(largest) => largest >= int.saturating_add(number, PACKET_THRESHOLD),
+        None => false,
+    }
+}
+
 /// A.10, compacting `r.tracks[space].sent` in place and writing lost packets to `r.lost_buf`.
 fn detect_lost(mut r: Recovery, now: u64, space: u64) {
     list.clear(mut r.lost_buf)
@@ -1373,6 +1381,26 @@ fn pacing_rate(r: Recovery) -> (u64, u64) noalloc {
         int.saturating_add(r.window, r.window / 4)
     }
     (credit, order.max(r.smoothed_rtt, 1))
+}
+
+/// Read-only view of `pacing_delay`: None when `size` more bytes after `pending` can
+/// leave now, otherwise the earliest time. Does not update pacing state.
+pkg fn pacing_at(r: Recovery, now: u64, pending: u64, size: u64) -> Option[u64] noalloc {
+    let tokens = tokens_at(r, now)
+    if tokens >= pending + size {
+        return None
+    }
+    let short = pending + size - tokens
+    let (numerator, denominator) = pacing_rate(r)
+    let (hi, lo) = int.mul_wide(short, denominator)
+    let before = if hi == 0 {
+        (lo - 1) / numerator
+    } else if lo != 0 {
+        div_wide(hi, lo - 1, numerator)
+    } else {
+        div_wide(hi - 1, 0xffffffffffffffff, numerator)
+    }
+    Some(int.saturating_add(now, int.saturating_add(before, 1)))
 }
 
 /// None when `size` more bytes after `pending` can leave now, otherwise the earliest time.

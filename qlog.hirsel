@@ -1,5 +1,6 @@
-//! A qlog-style record of what a connection sent and received: packet numbers, packet
-//! types, destination connection IDs, frame summaries and path changes.
+//! A qlog-style record of what a connection sent, received, lost and waited on: packet
+//! numbers, packet types, destination connection IDs, frame summaries, path changes,
+//! packet losses, probe timeouts, and congestion-window or pacing holds.
 //! It never holds keys, secrets or stateless reset tokens (TLS-8): a NEW_CONNECTION_ID
 //! summary keeps the sequence numbers and the ID and drops the token, and frame
 //! payloads appear only as offsets and lengths. Off by default; `set_qlog` turns it on for
@@ -34,6 +35,27 @@ pub type QlogFrame: key =
     /// The rest of the payload did not parse; `at` is its offset.
     | Malformed(at: u64)
 
+/// RFC 9000 §12.3 packet number space.
+pub type QlogSpace: key = InitialSpace | HandshakeSpace | ApplicationSpace
+
+/// RFC 9002 §6.1 rule that declared a packet lost (`packet_lost.trigger` in
+/// draft-ietf-quic-qlog-quic-events).
+pub type LossTrigger: key =
+/// RFC 9002 §6.1.1: a packet at least `kPacketThreshold` (3) higher was acknowledged.
+    PacketThreshold
+    /// RFC 9002 §6.1.2: the packet waited past `kTimeThreshold` (9/8 RTT) after a higher ACK.
+    | TimeThreshold
+
+/// Whether congestion control or pacing is stopping ready data on a path
+/// (`congestion_state_updated` in draft-ietf-quic-qlog-quic-events).
+pub type CongestionState: key =
+/// Neither the congestion window nor the pacer is holding back ready data.
+    Unblocked
+    /// Bytes in flight reached the congestion window while data was ready.
+    | CongestionWindowLimited
+    /// The pacer held back ready data until `until` (monotonic nanoseconds).
+    | PacingLimited(until: u64)
+
 /// `path` is the multipath path ID; 0 is the connection's primary path, which follows
 /// the peer across migrations (`PathMigrated`).
 pub type QlogEvent: key =
@@ -62,6 +84,24 @@ pub type QlogEvent: key =
     | PathMigrated(at: u64, from: Addr, to: Addr, new_path: bool)
     /// The new address never answered its PATH_CHALLENGE; sending returns to `to`.
     | PathAbandoned(at: u64, from: Addr, to: Addr)
+    /// `packet_lost` (draft-ietf-quic-qlog-quic-events): packet `number` in `space` on
+    /// `path` was declared lost at `at` by `trigger` (RFC 9002 §6.1).
+    | PacketLost(at: u64, space: QlogSpace, number: u64, path: u32, trigger: LossTrigger)
+    /// A probe timeout (RFC 9002 §6.2) fired at `at` for `space` on `path`
+    /// (`loss_timer_updated` with `timer_type: "pto"` and `event_type: "expired"` in
+    /// draft-ietf-quic-qlog-quic-events). `count` is the consecutive PTO count after it fired.
+    | ProbeTimeout(at: u64, space: QlogSpace, path: u32, count: u64)
+    /// `congestion_state_updated` with `recovery_metrics_updated` metrics
+    /// (draft-ietf-quic-qlog-quic-events): `path` changed whether congestion control or
+    /// pacing is holding back ready data. Logged on state transitions only, not on every
+    /// refused send attempt.
+    | CongestionStateUpdated(
+        at: u64,
+        path: u32,
+        state: CongestionState,
+        congestion_window: u64,
+        bytes_in_flight: u64,
+    )
 
 /// Events drained by `take_qlog`. `dropped` counts events lost to the capacity bound
 /// since the previous drain.
@@ -70,10 +110,16 @@ pub type QlogBatch {
     events: List[QlogEvent]
 }
 
+type PathWait {
+    path: u32,
+    state: CongestionState
+}
+
 type Qlog {
     capacity: u64,
     dropped: u64,
-    events: List[QlogEvent]
+    events: List[QlogEvent],
+    waits: List[PathWait]
 }
 
 type SealedLog {
@@ -124,7 +170,7 @@ fn start_qlog(mut c: Connection, capacity: u64) {
     if capacity == 0 {
         return
     }
-    c.qlog = Some(Qlog(capacity: capacity, dropped: 0, events: list.new()))
+    c.qlog = Some(Qlog(capacity: capacity, dropped: 0, events: list.new(), waits: list.new()))
     c.initial.sealed = Some(list.new())
     c.encrypted.sealed = Some(list.new())
     c.application.sealed = Some(list.new())
@@ -134,13 +180,331 @@ fn qlog_on(c: Connection) -> bool noalloc {
     option.is_some(c.qlog)
 }
 
+fn qlog_push_to(mut q: Qlog, take event: QlogEvent) {
+    if list.len(q.events) >= q.capacity {
+        q.dropped += 1
+        return
+    }
+    list.push(mut q.events, take event)
+}
+
 fn qlog_push(mut c: Connection, take event: QlogEvent) {
     if let Some(mut q) = c.qlog {
-        if list.len(q.events) >= q.capacity {
-            q.dropped += 1
+        qlog_push_to(mut q, take event)
+    }
+}
+
+fn qlog_space(index: u64) -> QlogSpace noalloc {
+    if index == recovery.INITIAL {
+        InitialSpace
+    } else if index == recovery.HANDSHAKE {
+        HandshakeSpace
+    } else {
+        ApplicationSpace
+    }
+}
+
+fn log_lost_packets(
+    mut c: Connection,
+    now: u64,
+    index: u64,
+    path: u32,
+    lost: List[u64],
+    by_time_only: bool,
+) {
+    if !qlog_on(c) || list.is_empty(lost) {
+        return
+    }
+    let space = qlog_space(index)
+    for number in lost {
+        let trigger: LossTrigger = if by_time_only {
+            TimeThreshold
+        } else if path == 0 {
+            if recovery.loss_is_packet_threshold(c.recovery, index, number) {
+                PacketThreshold
+            } else {
+                TimeThreshold
+            }
+        } else {
+            match path_index(c, path) {
+                Some(
+                    i,
+                ) if recovery.loss_is_packet_threshold(
+                    c.paths[i].recovery,
+                    index,
+                    number,
+                ) => PacketThreshold,
+                None | Some(..) => TimeThreshold,
+            }
+        }
+        qlog_push(
+            mut c,
+            PacketLost(at: now, space: space, number: number, path: path, trigger: trigger),
+        )
+    }
+}
+
+fn log_pto(mut c: Connection, now: u64, index: u64, path: u32, count: u64) {
+    if !qlog_on(c) {
+        return
+    }
+    qlog_push(mut c, ProbeTimeout(at: now, space: qlog_space(index), path: path, count: count))
+}
+
+fn same_congestion_kind(a: CongestionState, b: CongestionState) -> bool noalloc {
+    match (a, b) {
+        (Unblocked, Unblocked) => true,
+        (CongestionWindowLimited, CongestionWindowLimited) => true,
+        (PacingLimited(..), PacingLimited(..)) => true,
+        (
+            Unblocked | CongestionWindowLimited | PacingLimited(..),
+            Unblocked | CongestionWindowLimited | PacingLimited(..),
+        ) => false,
+    }
+}
+
+fn qlog_wait_state(q: Qlog, path: u32) -> CongestionState noalloc {
+    for w in q.waits {
+        if w.path == path {
+            return w.state
+        }
+    }
+    Unblocked
+}
+
+fn qlog_set_congestion_state(
+    mut c: Connection,
+    now: u64,
+    path: u32,
+    next: CongestionState,
+    cwnd: u64,
+    in_flight: u64,
+) {
+    if let Some(mut q) = c.qlog {
+        let mut found: Option[u64] = None
+        for i in 0u64 .. list.len(q.waits) {
+            if q.waits[i].path == path {
+                found = Some(i)
+                break
+            }
+        }
+        let old = match found {
+            Some(i) => q.waits[i].state,
+            None => Unblocked,
+        }
+        if same_congestion_kind(old, next) {
             return
         }
-        list.push(mut q.events, take event)
+        match found {
+            Some(i) => {
+                q.waits[i].state = next
+            },
+            None => {
+                list.push(mut q.waits, PathWait(path: path, state: next))
+            },
+        }
+        qlog_push_to(
+            mut q,
+            CongestionStateUpdated(
+                at: now,
+                path: path,
+                state: next,
+                congestion_window: cwnd,
+                bytes_in_flight: in_flight,
+            ),
+        )
+    }
+}
+
+fn qlog_unblock_path(mut c: Connection, now: u64, path: u32) {
+    if !qlog_on(c) {
+        return
+    }
+    let (cwnd, in_flight) = if path == 0 {
+        (recovery.window(c.recovery), recovery.bytes_in_flight(c.recovery))
+    } else {
+        match path_index(c, path) {
+            Some(
+                i,
+            ) => (
+                recovery.window(c.paths[i].recovery),
+                recovery.bytes_in_flight(c.paths[i].recovery),
+            ),
+            None => return,
+        }
+    }
+    qlog_set_congestion_state(mut c, now, path, Unblocked, cwnd, in_flight)
+}
+
+fn qlog_note_recovery_open(mut c: Connection, now: u64, path: u32, limit: u64) {
+    let Some(q) = c.qlog else {
+        return
+    }
+    let state = qlog_wait_state(q, path)
+    if state == Unblocked {
+        return
+    }
+    let (opened, cwnd, in_flight) = if path == 0 {
+        let allows = recovery.window_allows(c.recovery, 0, limit)
+        let ok = match state {
+            CongestionWindowLimited => allows,
+            PacingLimited(..) => allows && recovery.pacing_at(c.recovery, now, 0, limit) == None,
+            Unblocked => false,
+        }
+        (ok, recovery.window(c.recovery), recovery.bytes_in_flight(c.recovery))
+    } else {
+        match path_index(c, path) {
+            Some(i) => {
+                let allows = recovery.window_allows(c.paths[i].recovery, 0, limit)
+                let ok = match state {
+                    CongestionWindowLimited => allows,
+                    PacingLimited(
+                        ..,
+                    ) => allows && recovery.pacing_at(c.paths[i].recovery, now, 0, limit) == None,
+                    Unblocked => false,
+                }
+                (
+                    ok,
+                    recovery.window(c.paths[i].recovery),
+                    recovery.bytes_in_flight(c.paths[i].recovery),
+                )
+            },
+            None => (false, 0, 0),
+        }
+    }
+    if opened {
+        qlog_set_congestion_state(mut c, now, path, Unblocked, cwnd, in_flight)
+    }
+}
+
+fn path0_has_cc_data(c: Connection, limit: u64) -> bool noalloc {
+    if c.path0_closed {
+        return false
+    }
+    let room = amplification_room(c)
+    let level_limit = order.min(limit, room)
+    if level_limit == 0 {
+        return false
+    }
+    if option.is_some(c.initial.send)
+        && level_limit >= 1200
+        && (
+            c.initial.gap_ping
+                || c.initial.ping_owed
+                || list.len(c.initial.resend) > 0
+                || list.len(c.initial.crypto_out) > c.initial.crypto_committed
+        ) {
+        return true
+    }
+    if option.is_some(c.encrypted.send)
+        && level_limit >= 32
+        && (
+            c.encrypted.gap_ping
+                || c.encrypted.ping_owed
+                || list.len(c.encrypted.resend) > 0
+                || list.len(c.encrypted.crypto_out) > c.encrypted.crypto_committed
+        ) {
+        return true
+    }
+    if option.is_some(c.application.send) {
+        if c.early_send {
+            return level_limit >= 64
+                && (has_pending_streams(c.streams) || list.len(c.streams.datagrams) > 0)
+        }
+        if level_limit >= 32 {
+            if c.application.gap_ping
+                || c.application.ping_owed
+                || list.len(c.application.resend) > 0
+                || list.len(c.application.crypto_out) > c.application.crypto_committed
+                || c.handshake_done {
+                return true
+            }
+            if !c.application.hold_data
+                && (list.len(c.streams.datagrams) > 0 || has_pending_streams(c.streams)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn extra_path_has_cc_data(c: Connection, i: u64) -> bool noalloc {
+    let p = c.paths[i]
+    if p.closing != None || !has_path_cid(c, p.id) {
+        return false
+    }
+    let limit = order.min(BASE_MTU, extra_room(p))
+    if limit < PACKET_TAG_BYTES + 32 {
+        return false
+    }
+    if p.space.gap_ping || p.space.ping_owed {
+        return true
+    }
+    p.validated
+        && c.route == p.id
+        && (list.len(c.streams.datagrams) > 0 || has_pending_streams(c.streams))
+}
+
+fn qlog_note_path0_wait(mut c: Connection, now: u64, mtu: u64) {
+    if !qlog_on(c) || c.path0_closed {
+        return
+    }
+    let limit = packet_limit(c, mtu)
+    let cwnd = recovery.window(c.recovery)
+    let in_flight = recovery.bytes_in_flight(c.recovery)
+    if !path0_has_cc_data(c, limit) {
+        qlog_set_congestion_state(mut c, now, 0, Unblocked, cwnd, in_flight)
+        return
+    }
+    if !recovery.window_allows(c.recovery, 0, limit) {
+        qlog_set_congestion_state(mut c, now, 0, CongestionWindowLimited, cwnd, in_flight)
+        return
+    }
+    if let Some(at) = recovery.pacing_at(c.recovery, now, 0, limit) {
+        let until = match c.wake {
+            Some(w) if w >= at => w,
+            None | Some(..) => at,
+        }
+        qlog_set_congestion_state(mut c, now, 0, PacingLimited(until: until), cwnd, in_flight)
+        return
+    }
+    qlog_set_congestion_state(mut c, now, 0, Unblocked, cwnd, in_flight)
+}
+
+fn qlog_note_extra_path_wait(mut c: Connection, now: u64, i: u64) {
+    if !qlog_on(c) || i >= list.len(c.paths) {
+        return
+    }
+    let id = c.paths[i].id
+    let limit = order.min(BASE_MTU, extra_room(c.paths[i]))
+    let cwnd = recovery.window(c.paths[i].recovery)
+    let in_flight = recovery.bytes_in_flight(c.paths[i].recovery)
+    if !extra_path_has_cc_data(c, i) {
+        qlog_set_congestion_state(mut c, now, id, Unblocked, cwnd, in_flight)
+        return
+    }
+    if !recovery.window_allows(c.paths[i].recovery, 0, limit) {
+        qlog_set_congestion_state(mut c, now, id, CongestionWindowLimited, cwnd, in_flight)
+        return
+    }
+    if let Some(at) = recovery.pacing_at(c.paths[i].recovery, now, 0, limit) {
+        let until = match c.wake {
+            Some(w) if w >= at => w,
+            None | Some(..) => at,
+        }
+        qlog_set_congestion_state(mut c, now, id, PacingLimited(until: until), cwnd, in_flight)
+        return
+    }
+    qlog_set_congestion_state(mut c, now, id, Unblocked, cwnd, in_flight)
+}
+
+fn qlog_note_committed_waits(mut c: Connection, now: u64, mtu: u64) {
+    if !qlog_on(c) {
+        return
+    }
+    qlog_note_path0_wait(mut c, now, mtu)
+    for i in 0u64 .. list.len(c.paths) {
+        qlog_note_extra_path_wait(mut c, now, i)
     }
 }
 

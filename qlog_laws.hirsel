@@ -93,3 +93,415 @@ fn qlog_ends_agree_across_a_rebind() -> Result[(), ()] {
     assert(kinds == 3)
     Ok(())
 }
+
+type HeldFlight {
+    wire: Bytes,
+    packets: List[quic.Output],
+    wake: Option[u64]
+}
+
+fn poll_flight(mut sender: quic.Endpoint, now: u64) -> HeldFlight {
+    let mut wire: Bytes = list.with_capacity(64 * 1200)
+    let mut packets: List[quic.Output] = list.with_capacity(65)
+    let wake = quic.poll(mut sender, mut wire, mut packets, now)
+    let mut count = 0u64
+    for output in packets {
+        if let Transmit(..) = output {
+            count += 1
+        }
+    }
+    quic.committed(mut sender, now, count)
+    HeldFlight(wire: take wire, packets: take packets, wake: wake)
+}
+
+fn flight_datagrams(f: HeldFlight) -> u64 {
+    let mut count = 0u64
+    for output in f.packets {
+        if let Transmit(..) = output {
+            count += 1
+        }
+    }
+    count
+}
+
+fn qlog_flight_bytes(f: HeldFlight) -> u64 {
+    let mut total = 0u64
+    for output in f.packets {
+        if let Transmit(len: len, ..) = output {
+            total += len
+        }
+    }
+    total
+}
+
+fn deliver_flight_except(
+    mut f: HeldFlight,
+    drop: Option[u64],
+    mut receiver: quic.Endpoint,
+    from: Addr,
+    now: u64,
+    mut events: List[quic.Event],
+) {
+    let mut idx = 0u64
+    for output in f.packets {
+        if let Transmit(at: at, len: len, ..) = output {
+            if drop != Some(idx) {
+                quic.receive_datagram(mut receiver, mut events, now, from, 0, mut f.wire, at, len)
+            }
+            idx += 1
+        }
+    }
+}
+
+/// Handshake client and server over a 10 ms RTT so recovery has a real RTT sample
+/// and the initial 10-packet congestion window (RFC 9002 §7.2) is untouched.
+fn handshake_rtt_pair(
+    mut client: quic.Endpoint,
+    mut server: quic.Endpoint,
+    take t: quic.TransportConfig,
+    one_way_ns: u64,
+) -> (quic.ConnectionHandle, quic.ConnectionHandle, u64) {
+    let c = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        take t,
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let mut now = 0u64
+    for _ in 0u64 .. 16 {
+        let mut fc = poll_flight(mut client, now)
+        let sent_c = flight_datagrams(fc)
+        if sent_c > 0 {
+            now += one_way_ns
+            deliver_flight_except(mut fc, None, mut server, CLIENT_ADDR, now, mut at_server)
+        }
+        let mut fs = poll_flight(mut server, now)
+        let sent_s = flight_datagrams(fs)
+        if sent_s > 0 {
+            now += one_way_ns
+            deliver_flight_except(mut fs, None, mut client, SERVER_ADDR, now, mut at_client)
+        }
+        if sent_c == 0 && sent_s == 0 {
+            break
+        }
+    }
+    assert(list.len(at_server) == 1 && list.len(at_client) == 1)
+    (c, connected_peer(at_server[0]), now)
+}
+
+/// bug: qlog misses declared packet losses, reports the wrong packet number or rule
+/// (packet vs time threshold), or drops fired probe timeouts.
+/// oracle: the test picks one datagram to drop; the server's received 1-RTT packet
+/// numbers leave a single missing packet number in that flight, which must match the
+/// sole PacketLost event and its RFC 9002 §6.1 trigger; dropping an entire flight must
+/// produce ProbeTimeout events with increasing PTO counts at the poll deadlines.
+@test
+fn qlog_loss_and_pto_match_dropped_datagrams() -> Result[(), ()] {
+    let transport = stream_transport(256 * KIB, 256 * KIB, 256 * KIB)
+    let mut server = stream_server(clone(transport))
+    let mut client = qs3_client()
+    result.unwrap(quic.set_qlog(mut server, Some(65536)))
+    result.unwrap(quic.set_qlog(mut client, Some(65536)))
+    let (c, s, start) = handshake_rtt_pair(mut client, mut server, take transport, 5 * MS)
+    let _ = result.unwrap(quic.take_qlog(mut client, c))
+    let _ = result.unwrap(quic.take_qlog(mut server, s))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, true))
+
+    // 1. Packet-threshold loss: send >= 5 1-RTT datagrams and drop index 1.
+    let mut now = start + 10 * MS
+    let _ = result.unwrap(quic.write(mut client, c, id, pattern(6000, 1), false))
+    let mut f1 = poll_flight(mut client, now)
+    let n1 = flight_datagrams(f1)
+    assert(n1 >= 5)
+    let drop_idx = 1u64
+    now += 5 * MS
+    deliver_flight_except(mut f1, Some(drop_idx), mut server, CLIENT_ADDR, now, mut at_server)
+    let srv_seen = received(result.unwrap(quic.take_qlog(mut server, s)).events)
+    let mut rx_nums: List[u64] = list.new()
+    for p in srv_seen {
+        if p.kind == OneRtt {
+            list.push(mut rx_nums, p.number)
+        }
+    }
+    assert(list.len(rx_nums) == n1 - 1)
+    // The server received consecutive 1-RTT packets with a single hole at `drop_idx`.
+    let expected_pkt_lost = rx_nums[0] + drop_idx
+    assert(rx_nums[drop_idx] == expected_pkt_lost + 1)
+    let mut ack1 = poll_flight(mut server, now)
+    now += 5 * MS
+    deliver_flight_except(mut ack1, None, mut client, SERVER_ADDR, now, mut at_client)
+    let batch1 = result.unwrap(quic.take_qlog(mut client, c))
+    assert(batch1.dropped == 0)
+    let mut pkt_losses: List[quic.QlogEvent] = list.new()
+    for e in batch1.events {
+        if let PacketLost(..) = e {
+            list.push(mut pkt_losses, clone(e))
+        }
+    }
+    assert(list.len(pkt_losses) == 1)
+    assert(
+        pkt_losses[0]
+            == PacketLost(
+                at: now,
+                space: ApplicationSpace,
+                number: expected_pkt_lost,
+                path: 0,
+                trigger: PacketThreshold,
+            ),
+    )
+
+    // Let the retransmission finish cleanly before testing time-threshold loss.
+    let mut repair = poll_flight(mut client, now)
+    now += 5 * MS
+    deliver_flight_except(mut repair, None, mut server, CLIENT_ADDR, now, mut at_server)
+    let mut ack_repair = poll_flight(mut server, now)
+    now += 5 * MS
+    deliver_flight_except(mut ack_repair, None, mut client, SERVER_ADDR, now, mut at_client)
+    let _ = result.unwrap(quic.take_qlog(mut client, c))
+    let _ = result.unwrap(quic.take_qlog(mut server, s))
+
+    // 2. Time-threshold loss: send 2 1-RTT datagrams and drop index 0 (gap < 3).
+    now += 10 * MS
+    let _ = result.unwrap(quic.write(mut client, c, id, pattern(1800, 2), false))
+    let mut f2 = poll_flight(mut client, now)
+    assert(flight_datagrams(f2) == 2)
+    now += 5 * MS
+    deliver_flight_except(mut f2, Some(0), mut server, CLIENT_ADDR, now, mut at_server)
+    let srv_seen2 = received(result.unwrap(quic.take_qlog(mut server, s)).events)
+    let mut rx2: List[u64] = list.new()
+    for p in srv_seen2 {
+        if p.kind == OneRtt {
+            list.push(mut rx2, p.number)
+        }
+    }
+    assert(list.len(rx2) == 1)
+    let expected_time_lost = rx2[0] - 1
+    let mut ack2 = poll_flight(mut server, now)
+    now += 5 * MS
+    deliver_flight_except(mut ack2, None, mut client, SERVER_ADDR, now, mut at_client)
+    // Gap is 1 (< 3) and elapsed == RTT (< 9/8 RTT), so no loss yet; loss timer is armed.
+    let before_timer = result.unwrap(quic.take_qlog(mut client, c))
+    for e in before_timer.events {
+        if let PacketLost(..) = e {
+            fail("packet declared lost before time threshold expired")
+        }
+    }
+    let loss_at = option.unwrap(poll_flight(mut client, now).wake)
+    assert(loss_at > now)
+    quic.timeout(mut client, mut at_client, loss_at)
+    let batch2 = result.unwrap(quic.take_qlog(mut client, c))
+    let mut time_losses: List[quic.QlogEvent] = list.new()
+    for e in batch2.events {
+        if let PacketLost(..) = e {
+            list.push(mut time_losses, clone(e))
+        }
+    }
+    assert(list.len(time_losses) == 1)
+    assert(
+        time_losses[0]
+            == PacketLost(
+                at: loss_at,
+                space: ApplicationSpace,
+                number: expected_time_lost,
+                path: 0,
+                trigger: TimeThreshold,
+            ),
+    )
+
+    // 3. Probe timeouts: drop the repair flight completely and fire two PTOs in a row.
+    now = loss_at
+    let repair2 = poll_flight(mut client, now)
+    assert(flight_datagrams(repair2) >= 1)
+    let pto1 = option.unwrap(repair2.wake)
+    assert(pto1 > now)
+    quic.timeout(mut client, mut at_client, pto1)
+    let probe1 = poll_flight(mut client, pto1)
+    assert(flight_datagrams(probe1) >= 1)
+    let pto2 = option.unwrap(probe1.wake)
+    assert(pto2 > pto1)
+    quic.timeout(mut client, mut at_client, pto2)
+    let batch3 = result.unwrap(quic.take_qlog(mut client, c))
+    let mut ptos: List[quic.QlogEvent] = list.new()
+    for e in batch3.events {
+        if let ProbeTimeout(..) = e {
+            list.push(mut ptos, clone(e))
+        }
+    }
+    assert(list.len(ptos) == 2)
+    assert(ptos[0] == ProbeTimeout(at: pto1, space: ApplicationSpace, path: 0, count: 1))
+    assert(ptos[1] == ProbeTimeout(at: pto2, space: ApplicationSpace, path: 0, count: 2))
+    Ok(())
+}
+
+/// bug: qlog misses congestion-window or pacing holds, logs a copy on every refused poll,
+/// fails to log when the hold ends, or skips the capacity/dropped bound on new events.
+/// oracle: RFC 9002 §7.2 sets the initial congestion window to 10 * 1200 = 12,000 bytes
+/// for a 1200-byte MTU; filling it with ready data must emit one CongestionWindowLimited
+/// event at 12,000 bytes in flight (never repeated on extra polls), end at the ACK that
+/// opens the window to 24,000 bytes, then emit one PacingLimited event when the 10-packet
+/// burst bucket empties inside that 24,000-byte window and end at the pacer's wake time.
+@test
+fn qlog_congestion_window_and_pacing_waits() -> Result[(), ()] {
+    let initial_window = 10u64 * 1200
+    let transport = stream_transport(256 * KIB, 256 * KIB, 256 * KIB)
+    let mut server = stream_server(clone(transport))
+    let mut client = qs3_client()
+    result.unwrap(quic.set_qlog(mut server, Some(65536)))
+    result.unwrap(quic.set_qlog(mut client, Some(65536)))
+    let (c, s, start) = handshake_rtt_pair(mut client, mut server, take transport, 5 * MS)
+    let _ = result.unwrap(quic.take_qlog(mut client, c))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    let id = result.unwrap(quic.open(mut client, c, true))
+    let _ = result.unwrap(quic.write(mut client, c, id, pattern(64 * KIB, 7), false))
+
+    // 1. First flight fills the configured initial window (12,000 bytes).
+    let t0 = start + 10 * MS
+    let mut flight1 = poll_flight(mut client, t0)
+    assert(qlog_flight_bytes(flight1) == initial_window)
+    // Extra polls while blocked must not produce duplicate state events.
+    let _ = poll_flight(mut client, t0 + MS)
+    let _ = poll_flight(mut client, t0 + 2 * MS)
+    let batch1 = result.unwrap(quic.take_qlog(mut client, c))
+    assert(batch1.dropped == 0)
+    let mut cc1: List[quic.QlogEvent] = list.new()
+    let mut last_sent_idx = 0u64
+    let mut blocked_idx = 0u64
+    for i in 0u64 .. list.len(batch1.events) {
+        match batch1.events[i] {
+            PacketSent(..) => {
+                last_sent_idx = i
+            },
+            CongestionStateUpdated(..) => {
+                blocked_idx = i
+                list.push(mut cc1, clone(batch1.events[i]))
+            },
+            quic.PacketReceived(..)
+                | quic.PathMigrated(..)
+                | quic.PathAbandoned(..)
+                | quic.PacketLost(..)
+                | quic.ProbeTimeout(..) => (),
+        }
+    }
+    assert(list.len(cc1) == 1)
+    assert(blocked_idx > last_sent_idx)
+    assert(
+        cc1[0]
+            == CongestionStateUpdated(
+                at: t0,
+                path: 0,
+                state: CongestionWindowLimited,
+                congestion_window: initial_window,
+                bytes_in_flight: initial_window,
+            ),
+    )
+
+    // 2. Delivering the flight and its ACK opens the window and ends the hold.
+    deliver_flight_except(mut flight1, None, mut server, CLIENT_ADDR, t0 + 5 * MS, mut at_server)
+    let mut ack = poll_flight(mut server, t0 + 5 * MS)
+    let t_ack = t0 + 10 * MS
+    deliver_flight_except(mut ack, None, mut client, SERVER_ADDR, t_ack, mut at_client)
+    let batch2 = result.unwrap(quic.take_qlog(mut client, c))
+    let mut cc2: List[quic.QlogEvent] = list.new()
+    for e in batch2.events {
+        if let CongestionStateUpdated(..) = e {
+            list.push(mut cc2, clone(e))
+        }
+    }
+    assert(list.len(cc2) == 1)
+    assert(
+        cc2[0]
+            == CongestionStateUpdated(
+                at: t_ack,
+                path: 0,
+                state: Unblocked,
+                congestion_window: 2 * initial_window,
+                bytes_in_flight: 0,
+            ),
+    )
+
+    // 3. Second flight empties the 10-packet pacer bucket while window room remains.
+    let flight2 = poll_flight(mut client, t_ack)
+    assert(qlog_flight_bytes(flight2) == initial_window)
+    let wake_at = option.unwrap(flight2.wake)
+    assert(wake_at > t_ack)
+    // Polling before the pacing deadline must not duplicate PacingLimited.
+    let _ = poll_flight(mut client, t_ack + 1)
+    let batch3 = result.unwrap(quic.take_qlog(mut client, c))
+    let mut cc3: List[quic.QlogEvent] = list.new()
+    for e in batch3.events {
+        if let CongestionStateUpdated(..) = e {
+            list.push(mut cc3, clone(e))
+        }
+    }
+    assert(list.len(cc3) == 1)
+    assert(
+        cc3[0]
+            == CongestionStateUpdated(
+                at: t_ack,
+                path: 0,
+                state: PacingLimited(until: wake_at),
+                congestion_window: 2 * initial_window,
+                bytes_in_flight: initial_window,
+            ),
+    )
+
+    // 4. At the pacer deadline, pacing ends before the next packets leave.
+    let flight3 = poll_flight(mut client, wake_at)
+    assert(flight_datagrams(flight3) >= 1)
+    let batch4 = result.unwrap(quic.take_qlog(mut client, c))
+    let mut first_unblocked: Option[u64] = None
+    let mut first_sent: Option[u64] = None
+    for i in 0u64 .. list.len(batch4.events) {
+        match batch4.events[i] {
+            CongestionStateUpdated(at: at, path: 0, state: Unblocked, ..) => {
+                if option.is_none(first_unblocked) {
+                    assert(at == wake_at)
+                    first_unblocked = Some(i)
+                }
+            },
+            PacketSent(..) => {
+                if option.is_none(first_sent) {
+                    first_sent = Some(i)
+                }
+            },
+            quic.PacketReceived(..)
+                | quic.PathMigrated(..)
+                | quic.PathAbandoned(..)
+                | quic.PacketLost(..)
+                | quic.ProbeTimeout(..)
+                | quic.CongestionStateUpdated(..) => (),
+        }
+    }
+    assert(option.unwrap(first_unblocked) < option.unwrap(first_sent))
+
+    // 5. Capacity and dropped count apply to the new events too.
+    let mut tiny_server = stream_server(stream_transport(256 * KIB, 256 * KIB, 256 * KIB))
+    let mut tiny_client = qs3_client()
+    result.unwrap(quic.set_qlog(mut tiny_client, Some(2)))
+    let (
+        tc,
+        _,
+        t_end,
+    ) = handshake_rtt_pair(
+        mut tiny_client,
+        mut tiny_server,
+        stream_transport(256 * KIB, 256 * KIB, 256 * KIB),
+        5 * MS,
+    )
+    let _ = result.unwrap(quic.take_qlog(mut tiny_client, tc))
+    let tid = result.unwrap(quic.open(mut tiny_client, tc, true))
+    let _ = result.unwrap(quic.write(mut tiny_client, tc, tid, pattern(32 * KIB, 9), false))
+    let _ = poll_flight(mut tiny_client, t_end + 10 * MS)
+    let capped = result.unwrap(quic.take_qlog(mut tiny_client, tc))
+    assert(list.len(capped.events) == 2 && capped.dropped > 0)
+    Ok(())
+}

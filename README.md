@@ -208,3 +208,11 @@ TLS parameters, resumption and early-data status. The verified name is present w
 matches a subjectAltName on the authenticated leaf. The issuer algorithm describes the leaf certificate;
 pin authentication does not validate a PKIX chain. An anonymous client has no
 peer evidence on the server.
+
+Packet logging is off by default. Call `quic.set_qlog(mut endpoint, Some(capacity))`
+to record events for connections opened or accepted afterwards, and drain them with
+`quic.take_qlog`. The log records sent and received packets with frame summaries
+(without keys, secrets or stateless reset tokens), path migrations and abandonments,
+declared packet losses (with RFC 9002 packet- or time-threshold trigger), fired probe
+timeouts, and congestion-window or pacing wait state transitions with window and
+bytes-in-flight metrics. Events past `capacity` are counted in `QlogBatch.dropped`.

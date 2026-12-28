@@ -885,6 +885,10 @@ fn path_ack(
             ecn,
         )
         settle(mut c, now, recovery.APPLICATION, Some(ingress), acked, lost, mut events)
+        if qlog_on(c) {
+            log_lost_packets(mut c, now, recovery.APPLICATION, 0, lost, false)
+            qlog_note_recovery_open(mut c, now, 0, c.mtu.size)
+        }
         let (size, sent) = recovery.largest_acked(c.recovery, BASE_MTU)
         path_carried(mut c, 0, size, sent)
         return Ok(())
@@ -910,6 +914,10 @@ fn path_ack(
     )
     settle_streams(mut c.streams, c.handle, a.path_id, now, Some(ingress), acked, lost, mut events)
     let _ = settle_space(mut c.paths[i].space, acked, lost)
+    if qlog_on(c) {
+        log_lost_packets(mut c, now, recovery.APPLICATION, a.path_id, lost, false)
+        qlog_note_recovery_open(mut c, now, a.path_id, BASE_MTU)
+    }
     let (size, sent) = recovery.largest_acked(c.paths[i].recovery, BASE_MTU)
     path_carried(mut c, a.path_id, size, sent)
     Ok(())
@@ -1244,6 +1252,7 @@ fn stage_paths(
                 ProbeHeld => (),
             }
         }
+        let log_on = qlog_on(c)
         let mut probed = 0u64
         let mut rounds = 0u64
         while rounds < 64 {
@@ -1262,6 +1271,9 @@ fn stage_paths(
                     send = false
                     c.wake = earliest(c.wake, Some(at))
                 }
+            }
+            if log_on && pending == 0 && send {
+                qlog_unblock_path(mut c, now, id)
             }
             if c.transport.flow.congestion_controller == Cubic {
                 let limited = send
@@ -1323,6 +1335,9 @@ fn stage_paths(
             if !(more && send) && probed >= c.paths[i].space.probes {
                 break
             }
+        }
+        if log_on && pending == 0 {
+            qlog_note_extra_path_wait(mut c, now, i)
         }
     }
     false
@@ -1536,9 +1551,22 @@ fn paths_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
                 let empty: List[u64] = list.new()
                 settle_streams(mut c.streams, c.handle, id, now, None, empty, lost, mut events)
                 let _ = settle_space(mut c.paths[i].space, empty, lost)
+                if qlog_on(c) {
+                    log_lost_packets(mut c, now, recovery.APPLICATION, id, lost, true)
+                    qlog_note_recovery_open(mut c, now, id, BASE_MTU)
+                }
                 queued = true
             },
             TimeoutProbe(_) => {
+                if qlog_on(c) {
+                    log_pto(
+                        mut c,
+                        now,
+                        recovery.APPLICATION,
+                        id,
+                        recovery.pto_count(c.paths[i].recovery),
+                    )
+                }
                 let count = order.min(order.max(recovery.pto_count(c.paths[i].recovery), 1), 2)
                 if !has_pending_streams(c.streams) {
                     probe_streams(mut c.streams, id, c.route)

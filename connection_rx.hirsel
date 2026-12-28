@@ -224,6 +224,10 @@ fn apply_frame(
                 largest: ack_ranges[0].largest,
             )
             settle(mut c, now, index, Some(ingress), acked, lost, mut events)
+            if qlog_on(c) {
+                log_lost_packets(mut c, now, index, 0, lost, false)
+                qlog_note_recovery_open(mut c, now, 0, c.mtu.size)
+            }
             if let Application = level {
                 let (size, sent) = recovery.largest_acked(c.recovery, BASE_MTU)
                 path_carried(mut c, 0, size, sent)

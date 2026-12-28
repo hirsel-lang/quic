@@ -41,6 +41,8 @@ jobs:
         hirsel.ai/quic@3/laws/stalled_download_reopens_path_credit
         hirsel.ai/quic@3/laws/rebound_download_keeps_old_packets_out_of_the_new_window
         hirsel.ai/quic@3/laws/qlog_ends_agree_across_a_rebind
+        hirsel.ai/quic@3/laws/qlog_loss_and_pto_match_dropped_datagrams
+        hirsel.ai/quic@3/laws/qlog_congestion_window_and_pacing_waits
         hirsel.ai/quic@3/laws/receive_pool_touches_pages_on_use
         hirsel.ai/quic@3/laws/late_client_initial_recovers_within_first_pto
         hirsel.ai/quic@3/laws/client_reports_server_hello_gap_before_pto

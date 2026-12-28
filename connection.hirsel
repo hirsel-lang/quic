@@ -686,6 +686,9 @@ fn drop_space(mut c: Connection, index: u64, now: u64) {
         discard(mut c.encrypted)
     }
     recovery.discard(mut c.recovery, now, index)
+    if qlog_on(c) {
+        qlog_note_recovery_open(mut c, now, 0, c.mtu.size)
+    }
 }
 
 /// RFC 9001 §4.1.2: the handshake is confirmed, so the Handshake space goes (§4.9.2).
@@ -801,9 +804,16 @@ fn recovery_due(mut c: Connection, now: u64, mut events: List[Event]) -> bool {
         TimeoutLost(index) => {
             let empty: List[u64] = list.new()
             settle(mut c, now, index, None, empty, lost, mut events)
+            if qlog_on(c) {
+                log_lost_packets(mut c, now, index, 0, lost, true)
+                qlog_note_recovery_open(mut c, now, 0, c.mtu.size)
+            }
             queued = true
         },
         TimeoutProbe(index) => {
+            if qlog_on(c) {
+                log_pto(mut c, now, index, 0, recovery.pto_count(c.recovery))
+            }
             if amplification_room(c) < BASE_MTU {
                 // The peer sent 1-RTT data. Ask for the missing Finished
                 // without filling the remaining credit with duplicate CRYPTO.

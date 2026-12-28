@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Breaking for programs that match exhaustively on `QlogEvent`: added `PacketLost`, `ProbeTimeout`, and `CongestionStateUpdated` (with `QlogSpace`, `LossTrigger`, and `CongestionState`) so the packet log records packet losses by rule (packet or time threshold), fired probe timeouts, and congestion-window or pacing hold transitions.
+
 ## 3.0.3
 
 - Added `quic.stream_room` for reading an active sending stream's remaining peer credit without allocation.
