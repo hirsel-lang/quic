@@ -34,14 +34,14 @@ print(json.dumps({
     "core": {"name": "core", "version": "1"},
     "packages": [
         {"package": {"name": "core", "version": "1"}, "sources": [], "dependencies": []},
-        {"package": {"name": "hirsel.ai/quic", "version": "3"}, "sources": [
+        {"package": {"name": "hirsel.ai/quic", "version": "4"}, "sources": [
             {"file": sys.argv[1], "modules": ["quic"], "package_path": "credit.hirsel", "signatures": False}
         ], "dependencies": [{"name": "core", "version": "1"}]}
     ]
 }))
 PY
 cd "$WORK"
-"$HIRSEL" lean extract hirsel.ai/quic@3/quic --inputs inputs.json -o Credit.lean -- \
+"$HIRSEL" lean extract hirsel.ai/quic@4/quic --inputs inputs.json -o Credit.lean -- \
     use_credit credit_share stream_limit connection_limit
 for file in Hirsel Store Credit Conservation; do
     LEAN_PATH="$WORK" lean -DwarningAsError=true -o "$file.olean" "$file.lean" || break
