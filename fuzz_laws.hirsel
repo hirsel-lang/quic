@@ -323,7 +323,7 @@ fn fz_frame_type_of(f: codec.Frame) -> u64 noalloc {
 fn fz_make_frame(mut rng: u64, slot: u64, allow_tail: bool, payload_buf: Bytes) -> codec.Frame {
     let plen = list.len(payload_buf)
     match slot % 26 {
-        0 => codec.Padding(1 + fz_range(mut rng, 16)),
+        0 => codec.Padding(1 + fz_range(mut rng, 40)),
         1 => codec.Ping,
         2 => codec.ResetStream(
             stream: fz_varint_val(mut rng),
@@ -583,11 +583,14 @@ fn fz_check_frame_roundtrip(mut rng: u64) {
         list.clear(mut wire)
         let nframes = 2 + fz_range(mut rng, 5)
         let mut expected: List[codec.Frame] = list.with_capacity(nframes)
+        let mut padded = false
         for i in 0u64 .. nframes {
-            let mut slot = 1 + fz_range(mut rng, 25)
-            if slot == 0 {
+            let mut slot = fz_range(mut rng, 26)
+            // Two Padding frames in a row read as one.
+            if slot == 0 && padded {
                 slot = 1
             }
+            padded = slot == 0
             let f = fz_make_frame(mut rng, slot, i + 1 == nframes, src)
             result.unwrap(codec.write_frame(mut wire, f, src))
             list.push(mut expected, f)

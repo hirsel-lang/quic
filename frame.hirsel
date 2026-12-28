@@ -206,6 +206,13 @@ fn frame_body(
         0x00 => {
             let start = bitpack.position(c)
             let mut at = start
+            while end - at >= 8 {
+                let word: u64 = list.word_le(input, at)
+                if word != 0 {
+                    break
+                }
+                at += 8
+            }
             while at < end && input[at] == 0 {
                 at += 1
             }
