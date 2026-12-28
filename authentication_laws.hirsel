@@ -140,17 +140,46 @@ fn wrong_pins() -> List[handshake.Pin] {
     take pins
 }
 
+/// Feed one message to a handshake that names no installed roots.
+fn receive_message(
+    mut peer: handshake.Handshake,
+    space: packet.Space,
+    ids: handshake.PeerConnectionIds,
+    wire: Bytes,
+) -> Result[handshake.Flight, handshake.Error] {
+    handshake.receive(mut peer, space, ids, wire, None, map.new(), 0)
+}
+
 fn feed_flight(
     mut peer: handshake.Handshake,
     ids: handshake.PeerConnectionIds,
     wire: Bytes,
+) -> Result[Bytes, handshake.Error] {
+    feed_trusting(mut peer, ids, wire, None, map.new(), 0)
+}
+
+fn feed_trusting(
+    mut peer: handshake.Handshake,
+    ids: handshake.PeerConnectionIds,
+    wire: Bytes,
+    client_trust: Option[handshake.Trust],
+    installed: Map[String, handshake.TrustRoots],
+    now: u64,
 ) -> Result[Bytes, handshake.Error] {
     let mut at = 0u64
     let mut returned: Bytes = list.new()
     while at < list.len(wire) {
         let start = at
         let _ = handshake.read_message(wire, mut at, handshake.certificate_defaults())?
-        let flight = handshake.receive(mut peer, Handshake, ids, list.slice(wire, start, at))?
+        let flight = handshake.receive(
+            mut peer,
+            Handshake,
+            ids,
+            list.slice(wire, start, at),
+            client_trust,
+            installed,
+            now,
+        )?
         list.append(mut returned, flight.encrypted)
     }
     Ok(take returned)
@@ -175,7 +204,7 @@ fn check_server_pin_refusal() {
     ) = result.unwrap(handshake.start_client(client_random_tape(), take cfg))
     let mut peer = take pending
     let ids = server_ids()
-    let _ = result.unwrap(handshake.receive(mut peer, Initial, ids, reference_server_hello()))
+    let _ = result.unwrap(receive_message(mut peer, Initial, ids, reference_server_hello()))
     match feed_flight(mut peer, ids, reference_p256_flight()) {
         Error(e) => assert_refused(peer, e, PinMismatch, 0x012a),
         Ok(_) => fail("wrong Cert and Spki pins were accepted"),
@@ -202,7 +231,7 @@ fn check_external_flight(
     }
     let mut peer = take pending
     let ids = server_ids()
-    let _ = result.unwrap(handshake.receive(mut peer, Initial, ids, reference_server_hello()))
+    let _ = result.unwrap(receive_message(mut peer, Initial, ids, reference_server_hello()))
     let mut encrypted: Bytes = clone(wire)
     if tamper {
         let mut at = 0u64
@@ -257,7 +286,7 @@ fn check_rotation(rotated: bool) {
         fail("server completed before client Finished")
     }
     let ids = server_ids()
-    let _ = result.unwrap(handshake.receive(mut client, Initial, ids, server_flight.initial))
+    let _ = result.unwrap(receive_message(mut client, Initial, ids, server_flight.initial))
     let response = result.unwrap(feed_flight(mut client, ids, server_flight.encrypted))
     let _ = result.unwrap(feed_flight(mut server, client_ids(), response))
     if !handshake.connected(client) || !handshake.connected(server) {
@@ -324,9 +353,17 @@ fn check_client_pins(
         fail("server exposed Application keys before client authentication")
     }
     let ids = server_ids()
-    let _ = result.unwrap(handshake.receive(mut client, Initial, ids, server_flight.initial))
+    let _ = result.unwrap(receive_message(mut client, Initial, ids, server_flight.initial))
     let reply = result.unwrap(feed_flight(mut client, ids, server_flight.encrypted))
-    match (feed_flight(mut server, client_ids(), reply), expectation) {
+    let outcome = feed_trusting(
+        mut server,
+        client_ids(),
+        reply,
+        cfg_server.client_trust,
+        map.new(),
+        0,
+    )
+    match (outcome, expectation) {
         (Error(e), Some(expected)) => {
             let code: u64 = if expected == CertificateRequired {
                 0x0174
@@ -349,11 +386,11 @@ fn check_hello_retry() {
     let (take pending, _) = result.unwrap(handshake.start_client(client_random_tape(), take cfg))
     let mut peer = take pending
     let ids = server_ids()
-    let retry = result.unwrap(handshake.receive(mut peer, Initial, ids, reference_retry()))
+    let retry = result.unwrap(receive_message(mut peer, Initial, ids, reference_retry()))
     if retry.initial != reference_second_client_hello() || list.len(retry.encrypted) != 0 {
         fail("RFC 8446 retry ClientHello, selected group and cookie")
     }
-    let _ = result.unwrap(handshake.receive(mut peer, Initial, ids, reference_retry_server_hello()))
+    let _ = result.unwrap(receive_message(mut peer, Initial, ids, reference_retry_server_hello()))
     let response = result.unwrap(feed_flight(mut peer, ids, reference_retry_flight()))
     if response != reference_retry_finished() || !handshake.connected(peer) {
         fail("RFC 8446 HRR message_hash and SHA-384 Finished")
@@ -448,8 +485,25 @@ fn rsa_pss_certificate_verify() -> Result[(), ()] {
     Ok(())
 }
 
-fn test_roots() -> handshake.TrustRoots {
-    handshake.TrustRoots(der: [path_anchor()], now_ms: 1798761600000)
+// 2027-01-01, inside every test certificate's validity.
+const VALID_UTC: u64 = 1798761600000
+
+// The last second of the leaf certificates is 2030-01-01 00:00:00 UTC (RFC 5280 §4.1.2.5
+// includes notAfter), and their first is 2025-01-01 00:00:00.
+const LAST_VALID_UTC: u64 = 1893456000000
+
+const FIRST_VALID_UTC: u64 = 1735689600000
+
+/// Roots read when the monotonic clock said `at` and UTC said `utc`.
+fn roots_at(take anchor: Bytes, at: u64, utc: u64) -> handshake.TrustRoots {
+    let (clock, _) = provide.clock(at, utc)
+    result.unwrap(handshake.trust_roots(clock, [take anchor]))
+}
+
+fn installed_at(take anchor: Bytes, at: u64, utc: u64) -> Map[String, handshake.TrustRoots] {
+    let mut out: Map[String, handshake.TrustRoots] = map.new()
+    map.insert(mut out, string.from("test"), roots_at(take anchor, at, utc))
+    take out
 }
 
 fn path_identity(take leaf: Bytes, include_issuer: bool, usage: String) -> handshake.Identity {
@@ -466,6 +520,7 @@ fn check_path_peer(
     include_issuer: bool,
     take name: Bytes,
     take trust: handshake.Trust,
+    installed: Map[String, handshake.TrustRoots],
     expected: Option[handshake.Error],
     dual: bool,
 ) {
@@ -490,8 +545,8 @@ fn check_path_peer(
         first.initial,
         result.unwrap(handshake.read_offer(first.initial)),
     ))
-    let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
-    match feed_flight(mut client, server_ids(), flight.encrypted) {
+    let _ = result.unwrap(receive_message(mut client, Initial, server_ids(), flight.initial))
+    match feed_trusting(mut client, server_ids(), flight.encrypted, None, installed, 2000000) {
         Error(reason) => assert_refused(client, reason, option.unwrap(expected), 0x012a),
         Ok(_) => {
             assert(option.is_none(expected))
@@ -513,46 +568,49 @@ fn check_path_peer(
 
 /// RFC 5280 §§4.2, 6 and RFC 9525 §6. The leaf expires in 2030. The unrelated
 /// root has the same subject and a different key. The wildcard spans one label.
+/// Each check happens 2 ms after the clock's origin.
 @test
 fn server_path_and_pin_are_independent() -> Result[(), ()] {
     let name = b"Api.Example.Test"
     let bad: Option[handshake.Error] = Some(BadCertificate)
-    check_path_peer(path_service(), true, clone(name), Roots(test_roots()), None, false)
-    check_path_peer(path_service(), true, b"192.0.2.1", Roots(test_roots()), None, false)
-    check_path_peer(
-        path_service(),
-        true,
-        clone(name),
-        RootsAndPins(test_roots(), cert_pin(std.sha256.hash(path_service()))),
-        None,
-        true,
-    )
-    check_path_peer(
-        path_service(),
-        true,
-        clone(name),
-        RootsAndPins(test_roots(), wrong_pins()),
-        Some(PinMismatch),
-        true,
-    )
-    check_path_peer(
-        path_service(),
-        true,
-        b"deep.api.example.test",
-        RootsAndPins(test_roots(), cert_pin(std.sha256.hash(path_service()))),
-        bad,
-        true,
-    )
-    check_path_peer(path_service(), false, clone(name), Roots(test_roots()), bad, false)
-    let mut roots = test_roots()
-    roots.now_ms = 1893456001000
-    check_path_peer(path_service(), true, clone(name), Roots(take roots), bad, false)
-    let mut other = test_roots()
-    other.der[0] = path_unrelated()
-    check_path_peer(path_service(), true, clone(name), Roots(take other), bad, false)
-    check_path_peer(path_unknown(), true, clone(name), Roots(test_roots()), bad, false)
-    check_path_peer(path_device(), true, b"client.example.test", Roots(test_roots()), bad, false)
-    check_path_peer(path_outside(), true, b"outside.test", Roots(test_roots()), bad, false)
+    let good = installed_at(path_anchor(), 0, VALID_UTC)
+    let pin = cert_pin(std.sha256.hash(path_service()))
+    let both: handshake.Trust = RootsAndPins("test", clone(pin))
+    let wrong: handshake.Trust = RootsAndPins("test", wrong_pins())
+    let deep = b"deep.api.example.test"
+    check_path_peer(path_service(), true, clone(name), Roots("test"), good, None, false)
+    check_path_peer(path_service(), true, b"192.0.2.1", Roots("test"), good, None, false)
+    check_path_peer(path_service(), true, clone(name), clone(both), good, None, true)
+    check_path_peer(path_service(), true, clone(name), take wrong, good, Some(PinMismatch), true)
+    check_path_peer(path_service(), true, clone(deep), take both, good, bad, true)
+    check_path_peer(path_service(), false, clone(name), Roots("test"), good, bad, false)
+    check_path_peer(path_unknown(), true, clone(name), Roots("test"), good, bad, false)
+    check_path_peer(path_device(), true, b"client.example.test", Roots("test"), good, bad, false)
+    check_path_peer(path_outside(), true, b"outside.test", Roots("test"), good, bad, false)
+    // A name with no installed roots proves nothing.
+    check_path_peer(path_service(), true, clone(name), Roots("other"), good, bad, false)
+    let unrelated = installed_at(path_unrelated(), 0, VALID_UTC)
+    check_path_peer(path_service(), true, clone(name), Roots("test"), unrelated, bad, false)
+    let expired = LAST_VALID_UTC + 1000
+    for (at, utc) in [
+        (0u64, expired),
+        // The check runs 10 s before the reference. Counting back would revive the leaf.
+        (10000000000u64, expired),
+        // 2 ms more than the range holds.
+        (0u64, 0xffffffffffffffffu64),
+    ] {
+        let late = installed_at(path_anchor(), at, utc)
+        check_path_peer(path_service(), true, clone(name), Roots("test"), late, bad, false)
+    }
+    let (clock, _) = provide.clock(0, VALID_UTC)
+    let mut cut = path_anchor()
+    let _ = list.pop(mut cut)
+    let unusable: List[List[Bytes]] = [[path_anchor(), take cut], []]
+    for anchors in unusable {
+        let Error(BadCertificate) = handshake.trust_roots(clock, anchors) else {
+            fail("unusable trust anchors were accepted")
+        }
+    }
     Ok(())
 }
 
@@ -573,7 +631,7 @@ fn client_path_requires_client_auth() -> Result[(), ()] {
         ) = result.unwrap(handshake.start_client(client_random_tape(), take dial))
         let mut client = take pending
         let mut served = config_server(false, None)
-        served.client_trust = Some(Roots(test_roots()))
+        served.client_trust = Some(Roots("test"))
         let (
             take state,
             take flight,
@@ -586,9 +644,16 @@ fn client_path_requires_client_auth() -> Result[(), ()] {
             result.unwrap(handshake.read_offer(first.initial)),
         ))
         let mut server = take state
-        let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
+        let _ = result.unwrap(receive_message(mut client, Initial, server_ids(), flight.initial))
         let response = result.unwrap(feed_flight(mut client, server_ids(), flight.encrypted))
-        match feed_flight(mut server, client_ids(), response) {
+        match feed_trusting(
+            mut server,
+            client_ids(),
+            response,
+            served.client_trust,
+            installed_at(path_anchor(), 0, VALID_UTC),
+            0,
+        ) {
             Ok(_) if device => {
                 let e = option.unwrap(handshake.peer_evidence(server))
                 assert(e.validation == ChainVerified && e.authentication == PrivatePkix)
@@ -599,6 +664,169 @@ fn client_path_requires_client_auth() -> Result[(), ()] {
             Error(e) if !device => assert_refused(server, e, BadCertificate, 0x012a),
             Ok(..) | Error(..) => fail("client certificate purpose"),
         }
+    }
+    Ok(())
+}
+
+/// Client dials with the clientAuth leaf, and an optional ticket, against `listener`.
+fn dial_with_device(
+    mut client: quic.Endpoint,
+    now: u64,
+    take ticket: Option[handshake.ClientSession],
+) -> quic.ConnectionHandle {
+    result
+        .unwrap(quic.connect_with_policy(
+        mut client,
+        now,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        Some(path_identity(path_device(), true, "sign(p256)")),
+        ticket_transport("h3"),
+        None,
+        take ticket,
+        false,
+        handshake.compatibility(),
+    ))
+}
+
+fn settle_pair(
+    mut client: quic.Endpoint,
+    mut listener: quic.Endpoint,
+    now: u64,
+    mut at_listener: List[quic.Event],
+) {
+    let mut at_client: List[quic.Event] = []
+    for i in 0u64 .. 12 {
+        pipe(mut client, mut listener, CLIENT_ADDR, now + i * MS, mut at_listener)
+        pipe(mut listener, mut client, SERVER_ADDR, now + i * MS, mut at_client)
+    }
+}
+
+type Admission: key = Admitted | BadCertificate | WrongPin
+
+fn assert_admission(listener: quic.Endpoint, events: List[quic.Event], expected: Admission) {
+    let got = match events[0] {
+        Connected(c: peer, ..) => {
+            let evidence = option.unwrap(quic.peer_evidence(listener, peer))
+            assert(evidence.validation == ChainVerified && !evidence.resumed)
+            Admitted
+        },
+        Closed(_, Refused(Certificate)) => BadCertificate,
+        Closed(_, Refused(Pin)) => WrongPin,
+        _ => fail("the client was neither admitted nor refused for its certificate"),
+    }
+    if got != expected {
+        fail("the listener did not apply its current trust")
+    }
+}
+
+/// The roots are installed once. The clientAuth leaf then expires, or becomes valid, one
+/// second later. A ticket from before the listener required certificates changes nothing.
+@test
+fn client_certificate_follows_endpoint_time(random: Random) -> Result[(), ()] {
+    let (ticket_clock, _) = provide.clock(0, KEY_EPOCH)
+    let key = result.unwrap(secret.ticket_key(random))
+    for expires in [true, false] {
+        let utc = if expires {
+            LAST_VALID_UTC
+        } else {
+            FIRST_VALID_UTC - 1000
+        }
+        let mut listener = ticket_listener(
+            random,
+            ticket_clock,
+            p256_identity(false),
+            key,
+            KEY_EPOCH,
+            "h3",
+        )
+        let mut first = ticket_client(random)
+        let handle = dial_with_device(mut first, 0, None)
+        let mut anonymous: List[quic.Event] = []
+        settle_pair(mut first, mut listener, 0, mut anonymous)
+        let ticket = option.unwrap(quic.take_session_ticket(mut first, handle))
+        quic.set_trust_roots(mut listener, "test", Some(roots_at(path_anchor(), 0, utc)))
+        result.unwrap(quic.set_client_trust(mut listener, "h3", Some(Roots("test"))))
+        for second in [0u64, 1u64] {
+            for resume in [false, true] {
+                let saved = if resume {
+                    Some(handshake.share_session_for_law(ticket))
+                } else {
+                    None
+                }
+                let now = second * 1000 * MS + 100 * MS
+                let mut client = ticket_client(random)
+                let _ = dial_with_device(mut client, now, take saved)
+                let mut events: List[quic.Event] = []
+                settle_pair(mut client, mut listener, now, mut events)
+                let valid = (second == 0) == expires
+                assert_admission(
+                    listener,
+                    events,
+                    if valid {
+                        Admitted
+                    } else {
+                        BadCertificate
+                    },
+                )
+            }
+        }
+    }
+    Ok(())
+}
+
+type TrustChange = ReplaceRoots(Bytes) | RemoveRoots | Require(handshake.Trust) | Withdraw
+
+/// Each change lands after the listener's flight and before the client's certificate, so
+/// an operator who removes a root or a pin never admits a client that was still connecting.
+@test
+fn trust_change_reaches_a_running_handshake(random: Random) -> Result[(), ()] {
+    let trusted: handshake.Trust = Roots("test")
+    let cases: List[
+        (Bytes, Option[handshake.Trust], TrustChange, Admission),
+    ] = [
+        (path_anchor(), Some(clone(trusted)), ReplaceRoots(path_unrelated()), BadCertificate),
+        (path_unrelated(), Some(clone(trusted)), ReplaceRoots(path_anchor()), Admitted),
+        (path_anchor(), Some(clone(trusted)), RemoveRoots, BadCertificate),
+        (path_anchor(), Some(clone(trusted)), Require(Pins(wrong_pins())), WrongPin),
+        (path_anchor(), Some(Pins(wrong_pins())), Require(clone(trusted)), Admitted),
+        (path_anchor(), Some(clone(trusted)), Withdraw, BadCertificate),
+        (path_anchor(), None, Require(clone(trusted)), BadCertificate),
+    ]
+    for (anchor, before, change, admission) in cases {
+        let mut transport = ticket_transport("h3")
+        transport.client_trust = clone(before)
+        let mut listener = result
+            .unwrap(quic.endpoint(
+            random,
+            endpoint_config(),
+            serving(p256_identity(false), take transport),
+        ))
+        quic.set_trust_roots(mut listener, "test", Some(roots_at(clone(anchor), 0, VALID_UTC)))
+        let mut client = ticket_client(random)
+        let _ = dial_with_device(mut client, 0, None)
+        let mut events: List[quic.Event] = []
+        let mut at_client: List[quic.Event] = []
+        pipe(mut client, mut listener, CLIENT_ADDR, 0, mut events)
+        pipe(mut listener, mut client, SERVER_ADDR, 0, mut at_client)
+        assert(list.is_empty(events))
+        match change {
+            ReplaceRoots(
+                der,
+            ) => quic.set_trust_roots(
+                mut listener,
+                "test",
+                Some(roots_at(clone(der), 0, VALID_UTC)),
+            ),
+            RemoveRoots => quic.set_trust_roots(mut listener, "test", None),
+            Require(trust) => {
+                result.unwrap(quic.set_client_trust(mut listener, "h3", Some(clone(trust))))
+            },
+            Withdraw => result.unwrap(quic.set_client_trust(mut listener, "h3", None)),
+        }
+        settle_pair(mut client, mut listener, MS, mut events)
+        assert_admission(listener, events, admission)
     }
     Ok(())
 }

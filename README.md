@@ -24,14 +24,20 @@ when the send queue holds larger datagrams.
 CertificateVerify supports Ed25519, ECDSA P-256, and RSA-PSS with SHA-256
 and an RSA encryption key. Local identities sign with Ed25519 or P-256.
 
-Pass `Pins(pins)`, `Roots(roots)` or `RootsAndPins(roots, pins)` to `quic.connect`.
-Construct `quic.handshake.TrustRoots(der: certificates, now_ms: utc_ms)` with
-DER anchors and Unix milliseconds. Root verification checks the supplied
+Pass `Pins(pins)`, `Roots(name)` or `RootsAndPins(name, pins)` to `quic.connect`.
+A name refers to trust roots the endpoint holds. Parse DER anchors once with
+`quic.handshake.trust_roots(clock, certificates)` and install them with
+`quic.set_trust_roots(mut endpoint, name, Some(roots))`. Every connection shares them.
+`trust_roots` reads UTC once, and each check adds the time that has passed on the
+endpoint's `now`, so take `now` from the same clock. Build and install the roots again
+after the system's UTC time is corrected. Root verification checks the supplied
 server name against DNS or IP subjectAltNames. A pin covers the leaf DER
 (`Cert`) or SubjectPublicKeyInfo (`Spki`). The combined policy requires both.
 Set `TransportConfig.client_trust` to `Some(trust)` for a client certificate
 with the selected proof. `None` permits anonymous clients. `Some(Pins([]))`
-requires a certificate and admits nobody until the roster has pins. Authorize the
+requires a certificate and admits nobody until the roster has pins. `Some(Roots(name))`
+admits nobody until roots are installed under that name. `quic.set_trust_roots` and
+`quic.set_client_trust` also decide handshakes already under way. Authorize the
 authenticated client separately.
 
 List the protocols in `TransportConfig.alpn`. The server chooses in listener
@@ -39,7 +45,7 @@ profile order, then name order within that profile. Use `quic.selected_alpn`
 before processing early streams, or the name in `Connected` for 1-RTT.
 `quic.handshake.session_alpn` identifies the protocol for a ticket. A change
 in selection prevents resumption and early delivery. Root-based sessions
-recheck the saved chain against the new roots, time and name before offering a PSK.
+recheck the saved chain against the roots, time and name of the new dial before offering a PSK.
 
 For mutual Ed25519 raw public key authentication use `quic.listen_raw` and
 `quic.connect_raw`. The client supplies the expected server key. On the server,

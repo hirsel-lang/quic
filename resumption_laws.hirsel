@@ -789,7 +789,7 @@ fn assert_tickets_follow_listed_modes(random: Random, clock: Clock, key: Secret[
         for retried in [false, true] {
             let dial = config_client(cert_pin(old_digest()), None)
             let started = if keeps {
-                handshake.start_client_with_session(random, take dial, None, 0, false)
+                handshake.start_client_with_session(random, take dial, None, map.new(), 0, false)
             } else {
                 handshake.start_client(random, take dial)
             }
@@ -797,7 +797,7 @@ fn assert_tickets_follow_listed_modes(random: Random, clock: Clock, key: Secret[
             let mut client = take pending
             if retried {
                 let second = result
-                    .unwrap(handshake.receive(mut client, Initial, ids, reference_retry()))
+                    .unwrap(receive_message(mut client, Initial, ids, reference_retry()))
                 assert(result.unwrap(handshake.read_offer(second.initial)).psk_dhe == keeps)
                 continue
             }
@@ -817,7 +817,7 @@ fn assert_tickets_follow_listed_modes(random: Random, clock: Clock, key: Secret[
                 false,
             ))
             let mut server = take accepted
-            let _ = result.unwrap(handshake.receive(mut client, Initial, ids, flight.initial))
+            let _ = result.unwrap(receive_message(mut client, Initial, ids, flight.initial))
             let reply = result.unwrap(feed_flight(mut client, ids, flight.encrypted))
             let _ = result.unwrap(feed_flight(mut server, client_ids(), reply))
             assert(handshake.connected(client) && handshake.connected(server))
@@ -829,7 +829,7 @@ fn assert_tickets_follow_listed_modes(random: Random, clock: Clock, key: Secret[
             if !keeps {
                 continue
             }
-            let _ = result.unwrap(handshake.receive(mut client, Application, ids, wire))
+            let _ = result.unwrap(receive_message(mut client, Application, ids, wire))
             let (
                 _,
                 take again,
@@ -838,6 +838,7 @@ fn assert_tickets_follow_listed_modes(random: Random, clock: Clock, key: Secret[
                 random,
                 config_client(cert_pin(old_digest()), None),
                 handshake.take_ticket(mut client),
+                map.new(),
                 0,
                 false,
             ))
@@ -948,6 +949,8 @@ fn changed_protocol_rejects_early_streams(random: Random) -> Result[(), ()] {
     Ok(())
 }
 
+/// One client installs its roots one second before the server's leaf expires. A ticket needs
+/// the roots and the time of the new dial, and a fresh handshake uses that time as well.
 @test
 fn ticket_rechecks_certificate_trust(random: Random) -> Result[(), ()] {
     let (clock, _) = provide.clock(0, KEY_EPOCH)
@@ -960,35 +963,40 @@ fn ticket_rechecks_certificate_trust(random: Random) -> Result[(), ()] {
         KEY_EPOCH,
         "h3",
     )
+    let mut client = ticket_client(random)
     let mut saved: Option[handshake.ClientSession] = None
-    for attempt in 0u64 .. 4 {
-        let now = attempt * 100 * MS
-        let mut client = ticket_client(random)
-        let mut roots = test_roots()
-        if attempt == 1 {
-            roots.der[0] = path_unrelated()
+    for (
+        attempt,
+        now,
+    ) in [(0u64, 0u64), (1u64, 100 * MS), (2u64, 200 * MS), (3u64, 2000 * MS), (4u64, 2100 * MS)] {
+        let anchor = if attempt == 1 {
+            path_unrelated()
+        } else {
+            path_anchor()
         }
-        if attempt == 2 {
-            roots.now_ms = 1893456001000
+        if attempt < 3 {
+            let roots = roots_at(take anchor, 0, LAST_VALID_UTC - 1000)
+            quic.set_trust_roots(mut client, "test", Some(take roots))
         }
         let ticket = match saved {
-            Some(original) => Some(handshake.share_session_for_law(original)),
-            None => None,
+            Some(original) if attempt != 4 => Some(handshake.share_session_for_law(original)),
+            None | Some(..) => None,
         }
+        let resuming = option.is_some(ticket)
         let dial = quic.connect_with_policy(
             mut client,
             now,
             SERVER_ADDR,
             "api.example.test",
-            Roots(take roots),
+            Roots("test"),
             None,
             ticket_transport("h3"),
             None,
             take ticket,
-            true,
+            resuming,
             handshake.compatibility(),
         )
-        if attempt == 1 || attempt == 2 {
+        if attempt == 1 || attempt == 3 {
             if let Error(Handshake(IllegalParameter)) = dial {} else {
                 fail("ticket granted early keys under changed or expired trust")
             }
@@ -1000,6 +1008,12 @@ fn ticket_rechecks_certificate_trust(random: Random) -> Result[(), ()] {
         for i in 0u64 .. 20 {
             pipe(mut client, mut issuer, CLIENT_ADDR, now + i * MS, mut se)
             pipe(mut issuer, mut client, SERVER_ADDR, now + i * MS, mut ce)
+        }
+        if attempt == 4 {
+            let Closed(_, Refused(Certificate)) = ce[0] else {
+                fail("a new handshake accepted an expired server certificate")
+            }
+            continue
         }
         let e = option.unwrap(quic.peer_evidence(client, c))
         assert(
@@ -1013,5 +1027,15 @@ fn ticket_rechecks_certificate_trust(random: Random) -> Result[(), ()] {
             assert(e.resumed && e.early_data && e.validation == TicketVerified)
         }
     }
+    let unknown = quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "api.example.test",
+        Roots("absent"),
+        None,
+        ticket_transport("h3"),
+    )
+    assert(result.is_err(unknown))
     Ok(())
 }

@@ -26,6 +26,7 @@ fn start_client(
     policy: handshake.TlsPolicy,
     raw: Option[Bytes],
     keep_tickets: bool,
+    installed: Map[String, handshake.TrustRoots],
 ) -> Result[(), QuicError] {
     let config = handshake.ClientConfig(
         name: string.into_bytes(take name),
@@ -50,6 +51,7 @@ fn start_client(
             take config,
             policy,
             take ticket,
+            installed,
             now,
             early,
             keep_tickets,
@@ -130,6 +132,7 @@ fn accept_tls(
     let Some((chosen, take protocol)) = select_profile(profiles, offer.alpn) else {
         return Error(Tls(NoApplicationProtocol))
     }
+    c.profile = Some(chosen)
     let profile = profiles[chosen]
     if profile.raw {
         return accept_raw(mut c, now, profile, take protocol, random, mtu, ids, wire, offer)
@@ -260,6 +263,7 @@ fn advance_tls(
     mut c: Connection,
     now: u64,
     profiles: List[Listener],
+    installed: Map[String, handshake.TrustRoots],
     random: Random,
     mtu: u16,
     level: packet.Space,
@@ -280,7 +284,22 @@ fn advance_tls(
         return accept_tls(mut c, now, profiles, random, mtu, ids, wire, mut tickets)
     }
     let mut h = take state
-    let f = handshake.receive_at(mut h, level, ids, wire, now) ?=> Tls
+    // Read from the listener each time, so a change reaches handshakes already under way.
+    let received = match c.profile {
+        Some(
+            i,
+        ) => handshake.receive(
+            mut h,
+            level,
+            ids,
+            wire,
+            profiles[i].transport.client_trust,
+            installed,
+            now,
+        ),
+        None => handshake.receive(mut h, level, ids, wire, None, installed, now),
+    }
+    let f = received ?=> Tls
     queue_flight(mut c, take f)
     if let Initial = level {
         if c.early_send {
@@ -366,6 +385,7 @@ fn drain_tls(
     mut c: Connection,
     now: u64,
     profiles: List[Listener],
+    installed: Map[String, handshake.TrustRoots],
     random: Random,
     mtu: u16,
     level: packet.Space,
@@ -391,6 +411,7 @@ fn drain_tls(
                     mut c,
                     now,
                     profiles,
+                    installed,
                     random,
                     mtu,
                     level,

@@ -178,6 +178,8 @@ pub opaque type Endpoint {
     nat: NatOffer,
     tickets: Option[handshake.TicketServer],
     profiles: List[Listener],
+    /// Named trust roots, lent to each certificate check.
+    trust_roots: Map[String, handshake.TrustRoots],
     listen_idle_ms: u32,
     connections: List[Option[Box[Connection]]],
     handle_slots: Map[ConnectionHandle, u64],
@@ -353,6 +355,7 @@ pub fn endpoint(
         nat: NatOffer(addresses: 0, pending: 0),
         tickets: None,
         profiles: take served,
+        trust_roots: map.new(),
         listen_idle_ms: idle,
         connections: list.new(),
         handle_slots: map.new(),
@@ -898,7 +901,7 @@ fn dial(
         return Error(Config)
     }
     if let None = raw {
-        if !handshake.valid_trust(trust) {
+        if !handshake.valid_trust(trust) || !handshake.roots_installed(trust, e.trust_roots) {
             return Error(Config)
         }
     }
@@ -953,6 +956,7 @@ fn dial(
         policy,
         raw,
         e.keep_tickets,
+        e.trust_roots,
     )?
     let _ = add_connection(mut e, take c)
     Ok(handle)
@@ -1123,7 +1127,27 @@ pub fn set_sni_identity(
     Ok(())
 }
 
+/// Install or replace the trust roots that `Roots(name)` and `RootsAndPins(name, pins)`
+/// refer to, or pass None to remove them. Every certificate checked from now on uses the new
+/// set, including in handshakes already under way. While a name has no roots, a listener
+/// policy that uses it admits nobody and a dial that uses it gives Config.
+pub fn set_trust_roots(
+    mut e: Endpoint,
+    take name: String,
+    take roots: Option[handshake.TrustRoots],
+) {
+    match take roots {
+        Some(take installed) => map.insert(mut e.trust_roots, take name, take installed),
+        None => {
+            let _ = map.remove(mut e.trust_roots, name)
+        },
+    }
+}
+
 /// Replace the client trust policy of the profile `alpn` selects. `Config` if no profile has it.
+/// It also decides handshakes already under way: one that has sent no accepted certificate is
+/// refused under a policy that requires one, and one that was asked for a certificate is
+/// refused if the policy is withdrawn. A certificate already accepted is not checked again.
 pub fn set_client_trust(
     mut e: Endpoint,
     alpn: String,

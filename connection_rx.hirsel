@@ -352,6 +352,7 @@ fn apply_packet(
     from: Addr,
     datagram_len: u64,
     profiles: List[Listener],
+    installed: Map[String, handshake.TrustRoots],
     random: Random,
     mtu: u16,
     ecn: u8,
@@ -374,6 +375,7 @@ fn apply_packet(
         input,
         opened,
         profiles,
+        installed,
         random,
         mtu,
         ecn,
@@ -403,6 +405,7 @@ fn apply_packet_with(
     input: Bytes,
     opened: OpenedPacket,
     profiles: List[Listener],
+    installed: Map[String, handshake.TrustRoots],
     random: Random,
     mtu: u16,
     ecn: u8,
@@ -555,7 +558,7 @@ fn apply_packet_with(
         }
     }
     let level = packet_level(kind)
-    drain_tls(mut c, now, profiles, random, mtu, level, mut tickets, mut events)?
+    drain_tls(mut c, now, profiles, installed, random, mtu, level, mut tickets, mut events)?
     if kind == OneRtt && c.rx_path == 0 && !c.path0_closed && recovery.confirmed(c.recovery) {
         note_download(mut c, download, now, opened.number)
     }
@@ -652,6 +655,7 @@ fn accept_packet(
     from: Addr,
     datagram_len: u64,
     profiles: List[Listener],
+    installed: Map[String, handshake.TrustRoots],
     random: Random,
     mtu: u16,
     ecn: u8,
@@ -683,6 +687,7 @@ fn accept_packet(
         from,
         datagram_len,
         profiles,
+        installed,
         random,
         mtu,
         ecn,

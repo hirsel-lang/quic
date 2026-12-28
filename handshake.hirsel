@@ -57,7 +57,6 @@ pub opaque type Handshake {
     name_verified: bool,
     client: Option[ClientConfig],
     client_signatures: Option[List[u16]],
-    client_trust: Option[Trust],
     certificates: CertificateLimits,
     path_verified: bool,
     verified_chain: List[Bytes],
@@ -97,18 +96,28 @@ pub fn start_client(
     random: Random,
     take config: ClientConfig,
 ) -> Result[(Handshake, Flight), Error] {
-    start(random, take config, compatibility(), None, 0, false, None, false)
+    start(random, take config, compatibility(), None, map.new(), 0, false, None, false)
 }
 
-/// Start a client with an optional, previously authenticated session ticket.
+/// Start a client with an optional, previously authenticated session ticket. Its saved
+/// chain must still verify against `installed` at monotonic time `now`.
 pub fn start_client_with_session(
     random: Random,
     take config: ClientConfig,
     take session: Option[ClientSession],
+    installed: Map[String, TrustRoots],
     now: u64,
     early: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    start_client_with_policy(random, take config, compatibility(), take session, now, early)
+    start_client_with_policy(
+        random,
+        take config,
+        compatibility(),
+        take session,
+        installed,
+        now,
+        early,
+    )
 }
 
 pub fn start_client_with_policy(
@@ -116,10 +125,11 @@ pub fn start_client_with_policy(
     take config: ClientConfig,
     policy: TlsPolicy,
     take session: Option[ClientSession],
+    installed: Map[String, TrustRoots],
     now: u64,
     early: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    start(random, take config, policy, take session, now, early, None, true)
+    start(random, take config, policy, take session, installed, now, early, None, true)
 }
 
 /// `start_client_with_policy`, where `tickets` says whether the caller keeps session tickets.
@@ -128,11 +138,12 @@ pkg fn start_client_with_tickets(
     take config: ClientConfig,
     policy: TlsPolicy,
     take session: Option[ClientSession],
+    installed: Map[String, TrustRoots],
     now: u64,
     early: bool,
     tickets: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    start(random, take config, policy, take session, now, early, None, tickets)
+    start(random, take config, policy, take session, installed, now, early, None, tickets)
 }
 
 /// Start a client that authenticates both ends by Ed25519 raw public key (RFC 7250)
@@ -151,7 +162,7 @@ pkg fn start_raw_client(
         return Error(LocalFailure)
     }
     let raw = RawKeys(expected: Some(clone(expected)), peer: None)
-    start(random, take config, policy, None, 0, false, Some(take raw), false)
+    start(random, take config, policy, None, map.new(), 0, false, Some(take raw), false)
 }
 
 fn start(
@@ -159,6 +170,7 @@ fn start(
     take config: ClientConfig,
     policy: TlsPolicy,
     take session: Option[ClientSession],
+    installed: Map[String, TrustRoots],
     now: u64,
     early: bool,
     take raw: Option[RawKeys],
@@ -195,7 +207,15 @@ fn start(
             saved,
         ) if !pq(
             group,
-        ) => offered_psk(config, saved, policy, group, now, early && !strict(policy.profile))?,
+        ) => offered_psk(
+            config,
+            saved,
+            policy,
+            group,
+            installed,
+            now,
+            early && !strict(policy.profile),
+        )?,
         None | Some(..) => None,
     }
     let initial = client_hello(
@@ -230,7 +250,6 @@ fn start(
         certificates: config.certificates,
         client: Some(take config),
         client_signatures: None,
-        client_trust: None,
         path_verified: false,
         verified_chain: list.new(),
         random: random,
@@ -546,7 +565,6 @@ fn accept(
         name_verified: false,
         client: None,
         client_signatures: None,
-        client_trust: clone(config.client_trust),
         certificates: config.certificates,
         path_verified: false,
         verified_chain: list.new(),
@@ -752,7 +770,14 @@ fn receive_raw_certificate(mut h: Handshake, message: Message, wire: Bytes) -> R
     Ok(())
 }
 
-fn receive_certificate(mut h: Handshake, message: Message, wire: Bytes) -> Result[(), Error] {
+fn receive_certificate(
+    mut h: Handshake,
+    message: Message,
+    wire: Bytes,
+    client_trust: Option[Trust],
+    installed: Map[String, TrustRoots],
+    now: u64,
+) -> Result[(), Error] {
     if let Some(_) = h.raw {
         return receive_raw_certificate(mut h, message, wire)
     }
@@ -762,13 +787,14 @@ fn receive_certificate(mut h: Handshake, message: Message, wire: Bytes) -> Resul
             let Some(c) = h.client else {
                 return Error(LocalFailure)
             }
-            authenticate_chain(chain, c.trust, Server, h.name)?
+            authenticate_chain(chain, c.trust, installed, Server, h.name, now)?
         },
         Server => {
-            let Some(trust) = h.client_trust else {
-                return Error(LocalFailure)
+            // The policy was withdrawn after this handshake asked for a certificate.
+            let Some(trust) = client_trust else {
+                return Error(BadCertificate)
             }
-            authenticate_chain(chain, trust, Client, b"")?
+            authenticate_chain(chain, trust, installed, Client, b"", now)?
         },
     }
     h.issuer_signature = issuer_algorithm(chain[0])
@@ -815,10 +841,17 @@ fn receive_finished(
     message: Message,
     wire: Bytes,
     mut flight: Flight,
+    client_trust: Option[Trust],
 ) -> Result[(), Error] {
     let of: schedule.Side = match h.side {
         Client => Server,
         Server => Client,
+    }
+    // The policy began to require a certificate after this handshake asked for none.
+    if let Server = h.side {
+        if option.is_some(client_trust) && option.is_none(h.pin) && !h.path_verified {
+            return Error(CertificateRequired)
+        }
     }
     let Some(take ready) = replace(mut h.keys, None) else {
         return Error(LocalFailure)
@@ -857,6 +890,8 @@ fn advance(
     ids: PeerConnectionIds,
     wire: Bytes,
     mut flight: Flight,
+    client_trust: Option[Trust],
+    installed: Map[String, TrustRoots],
     now: u64,
 ) -> Result[(), Error] {
     let message = only_message(wire, h.certificates)?
@@ -898,7 +933,15 @@ fn advance(
             Error(UnexpectedMessage)
         },
         _ if (h.stage == AwaitRequestOrCertificate || h.stage == AwaitCertificate)
-            && message.kind == CERTIFICATE => receive_certificate(mut h, message, wire),
+            && message.kind
+                == CERTIFICATE => receive_certificate(
+            mut h,
+            message,
+            wire,
+            client_trust,
+            installed,
+            now,
+        ),
         AwaitVerify if message.kind == CERTIFICATE_VERIFY => {
             let of: schedule.Side = match h.side {
                 Client => Server,
@@ -919,7 +962,7 @@ fn advance(
             Ok(())
         },
         AwaitFinished if message.kind
-            == FINISHED => receive_finished(mut h, message, wire, mut flight),
+            == FINISHED => receive_finished(mut h, message, wire, mut flight, client_trust),
         Complete if message.kind == NEW_SESSION_TICKET => {
             match h.side {
                 Client => receive_ticket(mut h, message.body, now),
@@ -938,25 +981,20 @@ fn advance(
 }
 
 /// Feed one complete message in order. A refusal permanently ends the handshake.
+/// `client_trust` is the server's policy in force now; a client passes None and uses its
+/// ClientConfig. `installed` holds the root sets either policy names. `now` is the
+/// monotonic receive time.
 pub fn receive(
     mut h: Handshake,
     space: packet.Space,
     ids: PeerConnectionIds,
     wire: Bytes,
-) -> Result[Flight, Error] {
-    receive_at(mut h, space, ids, wire, 0)
-}
-
-/// Feed one complete message, recording the monotonic receive time of any ticket.
-pub fn receive_at(
-    mut h: Handshake,
-    space: packet.Space,
-    ids: PeerConnectionIds,
-    wire: Bytes,
+    client_trust: Option[Trust],
+    installed: Map[String, TrustRoots],
     now: u64,
 ) -> Result[Flight, Error] {
     let mut flight = Flight(initial: b"", encrypted: b"")
-    match advance(mut h, space, ids, wire, mut flight, now) {
+    match advance(mut h, space, ids, wire, mut flight, client_trust, installed, now) {
         Ok(()) => Ok(take flight),
         Error(e) => {
             h.stage = Failed
@@ -975,7 +1013,6 @@ pkg fn settle(mut h: Handshake) {
     }
     h.client = None
     h.client_signatures = None
-    h.client_trust = None
     h.client_random = b""
     h.public = b""
     h.log = transcript()

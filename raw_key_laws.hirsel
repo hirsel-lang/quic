@@ -593,8 +593,8 @@ fn client_sees(random: Random, extensions: Bytes) -> Result[(), handshake.Error]
         offer,
         handshake.raw_policy(),
     ))
-    let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
-    let _ = handshake.receive(mut client, Handshake, server_ids(), extensions)?
+    let _ = result.unwrap(receive_message(mut client, Initial, server_ids(), flight.initial))
+    let _ = receive_message(mut client, Handshake, server_ids(), extensions)?
     Ok(())
 }
 
@@ -647,7 +647,7 @@ fn raw_key_wire_follows_rfc7250(random: Random) -> Result[(), ()] {
     list.append(mut certificate, b"\x00\x00")
     assert(sent[2] == certificate)
 
-    let _ = result.unwrap(handshake.receive(mut client, Initial, server_ids(), flight.initial))
+    let _ = result.unwrap(receive_message(mut client, Initial, server_ids(), flight.initial))
     let answer = result.unwrap(feed_flight(mut client, server_ids(), flight.encrypted))
     let mut own = hex_bytes(b"0b0000350000003100002c")
     list.append(mut own, spki_of(client_public()))
@@ -695,12 +695,12 @@ fn raw_key_wire_follows_rfc7250(random: Random) -> Result[(), ()] {
         handshake.raw_policy(),
     ))
     let mut requested = take later
-    let _ = result.unwrap(handshake.receive(mut requested, Initial, server_ids(), flight.initial))
+    let _ = result.unwrap(receive_message(mut requested, Initial, server_ids(), flight.initial))
     let _ = again
-    let _ = result.unwrap(handshake.receive(mut requested, Handshake, server_ids(), sent[0]))
+    let _ = result.unwrap(receive_message(mut requested, Handshake, server_ids(), sent[0]))
     if let Error(
         HandshakeFailure,
-    ) = handshake.receive(mut requested, Handshake, server_ids(), p256_request) {} else {
+    ) = receive_message(mut requested, Handshake, server_ids(), p256_request) {} else {
         fail("a raw key client answered a CertificateRequest without ed25519")
     }
     Ok(())

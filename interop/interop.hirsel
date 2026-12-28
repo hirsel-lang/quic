@@ -2,7 +2,7 @@
 // handshake and transfer halves, and Q16's client pins).
 // Usage: interop server CLIENT_PIN_HEX|none [N [retry|hybrid|mlkem1024]]
 //        interop client SERVER_PORT SERVER_PIN_HEX [N [hybrid|mlkem1024]]
-//        interop client SERVER_PORT ROOT_DER_HEX 0 roots NAME UNIX_MS FIRST SECOND
+//        interop client SERVER_PORT ROOT_DER_HEX 0 roots NAME FIRST SECOND
 //        interop server none 0 reorder
 // The reorder server shares one certificate and ticket key across two connections,
 // reversing its preference after the first closes.
@@ -449,12 +449,10 @@ pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(),
         let (name, trust) = if mode == "roots" {
             let mut der: Bytes = []
             assert(std.hex.decode(mut der, string.as_bytes(argument(a, 2))))
-            let roots = quic.handshake.TrustRoots(
-                der: [take der],
-                now_ms: result.unwrap(int.parse(argument(a, 6))),
-            )
-            t.alpn = [argument(a, 7), argument(a, 8)]
-            (argument(a, 5), quic.handshake.Roots(take roots))
+            let roots = quic.handshake.trust_roots(clock, [take der])
+            quic.set_trust_roots(mut e, "peer", Some(result.unwrap(roots)))
+            t.alpn = [argument(a, 6), argument(a, 7)]
+            (argument(a, 5), quic.handshake.Roots("peer"))
         } else {
             ("localhost", quic.handshake.Pins(pins(argument(a, 2))))
         }

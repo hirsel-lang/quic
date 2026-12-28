@@ -65,7 +65,9 @@ jobs:
         hirsel.ai/quic@3/laws/blocked_server_completes_its_flight_on_its_third_copy
         hirsel.ai/quic@3/laws/certificate_chain_admission
         hirsel.ai/quic@3/laws/ticket_rechecks_certificate_trust
+        hirsel.ai/quic@3/laws/trust_change_reaches_a_running_handshake
         hirsel.ai/quic@3/laws/changed_protocol_rejects_early_streams
+        hirsel.ai/quic@3/laws/client_certificate_follows_endpoint_time
         hirsel.ai/quic@3/laws/client_path_requires_client_auth
         hirsel.ai/quic@3/laws/server_path_and_pin_are_independent
         hirsel.ai/quic@3/laws/changed_nat_offer_rejects_early_delivery

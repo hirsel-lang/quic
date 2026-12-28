@@ -322,11 +322,11 @@ fn received_chain_case(
     let (take pending, _) = result.unwrap(handshake.start_client(client_random_tape(), take config))
     let mut client = take pending
     let ids = server_ids()
-    let _ = result.unwrap(handshake.receive(mut client, Initial, ids, reference_server_hello()))
+    let _ = result.unwrap(receive_message(mut client, Initial, ids, reference_server_hello()))
     let flight = reference_p256_flight()
     let mut at = 0u64
     let _ = result.unwrap(handshake.read_message(flight, mut at, handshake.certificate_defaults()))
-    let _ = result.unwrap(handshake.receive(mut client, Handshake, ids, list.slice(flight, 0, at)))
+    let _ = result.unwrap(receive_message(mut client, Handshake, ids, list.slice(flight, 0, at)))
     let leaf = cert_old()
     let entries = 5 + list.len(leaf) + count * (extra + 5)
     let mut wire: Bytes = list.with_capacity(8 + entries)
@@ -342,7 +342,7 @@ fn received_chain_case(
         list.fill(mut wire, extra, 0x5a)
         list.put_word_be(mut wire, 0u16)
     }
-    match handshake.receive(mut client, Handshake, ids, wire) {
+    match receive_message(mut client, Handshake, ids, wire) {
         Ok(_) if expected => (),
         Error(DecodeError) if !expected => (),
         Ok(..)

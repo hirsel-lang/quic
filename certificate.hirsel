@@ -2,14 +2,34 @@
 
 pub type Pin: send = Spki(Inline[u8, 32]) | Cert(Inline[u8, 32])
 
-/// DER trust anchors and the caller's UTC time in Unix milliseconds.
-pub type TrustRoots: send {
-    der: List[Bytes],
-    now_ms: u64
+/// Parsed trust anchors, with the UTC time at one monotonic reading of the same clock.
+pub opaque type TrustRoots: send {
+    anchors: std.x509_key.AnchorSet,
+    utc_ms: u64,
+    at_ns: u64
 }
 
+/// Parse DER trust anchors and read `clock` once. Each later check adds the monotonic time
+/// since then, so the endpoint's `now` must come from the same clock. BadCertificate when
+/// the list is empty or an entry is not a trust anchor.
+pub fn trust_roots(clock: Clock, der: List[Bytes]) -> Result[TrustRoots, Error] {
+    if list.is_empty(der) {
+        return Error(BadCertificate)
+    }
+    let anchors = std.x509_key.anchors_from_der(der) ?=> |_| BadCertificate
+    Ok(TrustRoots(anchors: take anchors, utc_ms: host.wall_ms(clock), at_ns: host.mono_ns(clock)))
+}
+
+// Time before the reference counts as the reference, which cannot revive an expired
+// certificate. Time past the end of the range stays at its end.
+fn utc_at(roots: TrustRoots, now: u64) -> u64 noalloc {
+    int.saturating_add(roots.utc_ms, int.saturating_sub(now, roots.at_ns) / 1000000)
+}
+
+/// The proof a peer's certificate must give. `Roots` and `RootsAndPins` name a set of
+/// installed trust roots, read at each check. A name with no installed set admits nobody.
 /// The reference identity for server verification is ClientConfig.name.
-pub type Trust: send = Pins(List[Pin]) | Roots(TrustRoots) | RootsAndPins(TrustRoots, List[Pin])
+pub type Trust: send = Pins(List[Pin]) | Roots(String) | RootsAndPins(String, List[Pin])
 
 /// Bounds on the leaf-first list, one DER entry and the complete framed TLS Certificate.
 pub type CertificateLimits: key + send {
@@ -31,24 +51,36 @@ pkg fn valid_certificate_limits(limits: CertificateLimits) -> bool noalloc {
 
 pkg fn valid_trust(trust: Trust) -> bool noalloc {
     match trust {
+        Pins(_) | Roots(_) => true,
+        RootsAndPins(_, pins) => !list.is_empty(pins),
+    }
+}
+
+pkg fn roots_installed(trust: Trust, installed: Map[String, TrustRoots]) -> bool {
+    match trust {
         Pins(_) => true,
-        Roots(roots) => !list.is_empty(roots.der),
-        RootsAndPins(roots, pins) => !list.is_empty(roots.der) && !list.is_empty(pins),
+        Roots(set) => option.is_some(map.get(installed, set)),
+        RootsAndPins(set, _) => option.is_some(map.get(installed, set)),
     }
 }
 
 fn verify_path(
     chain: List[Bytes],
-    roots: TrustRoots,
+    installed: Map[String, TrustRoots],
+    set: String,
     of: schedule.Side,
     name: Bytes,
+    now: u64,
 ) -> Result[(), Error] {
-    let anchors = std.x509_key.anchors_from_der(roots.der) ?=> |_| BadCertificate
+    let Some(roots) = map.get(installed, set) else {
+        return Error(BadCertificate)
+    }
     let purpose: std.x509_key.ChainPurpose = match of {
         Server => ServerName(string.from_utf8(clone(name)) ?=> |_| BadCertificate),
         Client => ClientAuth,
     }
-    std.x509_key.verify_chain(chain, anchors, purpose, roots.now_ms) ?=> |_| BadCertificate
+    std.x509_key.verify_chain(chain, roots.anchors, purpose, utc_at(roots, now))
+        ?=> |_| BadCertificate
     Ok(())
 }
 
@@ -153,8 +185,10 @@ fn rsae_key(certificate: Bytes) -> Result[VerifyKey, Error] {
 fn authenticate_chain(
     chain: List[Bytes],
     trust: Trust,
+    installed: Map[String, TrustRoots],
     of: schedule.Side,
     name: Bytes,
+    now: u64,
 ) -> Result[(VerifyKey, Option[Pin], bool), Error] {
     if list.is_empty(chain) {
         if let Client = of {
@@ -165,13 +199,13 @@ fn authenticate_chain(
     let certificate = view chain[0]
     let (pin, path) = match trust {
         Pins(pins) => (Some(check_pins(certificate, pins)?), false),
-        Roots(roots) => {
-            verify_path(chain, roots, of, name)?
+        Roots(set) => {
+            verify_path(chain, installed, set, of, name, now)?
             (None, true)
         },
-        RootsAndPins(roots, pins) => {
+        RootsAndPins(set, pins) => {
             let matched = check_pins(certificate, pins)?
-            verify_path(chain, roots, of, name)?
+            verify_path(chain, installed, set, of, name, now)?
             (Some(take matched), true)
         },
     }

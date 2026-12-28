@@ -275,6 +275,8 @@ pub opaque type Connection {
     ack_wait_ns: u64,
     local_ack_delay_ms: u64,
     tls: Option[handshake.Handshake],
+    /// The listener profile a server connection selected.
+    profile: Option[u64],
     transport: TransportConfig,
     params: Option[handshake.TransportParameters],
     peer_pin: Option[handshake.Pin],
@@ -459,6 +461,7 @@ fn new_connection(
         ack_wait_ns: wait_ns,
         local_ack_delay_ms: ms,
         tls: None,
+        profile: None,
         transport: take transport,
         params: None,
         peer_pin: None,
