@@ -240,6 +240,8 @@ fn client_pin_case(take required: List[handshake.Pin], with_identity: bool, expe
 /// §8.1 (that packet validates the client's address) with §17.2's long-header type bits.
 @test
 fn connection_client_pins() -> Result[(), ()] {
+    client_pin_case([], true, 0x012a)
+    client_pin_case([], false, 0x0174)
     client_pin_case(cert_pin(rotated_digest()), true, 0)
     client_pin_case(cert_pin(old_digest()), true, 0x012a)
     client_pin_case(cert_pin(rotated_digest()), false, 0x0174)

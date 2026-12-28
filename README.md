@@ -30,7 +30,8 @@ DER anchors and Unix milliseconds. Root verification checks the supplied
 server name against DNS or IP subjectAltNames. A pin covers the leaf DER
 (`Cert`) or SubjectPublicKeyInfo (`Spki`). The combined policy requires both.
 Set `TransportConfig.client_trust` to `Some(trust)` for a client certificate
-with the selected proof. `None` permits anonymous clients. Authorize the
+with the selected proof. `None` permits anonymous clients. `Some(Pins([]))`
+requires a certificate and admits nobody until the roster has pins. Authorize the
 authenticated client separately.
 
 List the protocols in `TransportConfig.alpn`. The server chooses in listener

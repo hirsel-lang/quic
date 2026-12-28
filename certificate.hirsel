@@ -31,7 +31,7 @@ pkg fn valid_certificate_limits(limits: CertificateLimits) -> bool noalloc {
 
 pkg fn valid_trust(trust: Trust) -> bool noalloc {
     match trust {
-        Pins(pins) => !list.is_empty(pins),
+        Pins(_) => true,
         Roots(roots) => !list.is_empty(roots.der),
         RootsAndPins(roots, pins) => !list.is_empty(roots.der) && !list.is_empty(pins),
     }
