@@ -714,7 +714,25 @@ fn assert_admission(listener: quic.Endpoint, events: List[quic.Event], expected:
         },
         Closed(_, Refused(Certificate)) => BadCertificate,
         Closed(_, Refused(Pin)) => WrongPin,
-        _ => fail("the client was neither admitted nor refused for its certificate"),
+        quic.Closed(
+            _,
+            quic.Refused(quic.Version | quic.Alpn | quic.Limit(..) | quic.Token)
+                | quic.Transport(..)
+                | quic.Application(..)
+                | quic.Idle
+                | quic.Reset,
+        )
+            | quic.Opened(..)
+            | quic.Readable(..)
+            | quic.EarlyDataRejected(..)
+            | quic.Writable(..)
+            | quic.Acked(..)
+            | quic.Reset(..)
+            | quic.Stopped(..)
+            | quic.Datagram(..)
+            | quic.DatagramRoomChanged(
+                ..,
+            ) => fail("the client was neither admitted nor refused for its certificate"),
     }
     if got != expected {
         fail("the listener did not apply its current trust")
