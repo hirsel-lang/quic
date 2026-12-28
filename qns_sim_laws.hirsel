@@ -12,11 +12,9 @@ type QnsLink {
 }
 
 fn qns_next(mut l: QnsLink) -> u64 {
-    l.rng = int.wrapping_add(l.rng, 0x9e3779b97f4a7c15u64)
-    let mut z = l.rng
-    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9u64)
-    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111ebu64)
-    z ^ (z >> 31)
+    let word = std.rand.derive(l.rng, 0)
+    l.rng = int.wrapping_add(l.rng, 0x9e3779b97f4a7c15)
+    word
 }
 
 /// The runner corrupts one of the first 51 bytes in 30% of datagrams, at most three in a row.
