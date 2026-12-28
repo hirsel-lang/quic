@@ -80,6 +80,7 @@ jobs:
         hirsel.ai/quic@3/laws/closing_frees_its_slot_and_answers_until_its_deadline
         hirsel.ai/quic@3/laws/cold_transfer_168_streams_at_40ms_rtt
         hirsel.ai/quic@3/laws/connection_client_pins
+        hirsel.ai/quic@3/laws/tls_suite_order_is_listener_order_and_no_common_suite_alerts
         hirsel.ai/quic@3/laws/connection_frame_refusals
         hirsel.ai/quic@3/laws/connection_handles_wrap_past_u32_limit
         hirsel.ai/quic@3/laws/connection_selects_live_sni_identity_and_reports_name
@@ -177,6 +178,7 @@ jobs:
         hirsel.ai/quic@3/laws/strict_routes_refuse_classical_handshakes
         hirsel.ai/quic@3/laws/ticket_protector_requires_tls_ticket_authority
         hirsel.ai/quic@3/laws/ticket_refusals_fall_back_to_an_authenticated_handshake
+        hirsel.ai/quic@3/laws/a_ticket_suite_removed_from_the_listener_falls_back_to_full_handshake
         hirsel.ai/quic@3/laws/ticket_rotation_and_cross_process_resumption
         hirsel.ai/quic@3/laws/unchanged_nat_offer_preserves_classical_resumption
         hirsel.ai/quic@3/laws/unconfirmed_client_handshake_pto_resends_lost_1rtt_data

@@ -102,6 +102,7 @@ fn config_server(rotated: bool, take pins: Option[List[handshake.Pin]]) -> hands
     handshake.ServerConfig(
         protocol: b"h3",
         suites: take suites,
+        custom_suites: false,
         identity: p256_identity(rotated),
         client_trust: match take pins {
             Some(take values) => Some(Pins(take values)),

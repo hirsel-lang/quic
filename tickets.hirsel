@@ -176,6 +176,7 @@ fn offered_psk(
     saved: ClientSession,
     policy: TlsPolicy,
     group: Group,
+    preferences: List[schedule.Suite13],
     installed: Map[String, TrustRoots],
     now: u64,
     early: bool,
@@ -185,6 +186,9 @@ fn offered_psk(
         || saved.policy.epoch != policy.epoch
         || saved.policy.public_classical != policy.public_classical
         || !permits_suite(policy, saved.suite) {
+        return Ok(None)
+    }
+    if !offers_suite(preferences, suite_code(saved.suite)) {
         return Ok(None)
     }
     if now < saved.received || (now - saved.received) / 1000000000 >= saved.lifetime {

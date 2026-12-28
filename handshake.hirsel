@@ -11,6 +11,7 @@ pub type ClientConfig {
 pub type ServerConfig {
     protocol: Bytes,
     suites: List[schedule.Suite13],
+    custom_suites: bool,
     identity: Identity,
     client_trust: Option[Trust],
     certificates: CertificateLimits,
@@ -50,6 +51,8 @@ pub opaque type Handshake {
     stage: Stage,
     side: schedule.Side,
     suite: schedule.Suite13,
+    /// A caller-selected suite order, or None for the legacy wire order.
+    suites: Option[List[schedule.Suite13]],
     group: Group,
     policy: TlsPolicy,
     leaf_signature: SignatureEvidence,
@@ -91,12 +94,20 @@ fn draw_random(r: Random) -> Bytes {
     take out
 }
 
+fn default_suites() -> List[schedule.Suite13] {
+    let mut out: List[schedule.Suite13] = list.with_capacity(3)
+    list.push(mut out, Aes128GcmSha256)
+    list.push(mut out, Aes256GcmSha384)
+    list.push(mut out, ChaCha20Poly1305Sha256)
+    take out
+}
+
 /// Start a client that neither resumes nor asks for a session ticket.
 pub fn start_client(
     random: Random,
     take config: ClientConfig,
 ) -> Result[(Handshake, Flight), Error] {
-    start(random, take config, compatibility(), None, map.new(), 0, false, None, false)
+    start(random, take config, compatibility(), None, map.new(), 0, false, None, false, None)
 }
 
 /// Start a client with an optional, previously authenticated session ticket. Its saved
@@ -129,7 +140,7 @@ pub fn start_client_with_policy(
     now: u64,
     early: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    start(random, take config, policy, take session, installed, now, early, None, true)
+    start(random, take config, policy, take session, installed, now, early, None, true, None)
 }
 
 /// `start_client_with_policy`, where `tickets` says whether the caller keeps session tickets.
@@ -143,7 +154,33 @@ pkg fn start_client_with_tickets(
     early: bool,
     tickets: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    start(random, take config, policy, take session, installed, now, early, None, tickets)
+    start(random, take config, policy, take session, installed, now, early, None, tickets, None)
+}
+
+/// Like `start_client_with_tickets`, with an endpoint-selected suite order.
+pkg fn start_client_with_tickets_and_suites(
+    random: Random,
+    take config: ClientConfig,
+    policy: TlsPolicy,
+    take session: Option[ClientSession],
+    installed: Map[String, TrustRoots],
+    now: u64,
+    early: bool,
+    tickets: bool,
+    take suites: List[schedule.Suite13],
+) -> Result[(Handshake, Flight), Error] {
+    start(
+        random,
+        take config,
+        policy,
+        take session,
+        installed,
+        now,
+        early,
+        None,
+        tickets,
+        Some(take suites),
+    )
 }
 
 /// Start a client that authenticates both ends by Ed25519 raw public key (RFC 7250)
@@ -155,6 +192,16 @@ pkg fn start_raw_client(
     expected: Bytes,
     policy: TlsPolicy,
 ) -> Result[(Handshake, Flight), Error] {
+    start_raw_client_with_suites(random, take config, expected, policy, None)
+}
+
+pkg fn start_raw_client_with_suites(
+    random: Random,
+    take config: ClientConfig,
+    expected: Bytes,
+    policy: TlsPolicy,
+    take suites: Option[List[schedule.Suite13]],
+) -> Result[(Handshake, Flight), Error] {
     if !raw_key_valid(expected) || list.len(config.name) != 0 {
         return Error(LocalFailure)
     }
@@ -162,7 +209,18 @@ pkg fn start_raw_client(
         return Error(LocalFailure)
     }
     let raw = RawKeys(expected: Some(clone(expected)), peer: None)
-    start(random, take config, policy, None, map.new(), 0, false, Some(take raw), false)
+    start(
+        random,
+        take config,
+        policy,
+        None,
+        map.new(),
+        0,
+        false,
+        Some(take raw),
+        false,
+        take suites,
+    )
 }
 
 fn start(
@@ -175,6 +233,7 @@ fn start(
     early: bool,
     take raw: Option[RawKeys],
     tickets: bool,
+    take suites: Option[List[schedule.Suite13]],
 ) -> Result[(Handshake, Flight), Error] {
     if !valid_certificate_limits(config.certificates)
         || (!raw_mode(raw) && !valid_trust(config.trust)) {
@@ -188,6 +247,16 @@ fn start(
         if !identity_fits(id, config.certificates) {
             return Error(LocalFailure)
         }
+    }
+    if let Some(preferences) = suites {
+        if !valid_suite_list(preferences) || !suite_list_permits(policy, preferences) {
+            return Error(LocalFailure)
+        }
+    }
+    let custom_suites = option.is_some(suites)
+    let preferences = match suites {
+        Some(values) => clone(values),
+        None => default_suites(),
     }
     let client_random = draw_random(random)
     let mut parameters: Bytes = list.new()
@@ -212,6 +281,7 @@ fn start(
             saved,
             policy,
             group,
+            preferences,
             installed,
             now,
             early && !strict(policy.profile),
@@ -231,6 +301,8 @@ fn start(
         log,
         raw_mode(raw),
         ticket_enabled,
+        custom_suites,
+        preferences,
     )?
     record(mut log, initial)
     let early_keys = match psk {
@@ -241,7 +313,12 @@ fn start(
     let h = Handshake(
         stage: AwaitServerHello,
         side: Client,
-        suite: Aes128GcmSha256,
+        suite: preferences[0],
+        suites: if custom_suites {
+            Some(take preferences)
+        } else {
+            None
+        },
         group: group,
         policy: clone(policy),
         leaf_signature: NoPeerCertificate,
@@ -284,8 +361,9 @@ fn choose_suite(
     group: Group,
     preferences: List[schedule.Suite13],
     offered: List[u16],
+    custom_suites: bool,
 ) -> Option[schedule.Suite13] {
-    if pq(group) || policy.profile == PublicWeb1 {
+    if pq(group) || (!custom_suites && policy.profile == PublicWeb1) {
         if list.contains(offered, 0x1302) && offers_suite(preferences, 0x1302) {
             return Some(Aes256GcmSha384)
         }
@@ -305,6 +383,7 @@ fn choose_share(
     policy: TlsPolicy,
     offer: ClientOffer,
     suites: List[schedule.Suite13],
+    custom_suites: bool,
 ) -> Result[(Group, Bytes, schedule.Suite13), Error] {
     for group in GROUPS {
         if permits_group(policy, group) {
@@ -312,7 +391,9 @@ fn choose_share(
                 if !valid_share(group, Client, point) {
                     return Error(IllegalParameter)
                 }
-                if let Some(suite) = choose_suite(policy, group, suites, offer.suites) {
+                if let Some(
+                    suite,
+                ) = choose_suite(policy, group, suites, offer.suites, custom_suites) {
                     return Ok((group, clone(point), suite))
                 }
             }
@@ -427,7 +508,14 @@ fn accept(
     permit_early: bool,
     raw: bool,
 ) -> Result[(Handshake, Flight), Error] {
-    let (group, peer, fresh_suite) = choose_share(policy, offer, config.suites)?
+    if !valid_suite_list(config.suites) {
+        return Error(LocalFailure)
+    }
+    let (
+        group,
+        peer,
+        fresh_suite,
+    ) = choose_share(policy, offer, config.suites, config.custom_suites)?
     if strict(policy.profile) && option.is_some(offer.psk) && !offer.psk_dhe {
         return Error(IllegalParameter)
     }
@@ -558,6 +646,7 @@ fn accept(
         stage: stage,
         side: Server,
         suite: suite,
+        suites: Some(clone(config.suites)),
         group: group,
         policy: clone(policy),
         leaf_signature: NoPeerCertificate,
@@ -633,6 +722,11 @@ fn receive_hello(
         if let Some(mut p) = h.psk {
             p.early_data = false
         }
+        let retry_custom_suites = option.is_some(h.suites)
+        let retry_preferences = match h.suites {
+            Some(values) => clone(values),
+            None => default_suites(),
+        }
         let initial = client_hello(
             h.policy,
             h.client_random,
@@ -646,6 +740,8 @@ fn receive_hello(
             h.log,
             raw_mode(h.raw),
             h.ticket_enabled,
+            retry_custom_suites,
+            retry_preferences,
         )?
         record(mut h.log, initial)
         flight.initial = take initial

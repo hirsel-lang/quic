@@ -549,6 +549,7 @@ fn admit(
         e.config.max_mtu,
         e.config.ack,
         e.config.path,
+        clone(e.tls_suites),
         now,
     ) {
         Ok(take c) => take c,

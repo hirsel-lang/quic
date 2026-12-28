@@ -13,6 +13,13 @@ fn suites() -> List[schedule.Suite13] {
     take out
 }
 
+fn configured_suites(c: Connection) -> List[schedule.Suite13] {
+    match c.tls_suites {
+        Some(values) => clone(values),
+        None => suites(),
+    }
+}
+
 fn start_client(
     mut c: Connection,
     random: Random,
@@ -45,17 +52,40 @@ fn start_client(
         ),
     )
     let started = match raw {
-        Some(expected) => handshake.start_raw_client(random, take config, expected, policy),
-        None => handshake.start_client_with_tickets(
+        Some(
+            expected,
+        ) => handshake.start_raw_client_with_suites(
             random,
             take config,
+            expected,
             policy,
-            take ticket,
-            installed,
-            now,
-            early,
-            keep_tickets,
+            clone(c.tls_suites),
         ),
+        None => match c.tls_suites {
+            Some(
+                suites,
+            ) => handshake.start_client_with_tickets_and_suites(
+                random,
+                take config,
+                policy,
+                take ticket,
+                installed,
+                now,
+                early,
+                keep_tickets,
+                clone(suites),
+            ),
+            None => handshake.start_client_with_tickets(
+                random,
+                take config,
+                policy,
+                take ticket,
+                installed,
+                now,
+                early,
+                keep_tickets,
+            ),
+        },
     }
     match started {
         Ok((take state, take flight)) => {
@@ -151,7 +181,8 @@ fn accept_tls(
     let config = handshake.ServerConfig(
         protocol: take protocol,
         certificates: c.transport.certificates,
-        suites: suites(),
+        suites: configured_suites(c),
+        custom_suites: option.is_some(c.tls_suites),
         identity: take identity,
         client_trust: clone(c.transport.client_trust),
         parameters: take p,
@@ -241,7 +272,8 @@ fn accept_raw(
     let config = handshake.ServerConfig(
         protocol: take protocol,
         certificates: c.transport.certificates,
-        suites: suites(),
+        suites: configured_suites(c),
+        custom_suites: option.is_some(c.tls_suites),
         identity: share_identity(identity),
         client_trust: None,
         parameters: take p,

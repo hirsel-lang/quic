@@ -248,6 +248,106 @@ fn connection_client_pins() -> Result[(), ()] {
     Ok(())
 }
 
+@test
+fn tls_suite_order_is_listener_order_and_no_common_suite_alerts() -> Result[(), ()] {
+    let mut invalid = qs3_client()
+    let empty: List[schedule.Suite13] = list.new()
+    if let Error(Config) = quic.set_tls_suites(mut invalid, Some(take empty)) {} else {
+        fail("an empty suite list was accepted")
+    }
+    let mut duplicate: List[schedule.Suite13] = list.with_capacity(2)
+    list.push(mut duplicate, Aes128GcmSha256)
+    list.push(mut duplicate, Aes128GcmSha256)
+    if let Error(Config) = quic.set_tls_suites(mut invalid, Some(take duplicate)) {} else {
+        fail("a duplicate suite list was accepted")
+    }
+    let mut incompatible = qs3_client()
+    let mut classical: List[schedule.Suite13] = list.with_capacity(1)
+    list.push(mut classical, Aes128GcmSha256)
+    result.unwrap(quic.set_tls_suites(mut incompatible, Some(take classical)))
+    if let Error(
+        Config,
+    ) = quic.connect_with_policy(
+        mut incompatible,
+        0,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        transport_config(None),
+        None,
+        None,
+        false,
+        handshake.TlsPolicy(profile: BridgeHybrid1, epoch: 0, public_classical: false),
+    ) {} else {
+        fail("a policy-incompatible suite list was accepted at dial")
+    }
+    let mut server = qs3_server(None)
+    let mut server_suites: List[schedule.Suite13] = list.with_capacity(2)
+    list.push(mut server_suites, Aes256GcmSha384)
+    list.push(mut server_suites, Aes128GcmSha256)
+    result.unwrap(quic.set_tls_suites(mut server, Some(take server_suites)))
+    let mut client = qs3_client()
+    let mut client_suites: List[schedule.Suite13] = list.with_capacity(2)
+    list.push(mut client_suites, Aes128GcmSha256)
+    list.push(mut client_suites, Aes256GcmSha384)
+    result.unwrap(quic.set_tls_suites(mut client, Some(take client_suites)))
+    let handle = result
+        .unwrap(quic.connect(
+        mut client,
+        0,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        transport_config(None),
+    ))
+    let mut at_server: List[quic.Event] = list.new()
+    let mut at_client: List[quic.Event] = list.new()
+    for now in 1u64 .. 8 {
+        pipe(mut client, mut server, CLIENT_ADDR, now, mut at_server)
+        pipe(mut server, mut client, SERVER_ADDR, now, mut at_client)
+    }
+    if list.len(at_server) != 1 || list.len(at_client) != 1 {
+        fail("ordered suite handshake did not connect")
+    }
+    let _ = connected_peer(at_server[0])
+    let evidence = option.unwrap(quic.peer_evidence(client, handle))
+    assert(evidence.group == X25519)
+    if let Aes256GcmSha384 = evidence.suite {} else {
+        fail("the listener did not choose its first permitted suite")
+    }
+
+    let mut no_common_server = qs3_server(None)
+    let mut only_aes: List[schedule.Suite13] = list.with_capacity(1)
+    list.push(mut only_aes, Aes256GcmSha384)
+    result.unwrap(quic.set_tls_suites(mut no_common_server, Some(take only_aes)))
+    let mut no_common_client = qs3_client()
+    let mut only_chacha: List[schedule.Suite13] = list.with_capacity(1)
+    list.push(mut only_chacha, ChaCha20Poly1305Sha256)
+    result.unwrap(quic.set_tls_suites(mut no_common_client, Some(take only_chacha)))
+    let _ = result
+        .unwrap(quic.connect(
+        mut no_common_client,
+        0,
+        SERVER_ADDR,
+        "server",
+        Pins(cert_pin(old_digest())),
+        None,
+        transport_config(None),
+    ))
+    let mut refused_server: List[quic.Event] = list.new()
+    let mut refused_client: List[quic.Event] = list.new()
+    for now in 1u64 .. 8 {
+        pipe(mut no_common_client, mut no_common_server, CLIENT_ADDR, now, mut refused_server)
+        pipe(mut no_common_server, mut no_common_client, SERVER_ADDR, now, mut refused_client)
+    }
+    if let Closed(_, Transport(code: 0x128, frame: 0)) = refused_client[0] {} else {
+        fail("no common suite used the wrong TLS alert")
+    }
+    Ok(())
+}
+
 fn profile_transport(
     take alpn: String,
     idle_ms: u32,

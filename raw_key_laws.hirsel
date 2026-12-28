@@ -471,6 +471,7 @@ fn raw_server_config(random: Random) -> handshake.ServerConfig {
     handshake.ServerConfig(
         protocol: b"raw",
         suites: take suites,
+        custom_suites: false,
         identity: result
             .unwrap(handshake.raw_server_identity(
             random,

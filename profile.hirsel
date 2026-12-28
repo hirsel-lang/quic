@@ -51,6 +51,29 @@ fn permits_suite(p: TlsPolicy, suite: schedule.Suite13) -> bool noalloc {
         || (p.profile == PublicWeb1 && p.public_classical)
 }
 
+pkg fn valid_suite_list(suites: List[schedule.Suite13]) -> bool noalloc {
+    if list.is_empty(suites) {
+        return false
+    }
+    for i in 0u64 .. list.len(suites) {
+        for j in i + 1 .. list.len(suites) {
+            if suite_code(suites[i]) == suite_code(suites[j]) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pkg fn suite_list_permits(policy: TlsPolicy, suites: List[schedule.Suite13]) -> bool noalloc {
+    for suite in suites {
+        if permits_suite(policy, suite) {
+            return true
+        }
+    }
+    false
+}
+
 // OwnedHybrid1 requires private PQ PKIX; a PQ exchange does not authorize pins.
 fn permits_pinned_signature(p: TlsProfile, scheme: u16) -> bool noalloc {
     match p {

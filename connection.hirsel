@@ -290,6 +290,8 @@ pub opaque type Connection {
     /// Keep-alive interval in nanoseconds, zero when off.
     keep_alive: u64,
     keep_alive_at: Option[u64],
+    /// Endpoint-selected TLS suites for this connection, None for the legacy order.
+    tls_suites: Option[List[schedule.Suite13]],
     request_probe_at: Option[u64],
     download_probe: Option[DownloadProbe],
     recovery: recovery.Recovery,
@@ -415,6 +417,7 @@ fn new_connection(
     mtu: u16,
     ack: AckPolicy,
     path: PathPolicy,
+    take tls_suites: Option[List[schedule.Suite13]],
     now: u64,
 ) -> Result[Connection, QuicError] {
     let ranges: u64 = int.widen(ack.ack_ranges)
@@ -475,6 +478,7 @@ fn new_connection(
         idle_rearmed: false,
         keep_alive: 0,
         keep_alive_at: None,
+        tls_suites: take tls_suites,
         request_probe_at: None,
         download_probe: None,
         recovery: take rec,

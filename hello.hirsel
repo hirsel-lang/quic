@@ -334,15 +334,28 @@ fn client_hello(
     log: Transcript,
     raw: bool,
     tickets: bool,
+    custom_suites: bool,
+    preferences: List[schedule.Suite13],
 ) -> Result[Bytes, Error] {
     let mut body: Bytes = list.new()
     hello_prefix(mut body, random)
-    if policy.profile == PublicWeb1 && policy.public_classical {
+    if !custom_suites && policy.profile == PublicWeb1 && policy.public_classical {
         list.append(mut body, b"\x00\x06\x13\x02\x13\x03\x13\x01")
-    } else if permits_suite(policy, Aes128GcmSha256) {
+    } else if !custom_suites && permits_suite(policy, Aes128GcmSha256) {
         list.append(mut body, b"\x00\x06\x13\x01\x13\x02\x13\x03")
-    } else {
+    } else if !custom_suites {
         list.append(mut body, b"\x00\x02\x13\x02")
+    } else {
+        let mut suites: Bytes = list.with_capacity(2 * list.len(preferences))
+        for suite in preferences {
+            if permits_suite(policy, suite) {
+                list.put_word_be(mut suites, suite_code(suite))
+            }
+        }
+        if list.is_empty(suites) {
+            return Error(HandshakeFailure)
+        }
+        push_vector(mut body, suites, 2)?
     }
     list.append(mut body, b"\x01\x00")
     let mut ext: Bytes = list.new()

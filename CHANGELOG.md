@@ -7,6 +7,7 @@
 ## 3.0.3
 
 - Added `quic.stream_room` for reading an active sending stream's remaining peer credit without allocation.
+- Added `quic.set_tls_suites` for ordered TLS 1.3 cipher-suite selection on future connections.
 - A client moves to a server's preferred address only after the server has acknowledged a spare client connection ID. Before, it probed the new address first, and a server without an unused ID could not answer: neqo's dropped the connection. A client with no ID to give stays on the original address.
 - `quic.open_path` answers `Path(NoConnectionId)` until the peer has acknowledged a connection ID of ours for the new path, as it already did until the peer had sent one. Try again after more packets arrive.
 

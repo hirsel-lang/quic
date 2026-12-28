@@ -88,7 +88,12 @@ done. Until acknowledgement, each early return reserves 1 KiB of ungranted `send
 including for an empty reply. Without that room, the slot waits for retirement.
 At most `max_streams_bidi` peer-initiated replies can have FIN outstanding.
 Keep-alive PINGs are optional and configured with `quic.set_keep_alive`.
-Each validated path gets its own.
+Each validated path gets its own. Set an ordered TLS 1.3 suite list with
+`quic.set_tls_suites` for connections opened or accepted from then on. The server's list
+chooses among the client's offered suites, following RFC 8446 section 4.1.3. An empty,
+duplicate or policy-incompatible list is refused before a handshake. The default keeps the
+existing order and wire bytes. A list can narrow a policy's suites, and it cannot disable
+peer verification or authorize a post-quantum profile's SHA-256 suite.
 
 Avoid 16 MiB flow-control and send-buffer limits (`initial_max_data`,
 `initial_max_stream_data`, and `send_bytes`) on TCP-relayed paths with packet

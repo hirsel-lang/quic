@@ -10,6 +10,20 @@ const EARLY_REQUEST: u64 = 6000
 
 const LATE_PAYLOAD: FrozenBytes = b"after Finished"
 
+fn same_suite(a: schedule.Suite13, b: schedule.Suite13) -> bool {
+    match (a, b) {
+        (Aes128GcmSha256, Aes128GcmSha256)
+            | (Aes256GcmSha384, Aes256GcmSha384)
+            | (ChaCha20Poly1305Sha256, ChaCha20Poly1305Sha256) => true,
+        (Aes128GcmSha256, Aes256GcmSha384)
+            | (Aes128GcmSha256, ChaCha20Poly1305Sha256)
+            | (Aes256GcmSha384, Aes128GcmSha256)
+            | (Aes256GcmSha384, ChaCha20Poly1305Sha256)
+            | (ChaCha20Poly1305Sha256, Aes128GcmSha256)
+            | (ChaCha20Poly1305Sha256, Aes256GcmSha384) => false,
+    }
+}
+
 fn ticket_transport(protocol: String) -> quic.TransportConfig {
     let mut transport = stream_transport(65536, 32768, 32768)
     transport.alpn[0] = clone(protocol)
@@ -150,6 +164,19 @@ fn reconnect_with_ticket(
     protocol: String,
     resumed: bool,
 ) {
+    reconnect_with_ticket_suites(mut s, random, take ticket, now, name, protocol, resumed, None)
+}
+
+fn reconnect_with_ticket_suites(
+    mut s: quic.Endpoint,
+    random: Random,
+    take ticket: handshake.ClientSession,
+    now: u64,
+    name: String,
+    protocol: String,
+    resumed: bool,
+    expected_suite: Option[schedule.Suite13],
+) {
     let mut client = ticket_client(random)
     let id = result
         .unwrap(quic.connect_resuming(
@@ -221,8 +248,13 @@ fn reconnect_with_ticket(
             && evidence.revision == 1
             && evidence.tls_version == 0x0304,
     )
-    if let Aes128GcmSha256 = evidence.suite {} else {
-        fail("wrong negotiated cipher")
+    match expected_suite {
+        Some(expected) => assert(same_suite(evidence.suite, expected)),
+        None => {
+            if let Aes128GcmSha256 = evidence.suite {} else {
+                fail("wrong negotiated cipher")
+            }
+        },
     }
     assert(evidence.leaf_signature == Scheme(0x0403))
     assert(evidence.alpn == string.as_bytes(protocol))
@@ -340,6 +372,38 @@ fn ticket_refusals_fall_back_to_an_authenticated_handshake(random: Random) -> Re
     )
     result.unwrap(quic.set_tls_policy(mut next, "h3", rotated))
     reconnect_with_ticket(mut next, random, take saved, 120 * MS, "server", "h3", false)
+    Ok(())
+}
+
+@test
+fn a_ticket_suite_removed_from_the_listener_falls_back_to_full_handshake(
+    random: Random,
+) -> Result[(), ()] {
+    let key = result.unwrap(secret.ticket_key(random))
+    let (clock, _) = provide.clock(0, KEY_EPOCH)
+    let mut issuer = ticket_listener(
+        random,
+        clock,
+        with_filler(p256_identity(false)),
+        key,
+        KEY_EPOCH,
+        "h3",
+    )
+    let saved = initial_ticket(mut issuer, random, 0)
+    let mut suites: List[schedule.Suite13] = list.with_capacity(2)
+    list.push(mut suites, Aes256GcmSha384)
+    list.push(mut suites, ChaCha20Poly1305Sha256)
+    result.unwrap(quic.set_tls_suites(mut issuer, Some(take suites)))
+    reconnect_with_ticket_suites(
+        mut issuer,
+        random,
+        take saved,
+        40 * MS,
+        "server",
+        "h3",
+        false,
+        Some(Aes256GcmSha384),
+    )
     Ok(())
 }
 

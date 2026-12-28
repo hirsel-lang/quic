@@ -170,6 +170,8 @@ pub opaque type Endpoint {
     address_token_life: Option[u64],
     /// Keep-alive interval in nanoseconds given to new connections, zero when off.
     keep_alive: u64,
+    /// Ordered TLS cipher suites for new connections, or None for the legacy order.
+    tls_suites: Option[List[schedule.Suite13]],
     keep_tickets: bool,
     /// The qlog capacity given to new connections, zero when off (qlog.hirsel).
     qlog: u64,
@@ -349,6 +351,7 @@ pub fn endpoint(
         preferred_address: None,
         address_token_life: None,
         keep_alive: 0,
+        tls_suites: None,
         keep_tickets: true,
         qlog: 0,
         max_paths: 0,
@@ -861,6 +864,11 @@ pub fn listen_raw_with_policy(
     if !handshake.permits_raw(policy) {
         return Error(Config)
     }
+    if let Some(suites) = e.tls_suites {
+        if !handshake.suite_list_permits(policy, suites) {
+            return Error(Config)
+        }
+    }
     let i = profile_at(e, alpn)?
     if !e.profiles[i].raw {
         if let Some(_) = e.profiles[i].default_identity {
@@ -900,6 +908,11 @@ fn dial(
     if !valid_protocols(t.alpn) || !handshake.valid_certificate_limits(t.certificates) {
         return Error(Config)
     }
+    if let Some(suites) = e.tls_suites {
+        if !handshake.suite_list_permits(policy, suites) {
+            return Error(Config)
+        }
+    }
     if let None = raw {
         if !handshake.valid_trust(trust) || !handshake.roots_installed(trust, e.trust_roots) {
             return Error(Config)
@@ -928,6 +941,7 @@ fn dial(
         e.config.max_mtu,
         e.config.ack,
         e.config.path,
+        clone(e.tls_suites),
         now,
     )?
     if payload_room(Initial, c.peer_id, c.local_id, incoming_token, 1200) <= 17 {
@@ -993,6 +1007,29 @@ pub fn set_ticket_keys(
 /// The default is true. When false, `take_session_ticket` returns None for them.
 pub fn set_keep_session_tickets(mut e: Endpoint, keep: bool) {
     e.keep_tickets = keep
+}
+
+/// Set the ordered TLS 1.3 cipher suites for connections opened or accepted from now on.
+/// The default is the package's existing order. An empty or duplicate list refuses, and a
+/// listener policy must permit at least one listed suite.
+pub fn set_tls_suites(
+    mut e: Endpoint,
+    take suites: Option[List[schedule.Suite13]],
+) -> Result[(), QuicError] {
+    if let Some(values) = suites {
+        if !handshake.valid_suite_list(values) {
+            return Error(Config)
+        }
+        for profile in e.profiles {
+            if !handshake.suite_list_permits(profile.policy, values) {
+                return Error(Config)
+            }
+        }
+        e.tls_suites = Some(clone(values))
+    } else {
+        e.tls_suites = None
+    }
+    Ok(())
 }
 
 pub fn take_session_ticket(
@@ -1067,6 +1104,11 @@ pub fn set_tls_policy(
     policy: handshake.TlsPolicy,
 ) -> Result[(), QuicError] {
     let i = unraw_profile_at(e, alpn)?
+    if let Some(suites) = e.tls_suites {
+        if !handshake.suite_list_permits(policy, suites) {
+            return Error(Config)
+        }
+    }
     e.profiles[i].policy = clone(policy)
     Ok(())
 }
