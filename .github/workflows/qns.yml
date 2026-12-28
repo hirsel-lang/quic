@@ -1,5 +1,6 @@
 # Law Q5: the QUIC Interop Runner's cases against quinn, quiche and msquic, with Hirsel as
-# server and as client. Nightly, and on transport, endpoint or workflow changes.
+# server and as client, and ngtcp2's client for connectionmigration (CELLS in qns/run.py).
+# Nightly, and on transport, endpoint or workflow changes.
 name: QUIC Interop Runner
 on:
   schedule:
@@ -56,6 +57,9 @@ jobs:
       matrix:
         peer: [quinn, quiche, msquic]
         role: [server, client]
+        include:
+          - peer: ngtcp2
+            role: server
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,7 +126,7 @@ jobs:
           pattern: verdict-*
           merge-multiple: true
           path: ${{ runner.temp }}/qns/results
-      - name: Require all six peer and role combinations
+      - name: Require every peer and role combination
         run: |
           install -m 755 "$RUNNER_TEMP/context/verdict-tool" qns/verdict-tool
           python3 qns/run.py summary --scratch "$RUNNER_TEMP/qns"

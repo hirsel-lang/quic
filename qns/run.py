@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Law Q5 `interop_runner_cases` (docs/spec/quic.md): the QUIC Interop Runner's cases
-against quinn, quiche and msquic, in both roles.
+against quinn, quiche and msquic in both roles, and ngtcp2's client for the migration case.
+CELLS says which peer runs which case, and why.
 
 `run` builds the image from that context and runs the runner (a clone outside the repo at
 RUNNER_COMMIT) on this host against one peer, with Hirsel in each requested role. Each
@@ -87,8 +88,8 @@ Three more failures of the rebind cases are neither side's fault:
 
 Build the verdict tool from the checkout root with
   hirsel build qns/verdict --frozen --package-store vendor --grant Stdout --dir results -o qns/verdict-tool
-Usage: run.py run --scratch DIR --peer quinn|quiche|msquic [--roles server,client]
-                  [--runner /tmp/ref-quic-interop-runner]
+Usage: run.py run --scratch DIR --peer quinn|quiche|msquic|ngtcp2 [--roles server,client]
+                  [--cases CASE,...] [--runner /tmp/ref-quic-interop-runner]
        run.py summary --scratch DIR
 """
 import argparse
@@ -115,8 +116,18 @@ CASES = ['handshake', 'transfer', 'retry', 'keyupdate', 'chacha20',
          'connectionmigration']
 # Where msquic's server writes its keys, in its own log directory.
 MSQUIC_KEYS = 'challenge-keys.log'
-PEERS = ['quinn', 'quiche', 'msquic']
-ROLES = ['server', 'client']
+# The cases of each (peer, Hirsel's role). A run and the summary require exactly these.
+# In connectionmigration the server offers a preferred address and the client must move to it
+# (RFC 9000 §9.6). As clients, quinn only stores the connection ID offered with it, msquic has
+# the move as a TODO and quiche does not decode the parameter, so none of them can test our
+# server. ngtcp2's client does move, so it runs that case, and only that one: the other three
+# already cover the rest. With Hirsel as client the case depends on the peer's server.
+CELLS = {
+    **{(peer, 'server'): [case for case in CASES if case != 'connectionmigration']
+       for peer in ('quinn', 'quiche', 'msquic')},
+    **{(peer, 'client'): CASES for peer in ('quinn', 'quiche', 'msquic')},
+    ('ngtcp2', 'server'): ['connectionmigration'],
+}
 # The simulator gives up when the server container is not listening within 10 s, which a busy
 # Docker host can exceed. A second -t overrides that; clients wait 30 s for the simulator.
 SERVER_WAIT = ('"WAITFORSERVER=server:443 "', '"WAITFORSERVER=\'-t 25s server:443\' "')
@@ -168,6 +179,12 @@ def exclusive(runner):
 
 
 def run(args):
+    cells = {(args.peer, role): args.cases.split(',') if args.cases else CELLS.get((args.peer, role))
+             for role in (args.roles.split(',') if args.roles
+                          else [role for peer, role in CELLS if peer == args.peer])}
+    for (peer, role), cases in cells.items():
+        if not cases:
+            raise SystemExit(f'CELLS has no cases for {peer} with Hirsel as {role}')
     runner = args.runner.resolve()
     head = subprocess.check_output(['git', '-C', str(runner), 'rev-parse', 'HEAD'], text=True).strip()
     if not head.startswith(RUNNER_COMMIT):
@@ -186,12 +203,12 @@ def run(args):
     results = args.scratch / 'results'
     results.mkdir(exist_ok=True)
     with exclusive(runner):
-        for role in args.roles.split(','):
+        for (_, role), cases in cells.items():
             server, client = ('hirsel', args.peer) if role == 'server' else (args.peer, 'hirsel')
             name = f'{args.peer}-{role}'
-            if run_cases(runner, results, name, server, client, args.cases):
+            if run_cases(runner, results, name, server, client, ','.join(cases)):
                 judge(runner, results, name, server, client)
-    return summarize(results, [args.peer], args.roles.split(','), args.cases.split(','))
+    return summarize(results, cells)
 
 
 def run_cases(runner, results, name, server, client, cases):
@@ -266,13 +283,12 @@ def judge(runner, results, name, server, client):
             summary.writelines(f'- {name} {note}\n' for note in notes)
 
 
-def summarize(results, peers=PEERS, roles=ROLES, cases=CASES):
+def summarize(results, cells=CELLS):
     tool = Path(__file__).with_name('verdict-tool').resolve()
     failed = False
-    for peer in peers:
-        for role in roles:
-            if subprocess.run([tool, f'{peer}-{role}', *cases], cwd=results.parent).returncode:
-                failed = True
+    for (peer, role), cases in cells.items():
+        if subprocess.run([tool, f'{peer}-{role}', *cases], cwd=results.parent).returncode:
+            failed = True
     return int(failed)
 
 
@@ -281,26 +297,31 @@ def check_verdict():
     with tempfile.TemporaryDirectory() as scratch:
         results = Path(scratch) / 'results'
         results.mkdir()
-        for peer in PEERS:
-            for role in ROLES:
-                server, client = ('hirsel', peer) if role == 'server' else (peer, 'hirsel')
-                record = {'servers': [server], 'clients': [client],
-                          'results': [[{'name': case, 'result': 'succeeded'} for case in CASES]]}
-                path = results / f'{peer}-{role}.json'
-                path.write_text(json.dumps(record))
+        records = {}
+        for (peer, role), cases in CELLS.items():
+            server, client = ('hirsel', peer) if role == 'server' else (peer, 'hirsel')
+            records[peer, role] = {'servers': [server], 'clients': [client],
+                                   'results': [[{'name': case, 'result': 'succeeded'} for case in cases]]}
+            (results / f'{peer}-{role}.json').write_text(json.dumps(records[peer, role]))
         if summarize(results):
             raise SystemExit('complete matrix failed')
-        path.unlink()
-        if not summarize(results):
-            raise SystemExit('missing peer/role passed')
+        for peer, role in CELLS:
+            path = results / f'{peer}-{role}.json'
+            path.unlink()
+            if not summarize(results):
+                raise SystemExit(f'missing {peer}-{role} passed')
+            path.write_text(json.dumps(records[peer, role]))
+        peer, role = 'quinn', 'client'
+        cell = {(peer, role): CELLS[peer, role]}
+        record, path = records[peer, role], results / f'{peer}-{role}.json'
         row = record['results'][0]
         for label, rows in [('missing case', [row[:-1]]), ('duplicate', [row[:-1] + row[:1]]),
                             ('extra pair', [row, row]), ('empty', [])]:
             path.write_text(json.dumps(dict(record, results=rows)))
-            if not summarize(results, [peer], [role]):
+            if not summarize(results, cell):
                 raise SystemExit(f'{label} passed')
-        path.write_text(json.dumps(dict(record, servers=[client], clients=[server])))
-        if not summarize(results, [peer], [role]):
+        path.write_text(json.dumps(dict(record, servers=['hirsel'], clients=[peer])))
+        if not summarize(results, cell):
             raise SystemExit('wrong role passed')
 
 
@@ -309,9 +330,9 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     r = sub.add_parser('run')
     r.add_argument('--runner', type=Path, default=Path('/tmp/ref-quic-interop-runner'))
-    r.add_argument('--peer', required=True, choices=PEERS)
-    r.add_argument('--roles', default=','.join(ROLES))
-    r.add_argument('--cases', default=','.join(CASES))
+    r.add_argument('--peer', required=True, choices=sorted({peer for peer, _ in CELLS}))
+    r.add_argument('--roles', help='default: every role CELLS has for the peer')
+    r.add_argument('--cases', help='default: the cases CELLS has for the peer and role')
     s = sub.add_parser('summary')
     sub.add_parser('check-verdict')
     for p in (r, s):
