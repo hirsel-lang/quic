@@ -87,14 +87,14 @@ pub fn read_varint(input: Bytes, mut at: u64, end: u64) -> Result[u64, CodecErro
 
 /// Appends the low `size` bytes of n, for a size of 1, 2, 3, 4 or 8, where `out` has room.
 fn put_uint(mut out: Bytes, n: u64, size: u64) -> bool noalloc {
+    if size == 1 {
+        return list.push_within(mut out, int.truncate(n))
+    }
     let at = list.len(out)
     if !list.fill_within(mut out, size, 0u8) {
         return false
     }
     match size {
-        1 => {
-            out[at] = int.truncate(n)
-        },
         2 => {
             let word: u16 = int.truncate(n)
             list.set_word_be(mut out, at, word)

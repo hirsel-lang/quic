@@ -125,13 +125,17 @@ pub fn next_frame(
         return Ok(None)
     }
     let start = reader.next
-    let mut c = cursor(input, start, reader.end)?
-    let t = match take_varint(mut c) {
-        Ok(n) => n,
-        Error(_) => return Error(FrameEncodingError(0)),
+    let mut c = cursor(input, start + 1, reader.end)?
+    let mut t: u64 = int.widen(input[start])
+    if t >= 64 {
+        c = cursor(input, start, reader.end)?
+        t = take_varint(mut c) ?=> |_| FrameEncodingError(0)
+        if bitpack.position(c) - start != varint_len(t) {
+            return Error(FrameEncodingError(t))
+        }
     }
     let allowed = frame_permissions(t)
-    if bitpack.position(c) - start != varint_len(t) || allowed == 0 {
+    if allowed == 0 {
         return Error(FrameEncodingError(t))
     }
     if (allowed & packet_permission(reader.kind)) == 0 {

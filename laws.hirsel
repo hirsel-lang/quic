@@ -486,6 +486,50 @@ fn check_frames() {
     }
 }
 
+@test
+fn stream_batch_keeps_absolute_offsets_and_packet_end() {
+    let data = b"_abcd_"
+    for pad in 2u64 .. 19 {
+        let mut wire: Bytes = list.with_capacity(64)
+        list.append(mut wire, b"pre")
+        let first = codec.Stream(
+            stream: 64,
+            offset: 16384,
+            fin: false,
+            explicit_len: true,
+            data: span(1, 2),
+        )
+        let last = codec.Stream(
+            stream: 64,
+            offset: 16386,
+            fin: true,
+            explicit_len: false,
+            data: span(3, 2),
+        )
+        for frame in [first, codec.Padding(1), codec.Padding(pad - 1), last] {
+            result.unwrap(codec.write_frame(mut wire, frame, data))
+        }
+        let end = 22 + pad
+        assert(list.len(wire) == end)
+        assert(list.slice(wire, 0, 13) == b"pre\x0e\x40\x40\x80\x00\x40\x00\x02ab")
+        assert(list.slice(wire, 13, 13 + pad) == list.filled(pad, 0u8))
+        assert(list.slice(wire, 13 + pad, end) == b"\x0d\x40\x40\x80\x00\x40\x02cd")
+        list.append(mut wire, b"next")
+        let mut r = result.unwrap(codec.frames(wire, span(3, end - 3), OneRtt, 0))
+        let mut ranges: List[codec.AckRange] = list.new()
+        for (frame, stop) in [(first, 13u64), (codec.Padding(pad), 13 + pad), (last, end)] {
+            let got = option.unwrap(result.unwrap(codec.next_frame(mut r, mut ranges, wire)))
+            assert(codec.frame_position(r) == (stop, end))
+            assert(fz_frame_eq(got, wire, frame, data))
+            if let Stream(data: payload, ..) = got {
+                assert(payload == span(stop - 2, 2))
+            }
+        }
+        assert(result.unwrap(codec.next_frame(mut r, mut ranges, wire)) == None)
+        assert(codec.frame_position(r) == (end, end))
+    }
+}
+
 fn wrong_level(wire: Bytes, kind: codec.PacketKind, t: u64, max_datagram_frame: u64) {
     let mut r = result.unwrap(codec.frames(wire, span(0, list.len(wire)), kind, max_datagram_frame))
     if let Error(ProtocolViolation(found)) = read_frame(mut r, wire) {
