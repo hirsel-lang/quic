@@ -31,7 +31,7 @@ fn with_filler(take identity: handshake.Identity) -> handshake.Identity {
     Identity(chain: take big, key: take key, alg: alg)
 }
 
-fn amp_end(take plan: AmpEnd) -> AmpTrace waits {
+fn amp_end(take plan: AmpEnd) -> AmpTrace {
     let AmpEnd(client, clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = if client {
@@ -136,7 +136,7 @@ fn amp_end(take plan: AmpEnd) -> AmpTrace waits {
 /// bytes sent <= 3 × bytes received. The client's Initials are 1,200 bytes, so the
 /// first flight is held to 3,600 bytes, and the 20 KiB chain makes it larger than that.
 @test
-fn amplification_never_exceeds_three(tasks: Tasks) -> Result[(), ()] waits {
+fn amplification_never_exceeds_three(tasks: Tasks) -> Result[(), ()] {
     let mut words: List[u64] = list.with_capacity(1001)
     list.push(mut words, 0)
     for _ in 0u64 .. 1000 {

@@ -52,7 +52,7 @@ fn mixed_transport(end: MixedEnd) -> quic.TransportConfig {
 
 /// Reads everything and answers each stream that finishes. Returns the longest that an open stream
 /// brought nothing.
-fn mixed_server(take given: MixedEnd) -> u64 waits {
+fn mixed_server(take given: MixedEnd) -> u64 {
     let mut end = take given
     let mut e = result
         .unwrap(quic.endpoint(
@@ -111,7 +111,7 @@ fn mixed_server(take given: MixedEnd) -> u64 waits {
 /// Queues all the bulk data that fits at every wake, and only then makes a 100-byte call every
 /// 4 ms. Returns the longest a call waited to be queued and the longest it took to be answered, both
 /// from when it was due, and how many were never answered. Calls on one stream get no answers.
-fn mixed_client(take given: MixedEnd) -> (u64, u64, u64) waits {
+fn mixed_client(take given: MixedEnd) -> (u64, u64, u64) {
     let mut end = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(50), endpoint_config(), list.new()))
     let c = result
@@ -226,7 +226,7 @@ fn mixed_client(take given: MixedEnd) -> (u64, u64, u64) waits {
 }
 
 /// What the relay saw, and the longest a stream brought the server nothing.
-fn calls_beside(tasks: Tasks, mix: Mix) -> (Relayed, u64) waits {
+fn calls_beside(tasks: Tasks, mix: Mix) -> (Relayed, u64) {
     let mut config = std.sim.udp.defaults()
     config.delay_ns = BBR_HOP
     let (vnet, take port) = provide.net(bytes 1048576)
@@ -281,7 +281,7 @@ fn calls_beside(tasks: Tasks, mix: Mix) -> (Relayed, u64) waits {
 /// oracle: Every call is answered. Room comes back within a round trip, so no call waits longer, and
 /// the call and its answer take one more.
 @test
-fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
+fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] {
     for (one_stream, piece) in [(false, 16 * KIB), (true, 16 * KIB), (true, 100u64)] {
         // Our send memory is the limit, then the connection's credit.
         let small = Mix(
@@ -348,7 +348,7 @@ fn small_calls_pass_bulk_data(tasks: Tasks) -> Result[(), ()] waits {
 /// The calls and the end of a window may fall short, 5% on average. The allowance comes back once a
 /// round trip, so every stream has had a packet's worth after that many round trips and one more.
 @test
-fn waiting_writers_fill_packets(tasks: Tasks) -> Result[(), ()] waits {
+fn waiting_writers_fill_packets(tasks: Tasks) -> Result[(), ()] {
     for (bulk, window, send_bytes) in [(8u64, 256 * KIB, 32 * KIB), (64u64, 32 * KIB, 512 * KIB)] {
         let (
             seen,
@@ -425,7 +425,7 @@ fn a_bulk_refill_leaves_the_next_packet_for_a_call() -> Result[(), ()] {
 /// A new packet-sized write before each poll must not keep an equal-priority
 /// stream from delivering its next kilobyte.
 @test
-fn fresh_streams_cannot_monopolize_packets(clock: Clock) -> Result[(), ()] waits {
+fn fresh_streams_cannot_monopolize_packets(clock: Clock) -> Result[(), ()] {
     let controllers: List[quic.Controller] = [Bbr2, Cubic]
     for controller in controllers {
         let mut server = stream_server(stream_transport(64 * KIB, 16 * KIB, 64 * KIB))

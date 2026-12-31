@@ -34,7 +34,7 @@ const STREAM_WINDOW: u64 = 1048576
 
 const SEND_BYTES: u64 = 262144
 
-fn say(out: Stdout, tag: String, b: Bytes) waits {
+fn say(out: Stdout, tag: String, b: Bytes) {
     let mut line = string.from(tag)
     if list.len(b) != 0 {
         string.push(mut line, " ")
@@ -44,7 +44,7 @@ fn say(out: Stdout, tag: String, b: Bytes) waits {
     result.unwrap(stdout.write(out, line))
 }
 
-fn say_numbers(out: Stdout, tag: String, numbers: List[u64]) waits {
+fn say_numbers(out: Stdout, tag: String, numbers: List[u64]) {
     let mut line = string.from(tag)
     for n in numbers {
         let mut b: Bytes = list.with_capacity(8)
@@ -56,7 +56,7 @@ fn say_numbers(out: Stdout, tag: String, numbers: List[u64]) waits {
     result.unwrap(stdout.write(out, line))
 }
 
-fn say_text(out: Stdout, tag: String, text: String) waits {
+fn say_text(out: Stdout, tag: String, text: String) {
     let mut line = string.from(tag)
     string.push(mut line, " ")
     string.push(mut line, text)
@@ -170,7 +170,7 @@ fn step_transfer(
     client: bool,
     mut buf: Bytes,
     out: Stdout,
-) -> bool waits {
+) -> bool {
     let (Some(c), Some(s)) = (t.conn, t.stream) else {
         return false
     }
@@ -253,7 +253,7 @@ fn refusal_name(r: quic.Refusal) -> String {
 }
 
 /// Report one event; true when the connection has ended.
-fn report(e: quic.Endpoint, event: quic.Event, out: Stdout) -> bool waits {
+fn report(e: quic.Endpoint, event: quic.Event, out: Stdout) -> bool {
     match event {
         Connected(c: c, alpn: alpn) => {
             say_text(out, "connected", alpn)
@@ -303,7 +303,7 @@ fn report(e: quic.Endpoint, event: quic.Event, out: Stdout) -> bool waits {
 
 /// Poll until the endpoint has nothing more to send, handing each batch to one udp_send
 /// and its committed count to `committed`. Returns the endpoint's next deadline.
-fn flush(mut e: quic.Endpoint, mut socket: UdpSocket, clock: Clock) -> Option[u64] waits {
+fn flush(mut e: quic.Endpoint, mut socket: UdpSocket, clock: Clock) -> Option[u64] {
     let mut next: Option[u64] = None
     for _ in 0u64 .. 64 {
         let now = host.mono_ns(clock)
@@ -381,7 +381,7 @@ fn ticket_listener(
     take endpoint
 }
 
-pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(a: Args, n: Net, clock: Clock, r: Random, out: Stdout) -> Result[(), Exit] {
     let client = argument(a, 0) == "client"
     let (
         take opened_socket,

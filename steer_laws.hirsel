@@ -56,7 +56,7 @@ fn steer_config(member: u64) -> quic.EndpointConfig {
     take config
 }
 
-fn steer_client(take plan: SteerEnd) -> SteerClient waits {
+fn steer_client(take plan: SteerEnd) -> SteerClient {
     let SteerEnd(clock, socket: take given, index) = take plan
     let mut socket = take given
     let mut e = result
@@ -139,7 +139,7 @@ fn steer_client(take plan: SteerEnd) -> SteerClient waits {
 }
 
 /// A member echoes every stream it is given and notes which client each one named.
-fn steer_server(take plan: SteerEnd) -> SteerServer waits {
+fn steer_server(take plan: SteerEnd) -> SteerServer {
     let SteerEnd(clock, socket: take given, index: member) = take plan
     let mut socket = take given
     let mut e = result
@@ -237,7 +237,7 @@ fn cid_member(id: Bytes) -> u64 {
 /// oracle: NET-16's Steer.Quic vectors and QUIC-4's CID format (octets 1 and 2 are the
 /// owning member, big-endian); RFC 9000 §5.1.
 @test
-fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] waits {
+fn steer_reaches_owner(tasks: Tasks) -> Result[(), ()] {
     let script = std.sim.world.Script(tail: Some(23), streams: list.new())
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 5 * MS
@@ -423,7 +423,7 @@ type NativeMember: cross {
     rebound: Addr
 }
 
-fn native_member(take plan: NativeMember) waits {
+fn native_member(take plan: NativeMember) {
     let NativeMember(
         socket: take bound,
         config: take config,
@@ -548,7 +548,7 @@ fn native_exchange(
     owner: u64,
     mut first: UdpSocket,
     mut rebound: UdpSocket,
-) waits {
+) {
     let (take ep, c) = native_dial(clock, server, owner)
     let mut e = take ep
     let mut events: List[quic.Event] = list.new()
@@ -620,7 +620,7 @@ fn steer_units_keep_owner_through_drain(
     n: Net,
     clock: Clock,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut sockets: List[UdpSocket] = list.with_capacity(2)
     let server = result
         .unwrap(host.udp_bind_group(n, std.net.localhost(0), sim_socket(), 2, Quic, mut sockets))

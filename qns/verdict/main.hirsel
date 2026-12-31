@@ -92,7 +92,7 @@ fn verdict(input: String, stem: String, expected: List[String]) -> Option[(bool,
     }
 }
 
-pub fn main(d: Dir, out: Stdout, argv: Args) -> Result[(), Exit] waits {
+pub fn main(d: Dir, out: Stdout, argv: Args) -> Result[(), Exit] {
     if args.len(argv) < 2 {
         return Error(Exit(status: 1))
     }

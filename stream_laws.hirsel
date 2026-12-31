@@ -261,7 +261,7 @@ fn retired_stream_credit_waits_for_handler() -> Result[(), ()] {
 
 /// A two-packet ACK policy still sends on the advertised absolute deadline.
 @test
-fn application_ack_settings(tasks: Tasks) -> Result[(), ()] waits {
+fn application_ack_settings(tasks: Tasks) -> Result[(), ()] {
     let mut zero = endpoint_config()
     zero.ack.ack_every = 0
     if let Error(
@@ -1800,7 +1800,7 @@ fn unfunded_listener(take window: u64) -> bool {
 /// bug: receive pages first charge the task after the peer completes TLS.
 /// oracle: a 2 MiB connection receive window alone exceeds a 1 MiB task grant.
 @test
-fn receive_reservation_precedes_tls(tasks: Tasks) -> Result[(), ()] waits {
+fn receive_reservation_precedes_tls(tasks: Tasks) -> Result[(), ()] {
     let client = task.spawn(tasks, bytes 1048576, 2097152u64, unfunded_connection)
     if !result.unwrap(task.join(take client)) {
         fail("an unfunded receive window started a client handshake")
@@ -1873,7 +1873,7 @@ fn route_reservation_refuses(take count: u32) -> bool {
 /// oracle: RFC 9000 §§5.1, 18.2 bound the CID length and the advertised active limit.
 /// NET-16 takes two octets for routing. The remainder must address every configured live route.
 @test
-fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] waits {
+fn receive_and_cid_settings(tasks: Tasks) -> Result[(), ()] {
     for mtu in [1199u16, 65528u16] {
         let mut cfg = endpoint_config()
         cfg.max_mtu = mtu

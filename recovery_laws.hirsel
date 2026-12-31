@@ -55,7 +55,7 @@ fn send(mut r: recovery.Recovery, now: u64, number: u64, size: u64) {
 /// fires, or lost stream data is not sent again when it is declared lost.
 /// oracle: RFC 9002 Appendix A.4-A.10 and B.3-B.8, evaluated by hand below.
 @test
-fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] waits {
+fn loss_recovery_matches_rfc9002(tasks: Tasks) -> Result[(), ()] {
     // A server (peer address validated), confirmed, max_ack_delay 25 ms, NewReno.
     // B.3: cwnd = min(10 * 1200, max(14720, 2400)) = 12000.
     let mut r = recovery.new(Reno, 1200, true)
@@ -700,7 +700,7 @@ fn sim_endpoint(client: bool) -> quic.Endpoint {
 
 /// One end over sim.udp: run due timers, send until poll has nothing, then wait for a
 /// datagram or the endpoint's next deadline.
-fn sim_end(take plan: SimEnd) -> SimTrace waits {
+fn sim_end(take plan: SimEnd) -> SimTrace {
     let SimEnd(client, clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = sim_endpoint(client)
@@ -800,7 +800,7 @@ fn sim_end(take plan: SimEnd) -> SimTrace waits {
 /// oracle: RFC 9002 A.4 and A.8: kInitialRtt 333 ms gives PTO = 333 + 4 * 166.5 = 999 ms
 /// with no max_ack_delay before the handshake, doubled per consecutive PTO.
 @test
-fn loss_recovery_under_sim_udp(tasks: Tasks) -> Result[(), ()] waits {
+fn loss_recovery_under_sim_udp(tasks: Tasks) -> Result[(), ()] {
     // sim.udp draws one word for its ephemeral port, then one loss draw per datagram in
     // send order (no jitter, reorder, duplication or rebinding). At 50% loss, word 0
     // drops and the largest word keeps: the client's first four Initials (initial send,
@@ -1114,7 +1114,7 @@ fn q9_flush(
     now: u64,
     case: u64,
     mut trace: Q9Trace,
-) -> u64 waits {
+) -> u64 {
     let mut wake = Q9_END
     for _ in 0u64 .. 64 {
         let mut out: Bytes = list.with_capacity(16 * 1500)
@@ -1150,7 +1150,7 @@ fn q9_flush(
     wake
 }
 
-fn q9_client(take plan: Q9Plan) -> Q9Trace waits {
+fn q9_client(take plan: Q9Plan) -> Q9Trace {
     let Q9Plan(clock, socket: take given, case) = take plan
     let mut socket = take given
     let mut e = result
@@ -1271,7 +1271,7 @@ fn q9_client(take plan: Q9Plan) -> Q9Trace waits {
 
 /// The server acknowledges on quic.drive and never reads, so it sends no flow-control
 /// update and nothing ack-eliciting after the handshake: the client sends no ACKs.
-fn q9_server(take plan: Q9Plan) -> u64 waits {
+fn q9_server(take plan: Q9Plan) -> u64 {
     let Q9Plan(clock, socket: take given, ..) = take plan
     let mut socket = take given
     let mut e = result
@@ -1305,7 +1305,7 @@ fn q9_case(take what: String, t: Q9Trace, sends: List[u64], at: u64, window: u64
     }
 }
 
-fn q9_end_to_end(tasks: Tasks) waits {
+fn q9_end_to_end(tasks: Tasks) {
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 10 * MS
     let script = std.sim.world.Script(tail: Some(9), streams: list.new())

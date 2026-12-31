@@ -64,7 +64,7 @@ pub fn drive(
     mut sock: UdpSocket,
     mut events: List[Event],
     until: u64,
-) -> Result[(), NetError] waits {
+) -> Result[(), NetError] {
     let mut spare: Option[UdpSocket] = None
     drive_listeners(mut e, clock, mut sock, mut spare, mut events, until)
 }
@@ -78,7 +78,7 @@ pub fn drive_listeners(
     mut preferred: Option[UdpSocket],
     mut events: List[Event],
     until: u64,
-) -> Result[(), NetError] waits {
+) -> Result[(), NetError] {
     let limit = if option.is_some(preferred) {
         order.min(until, deadline_after(host.mono_ns(clock), 1000000))
     } else {
@@ -110,8 +110,8 @@ pub fn drive_with_wait(
     clock: Clock,
     mut sock: UdpSocket,
     mut events: List[Event],
-    wait_for: scoped fn(Option[u64]) -> Until waits,
-) -> Result[(), NetError] waits {
+    wait_for: scoped fn(Option[u64]) -> Until,
+) -> Result[(), NetError] {
     let mut spare: Option[UdpSocket] = None
     drive_sockets(mut e, clock, mut sock, mut spare, mut events, wait_for)
 }
@@ -120,7 +120,7 @@ fn send_batch(
     mut sock: UdpSocket,
     out: Bytes,
     mut udp: List[UdpTx],
-) -> Result[u64, NetError] waits {
+) -> Result[u64, NetError] {
     let mut sent = host.udp_send(mut sock, out, udp, Never)
     if let Error(err) = sent {
         if refuses_datagram(err) && list.len(udp) > 1 {
@@ -137,8 +137,8 @@ fn drive_sockets(
     mut sock: UdpSocket,
     mut preferred: Option[UdpSocket],
     mut events: List[Event],
-    wait_for: scoped fn(Option[u64]) -> Until waits,
-) -> Result[(), NetError] waits {
+    wait_for: scoped fn(Option[u64]) -> Until,
+) -> Result[(), NetError] {
     let now = host.mono_ns(clock)
     let before = list.len(events)
     timeout(mut e, mut events, now)

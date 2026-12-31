@@ -38,7 +38,7 @@ fn workload(kind: String) -> List[Fixture] {
     take files
 }
 
-fn fixtures(www: Dir) -> Result[(), Exit] waits {
+fn fixtures(www: Dir) -> Result[(), Exit] {
     for kind in ["bulk", "loss", "streams", "parity"] {
         let files = workload(kind)
         for f in files {
@@ -152,7 +152,7 @@ fn trial(
     take ticket: Option[quic.handshake.ClientSession],
     prime: bool,
     migration: Option[Ip],
-) -> Sample waits {
+) -> Sample {
     let early = option.is_some(ticket)
     let mut e = result.unwrap(quic.endpoint(r, endpoint_config(r, false), list.new()))
     if early {
@@ -291,7 +291,7 @@ fn bench(
     r: Random,
     out: Stdout,
     kind: String,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let pin = argument(a, 2)
     let warmup: u64 = result.unwrap(int.parse(argument(a, 3)))
     let repeats: u64 = result.unwrap(int.parse(argument(a, 4)))

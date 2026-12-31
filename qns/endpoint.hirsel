@@ -50,7 +50,7 @@ fn argument(a: Args, i: u64) -> String {
     string.from(v)
 }
 
-fn say(out: Stdout, text: String) waits {
+fn say(out: Stdout, text: String) {
     let mut line = string.from(text)
     string.push(mut line, "\n")
     let _ = stdout.write(out, line)
@@ -105,7 +105,7 @@ fn endpoint_config(r: Random, retry: bool) -> quic.EndpointConfig {
 }
 
 /// The runner's chain and key, as run_endpoint.sh converted them to DER.
-fn identity(hq: Dir, count: u64) -> quic.handshake.Identity waits {
+fn identity(hq: Dir, count: u64) -> quic.handshake.Identity {
     let mut chain: List[Bytes] = list.with_capacity(count)
     for i in 0u64 .. count {
         let mut name = string.from("cert-")
@@ -240,7 +240,7 @@ type Trace {
     conns: List[quic.ConnectionHandle]
 }
 
-fn open_trace(qlog: Dir, role: String, name: String, base: u64) -> Trace waits {
+fn open_trace(qlog: Dir, role: String, name: String, base: u64) -> Trace {
     let file = match std.file.open(qlog, name, Write) {
         Ok(take f) => Some(take f),
         Error(_) => None,
@@ -255,7 +255,7 @@ fn open_trace(qlog: Dir, role: String, name: String, base: u64) -> Trace waits {
     t
 }
 
-fn emit(mut t: Trace, text: String) waits {
+fn emit(mut t: Trace, text: String) {
     let mut failed = false
     if let Some(mut f) = t.file {
         if let Error(_) = std.file.write_all(mut f, string.as_bytes(text)) {
@@ -432,7 +432,7 @@ fn push_packet(
     string.push(mut out, "]}")
 }
 
-fn drain_qlog(mut t: Trace, mut e: quic.Endpoint, c: quic.ConnectionHandle) waits {
+fn drain_qlog(mut t: Trace, mut e: quic.Endpoint, c: quic.ConnectionHandle) {
     let Ok(batch) = quic.take_qlog(mut e, c) else {
         return
     }
@@ -591,7 +591,7 @@ fn closed_reason(reason: quic.CloseReason) -> String {
     }
 }
 
-fn bind(n: Net, out: Stdout, ip: Ip, port: u16) -> UdpSocket waits {
+fn bind(n: Net, out: Stdout, ip: Ip, port: u16) -> UdpSocket {
     let address = if option.is_some(std.net.v6_bits(ip)) {
         std.net.unspecified_v6(port)
     } else {
@@ -663,7 +663,7 @@ fn reply_for(mut replies: List[Reply], c: quic.ConnectionHandle, s: quic.StreamI
     list.len(replies) - 1
 }
 
-fn open_reply(mut reply: Reply, www: Dir, out: Stdout) waits {
+fn open_reply(mut reply: Reply, www: Dir, out: Stdout) {
     reply.ready = true
     let Some(name) = requested(reply.request) else {
         say(out, "bad request")
@@ -682,7 +682,7 @@ fn open_reply(mut reply: Reply, www: Dir, out: Stdout) waits {
     reply.file = Some(take file)
 }
 
-fn send_reply(mut e: quic.Endpoint, mut reply: Reply) -> bool waits {
+fn send_reply(mut e: quic.Endpoint, mut reply: Reply) -> bool {
     if reply.remaining == 0 {
         let _ = quic.write(mut e, reply.c, reply.s, b"", true)
         return true
@@ -740,7 +740,7 @@ fn listen_hq(
     count: u64,
     tracing: bool,
     ip: Ip,
-) -> HqServer waits {
+) -> HqServer {
     let id = identity(hq, count)
     let mut profiles: List[quic.ListenerProfile] = list.with_capacity(1)
     list.push(
@@ -800,7 +800,7 @@ fn serve(
     testcase: String,
     count: u64,
     tracing: bool,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mut servers: List[HqServer] = list.with_capacity(2)
     list.push(mut servers, listen_hq(n, clock, r, out, hq, qlog, testcase, count, tracing, QNS_V4))
     if testcase == "connectionmigration" {
@@ -828,7 +828,7 @@ fn serve_round(
     tracing: bool,
     mut events: List[quic.Event],
     mut buf: Bytes,
-) waits {
+) {
     if let Error(
         _,
     ) = quic.drive_listeners(
@@ -920,7 +920,7 @@ fn fetch(
     names: List[String],
     testcase: String,
     take ticket: Option[quic.handshake.ClientSession],
-) -> Result[Option[quic.handshake.ClientSession], Exit] waits {
+) -> Result[Option[quic.handshake.ClientSession], Exit] {
     let resuming = option.is_some(ticket)
     let early = testcase == "zerortt" && resuming
     let update = testcase == "keyupdate"
@@ -1072,7 +1072,7 @@ fn client(
     downloads: Dir,
     qlog: Dir,
     testcase: String,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let ip = match std.net.parse_ip(argument(a, 2)) {
         Ok(ip) => ip,
         Error(_) => fail("bad server address"),
@@ -1164,7 +1164,7 @@ pub fn main(
     downloads: Dir,
     hq: Dir,
     qlog: Dir,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let role = argument(a, 0)
     if role == "fixtures" {
         return fixtures(www)

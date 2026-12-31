@@ -641,7 +641,7 @@ fn rebind_transport() -> quic.TransportConfig {
 }
 
 /// Send everything `e` has at `now`; returns its next deadline.
-fn sim_flush(mut e: quic.Endpoint, mut socket: UdpSocket, now: u64) -> u64 waits {
+fn sim_flush(mut e: quic.Endpoint, mut socket: UdpSocket, now: u64) -> u64 {
     let mut wake = SIM_END
     for _ in 0u64 .. 64 {
         let mut out: Bytes = list.with_capacity(16 * 1500)
@@ -673,7 +673,7 @@ fn sim_receive(
     now: u64,
     wake: u64,
     mut events: List[quic.Event],
-) waits {
+) {
     let mut data: Bytes = list.with_capacity(64 * 1536)
     let mut packets: List[UdpPacket] = list.with_capacity(64)
     match host.udp_recv(mut socket, mut data, mut packets, At(clock, order.max(wake, now + 1))) {
@@ -705,7 +705,7 @@ fn sim_receive(
 
 /// The client uploads REBIND_BYTES on one stream and reads the server's echo; once half
 /// the echo is back it sends and receives only on its spare socket, on another IP.
-fn rebind_client(take plan: MovingEnd) -> RebindClient waits {
+fn rebind_client(take plan: MovingEnd) -> RebindClient {
     let MovingEnd(clock, socket: take given, spare: take other) = take plan
     let mut socket = take given
     let mut spare = take other
@@ -779,7 +779,7 @@ fn rebind_client(take plan: MovingEnd) -> RebindClient waits {
 }
 
 /// The server echoes the stream back and samples its path around each round of polls.
-fn rebind_server(take plan: RebindEnd) -> RebindServer waits {
+fn rebind_server(take plan: RebindEnd) -> RebindServer {
     let RebindEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result
@@ -868,7 +868,7 @@ fn rebind_server(take plan: RebindEnd) -> RebindServer waits {
 /// The client's NAT moves its outside port once, at its 41st datagram (each datagram
 /// from the opened client socket draws one rebind word; 0 rebinds, the largest keeps);
 /// halfway through the echo the client moves to a socket bound on another IP.
-fn port_rebind(tasks: Tasks) waits {
+fn port_rebind(tasks: Tasks) {
     let mut words: List[u64] = list.with_capacity(20001)
     for _ in 0u64 .. 40 {
         list.push(mut words, 0xffffffffffffffff)
@@ -985,7 +985,7 @@ fn port_rebind(tasks: Tasks) waits {
 /// resets (or keeps) its congestion state on the wrong kind of change.
 /// oracle: RFC 9000 §8.2, §9.3 and §9.4, RFC 9002 §6.2.2 and §7.2.
 @test
-fn rebind_validates_new_path(tasks: Tasks) -> Result[(), ()] waits {
+fn rebind_validates_new_path(tasks: Tasks) -> Result[(), ()] {
     address_change()
     port_rebind(tasks)
     Ok(())

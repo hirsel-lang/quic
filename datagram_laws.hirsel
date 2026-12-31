@@ -146,7 +146,7 @@ fn numbered(id: u64) -> Bytes {
 
 /// The client offers DATAGRAMS numbered datagrams, keeping DATAGRAM_QUEUE queued, and
 /// samples its bytes in flight and congestion window after every round.
-fn datagram_client(take plan: DatagramEnd) -> DatagramSender waits {
+fn datagram_client(take plan: DatagramEnd) -> DatagramSender {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(39), datagram_limits(), list.new()))
@@ -237,7 +237,7 @@ fn datagram_client(take plan: DatagramEnd) -> DatagramSender waits {
 }
 
 /// The server counts each numbered datagram it is handed, once or more.
-fn datagram_server(take plan: DatagramEnd) -> DatagramReceiver waits {
+fn datagram_server(take plan: DatagramEnd) -> DatagramReceiver {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result
@@ -296,7 +296,7 @@ fn datagram_server(take plan: DatagramEnd) -> DatagramReceiver waits {
 /// and a lost one is not retransmitted. Each numbered datagram is committed once or
 /// expired (QUIC-6), so committed + expired is exactly the number offered.
 @test
-fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] waits {
+fn datagram_never_retransmitted(tasks: Tasks) -> Result[(), ()] {
     let script = std.sim.world.Script(tail: Some(15), streams: list.new())
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 10 * MS
@@ -398,7 +398,7 @@ fn filled(len: u64) -> quic.FramedSlice {
 
 /// The client offers one byte over MTU_PAYLOAD, then MTU_PAYLOAD, each round until the
 /// second is admitted.
-fn mtu_client(take plan: DatagramEnd) -> MtuSender waits {
+fn mtu_client(take plan: DatagramEnd) -> MtuSender {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(41), mtu_limits(), list.new()))
@@ -462,7 +462,7 @@ fn mtu_client(take plan: DatagramEnd) -> MtuSender waits {
     take trace
 }
 
-fn mtu_server(take plan: DatagramEnd) -> u64 waits {
+fn mtu_server(take plan: DatagramEnd) -> u64 {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result
@@ -495,7 +495,7 @@ fn mtu_server(take plan: DatagramEnd) -> u64 waits {
 /// here 1,496 bytes set by the test's sockets; less the RFC 9000 §17.3.1 1-RTT header, the
 /// RFC 9001 §5.3 16-byte tag and the RFC 9221 §4 DATAGRAM framing, worked by hand.
 @test
-fn path_mtu_fills_admitted_size(tasks: Tasks) -> Result[(), ()] waits {
+fn path_mtu_fills_admitted_size(tasks: Tasks) -> Result[(), ()] {
     let script = std.sim.world.Script(tail: Some(17), streams: list.new())
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 10 * MS
@@ -574,7 +574,7 @@ fn oversize_limits() -> quic.EndpointConfig {
 
 /// Dials REFUSED_PEER and the server, then queues one numbered datagram for the server before
 /// each drive.
-fn refused_client(take plan: DatagramEnd) -> u64 waits {
+fn refused_client(take plan: DatagramEnd) -> u64 {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(44), oversize_limits(), list.new()))
@@ -621,7 +621,7 @@ fn refused_client(take plan: DatagramEnd) -> u64 waits {
     sent
 }
 
-fn refused_server(take plan: DatagramEnd) -> List[u64] waits {
+fn refused_server(take plan: DatagramEnd) -> List[u64] {
     let DatagramEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result
@@ -652,7 +652,7 @@ fn refused_server(take plan: DatagramEnd) -> List[u64] waits {
 /// oracle: RFC 9000 §14.4: a refused probe is a lost probe. The network here drops nothing,
 /// so every datagram for the peer that can be reached arrives once.
 @test
-fn a_refused_datagram_costs_only_itself(tasks: Tasks) -> Result[(), ()] waits {
+fn a_refused_datagram_costs_only_itself(tasks: Tasks) -> Result[(), ()] {
     let script = std.sim.world.Script(tail: Some(17), streams: list.new())
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 10 * MS

@@ -25,7 +25,7 @@ fn bbr_test_transport() -> quic.TransportConfig {
     take t
 }
 
-fn bbr_test_send(mut socket: UdpSocket, to: Addr, wire: Bytes, ecn: u8) waits {
+fn bbr_test_send(mut socket: UdpSocket, to: Addr, wire: Bytes, ecn: u8) {
     let tx: List[UdpTx] = [UdpTx(to, at: 0, len: list.len(wire), ecn, dscp: 0)]
     if result.unwrap(host.udp_send(mut socket, wire, tx, Never)) != 1 {
         fail("bottleneck datagram did not leave")
@@ -39,7 +39,7 @@ type Relayed: key {
     bytes: u64
 }
 
-fn bbr_relay(take plan: BbrTestEnd) -> Relayed waits {
+fn bbr_relay(take plan: BbrTestEnd) -> Relayed {
     let BbrTestEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut depart = 0u64
@@ -103,7 +103,7 @@ fn bbr_relay(take plan: BbrTestEnd) -> Relayed waits {
     }
 }
 
-fn bbr_test_client(take plan: BbrTestEnd) -> () waits {
+fn bbr_test_client(take plan: BbrTestEnd) -> () {
     let BbrTestEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result.unwrap(quic.endpoint(provide.random(50), endpoint_config(), list.new()))
@@ -133,7 +133,7 @@ fn bbr_test_client(take plan: BbrTestEnd) -> () waits {
     }
 }
 
-fn bbr_test_server(take plan: BbrTestEnd) -> u64 waits {
+fn bbr_test_server(take plan: BbrTestEnd) -> u64 {
     let BbrTestEnd(clock, socket: take given) = take plan
     let mut socket = take given
     let mut e = result
@@ -174,7 +174,7 @@ fn bbr_test_server(take plan: BbrTestEnd) -> u64 waits {
 /// Four sim.udp hops of 10 ms give a 40,000-byte BDP, before serialization.
 /// Delivered application bytes after startup must reach 90% of the wire rate.
 @test
-fn bbr2_fills_simulated_bottleneck(tasks: Tasks) -> Result[(), ()] waits {
+fn bbr2_fills_simulated_bottleneck(tasks: Tasks) -> Result[(), ()] {
     let mut config = std.sim.udp.defaults()
     config.delay_ns = BBR_HOP
     let (vnet, take port) = provide.net(bytes 1048576)
@@ -246,7 +246,7 @@ fn bbr_opening_flight(start: u64, at: u64, overlap: bool) {
 }
 
 @test
-fn bbr_starts_at_the_first_flight(clock: Clock) -> Result[(), ()] waits {
+fn bbr_starts_at_the_first_flight(clock: Clock) -> Result[(), ()] {
     let start = host.mono_ns(clock)
     host.sleep_until(clock, start + 40 * MS)
     let at = host.mono_ns(clock)

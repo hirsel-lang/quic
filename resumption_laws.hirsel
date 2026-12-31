@@ -436,7 +436,7 @@ fn send_ticket_flight(
     to: Addr,
     clock: Clock,
     early_only: bool,
-) waits {
+) {
     let mut tx: List[UdpTx] = list.with_capacity(list.len(f.packets))
     for p in f.packets {
         if let Transmit(at: at, len: len, ..) = p {
@@ -472,7 +472,7 @@ fn simulated_first_flights(
     mut other: quic.Endpoint,
     mut issuer_events: List[quic.Event],
     mut other_events: List[quic.Event],
-) waits {
+) {
     let (take world, clock) = std.sim.world.new(73, 100 * MS, KEY_EPOCH)
     let mut config = std.sim.udp.defaults()
     config.delay_ns = 2 * MS
@@ -542,7 +542,7 @@ fn receive_sim_flight(
     mut e: quic.Endpoint,
     clock: Clock,
     mut events: List[quic.Event],
-) -> u64 waits {
+) -> u64 {
     let mut wire: Bytes = list.with_capacity(16000)
     let mut packets: List[UdpPacket] = list.with_capacity(8)
     let n = result.unwrap(host.udp_recv(mut socket, mut wire, mut packets, At(clock, 200 * MS)))
@@ -698,7 +698,7 @@ fn accepted_early_data_is_acknowledged_once(random: Random) -> Result[(), ()] {
 }
 
 @test
-fn zero_rtt_replay_is_issuer_local(tasks: Tasks, random: Random) -> Result[(), ()] waits {
+fn zero_rtt_replay_is_issuer_local(tasks: Tasks, random: Random) -> Result[(), ()] {
     let key = result.unwrap(secret.ticket_key(random))
     let (wall_time, take start) = provide.clock(0, KEY_EPOCH)
     let mut timer = take start
