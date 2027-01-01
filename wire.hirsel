@@ -28,14 +28,20 @@ pub type CodecError =
 
 pub const MAX_VARINT: u64 = 0x3fffffffffffffff
 
-fn cursor(input: Bytes, at: u64, end: u64) -> Result[bitpack.Cursor, CodecError] in input noalloc {
-    Ok(bitpack.cursor(input, at, end) ?=> |_| Bounds)
+fn check_window(input: Bytes, at: u64, end: u64) -> Result[(), CodecError] noalloc {
+    if at > end || end > list.len(input) {
+        return Error(Bounds)
+    }
+    Ok(())
 }
 
-fn take_span(mut c: bitpack.Cursor, len: u64) -> Result[Span, CodecError] noalloc {
-    let at = bitpack.position(c)
-    let _ = bitpack.subreader(mut c, len) ?=> |_| Truncated
-    Ok(Span(at: at, len: len))
+fn take_span(mut at: u64, end: u64, len: u64) -> Result[Span, CodecError] noalloc {
+    if len > end - at {
+        return Error(Truncated)
+    }
+    let start = at
+    at += len
+    Ok(Span(at: start, len: len))
 }
 
 /// The minimal encoded width for a value in the RFC 9000 §16 range.
@@ -61,28 +67,48 @@ pub fn varint_wire_len(first: u8) -> u64 noalloc {
 /// If the tail is truncated, only the leading byte is consumed.
 pub fn take_varint(mut c: bitpack.Cursor) -> Result[u64, CodecError] noalloc {
     let first: u8 = bitpack.take_be(mut c) ?=> |_| Truncated
-    let high: u64 = int.widen(first & 0x3f)
     if first < 64 {
-        return Ok(high)
+        return Ok(int.widen(first))
     }
     let tail = bitpack.take_bytes(mut c, varint_wire_len(first) - 1) ?=> |_| Truncated
+    Ok(varint_tail(first, tail, 0))
+}
+
+fn varint_tail(first: u8, input: Bytes, at: u64) -> u64 noalloc {
+    let high: u64 = int.widen(first & 0x3f)
     if first < 128 {
-        return Ok((high << 8) | int.widen(tail[0]))
+        return (high << 8) | int.widen(input[at])
     }
     if first < 192 {
-        let low: u16 = list.word_be(tail, 1)
-        return Ok((high << 24) | (int.widen(tail[0]) << 16) | int.widen(low))
+        let low: u16 = list.word_be(input, at + 1)
+        return (high << 24) | (int.widen(input[at]) << 16) | int.widen(low)
     }
-    let middle: u32 = list.word_be(tail, 0)
-    let low: u32 = list.word_be(tail, 3)
-    Ok((high << 56) | (int.widen(middle) << 24) | int.widen(low & 0xffffff))
+    let middle: u32 = list.word_be(input, at)
+    let low: u32 = list.word_be(input, at + 3)
+    (high << 56) | (int.widen(middle) << 24) | int.widen(low & 0xffffff)
+}
+
+fn wire_varint(input: Bytes, mut at: u64) -> Result[u64, CodecError] noalloc {
+    let start = at
+    if start == list.len(input) {
+        return Error(Truncated)
+    }
+    let first = input[start]
+    if first < 64 {
+        at += 1
+        return Ok(int.widen(first))
+    }
+    let width = varint_wire_len(first)
+    if width > list.len(input) - start {
+        return Error(Truncated)
+    }
+    at += width
+    Ok(varint_tail(first, input, start + 1))
 }
 
 pub fn read_varint(input: Bytes, mut at: u64, end: u64) -> Result[u64, CodecError] noalloc {
-    let mut c = cursor(input, at, end)?
-    let n = take_varint(mut c)?
-    at = bitpack.position(c)
-    Ok(n)
+    check_window(input, at, end)?
+    wire_varint(list.slice(input, 0, end), mut at)
 }
 
 /// Appends the low `size` bytes of n, for a size of 1, 2, 3, 4 or 8, where `out` has room.

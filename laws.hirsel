@@ -8,6 +8,39 @@ fn varint_vector(wire: Bytes, canonical: Bytes, expected: u64) {
     if decoded != expected || at != list.len(wire) {
         fail("RFC 9000 varint decode")
     }
+    let mut packet = b"x\x10"
+    list.append(mut packet, wire)
+    list.push(mut packet, 0x01)
+    let stop = 2 + list.len(wire)
+    for end in 2u64 ..= stop {
+        let Ok(take c) = bitpack.cursor(packet, 2, end) else {
+            fail("valid varint window")
+        }
+        let mut reader = take c
+        let mut pos = 2u64
+        let mut frames = result.unwrap(codec.frames(packet, span(1, end - 1), OneRtt, 0))
+        if end == stop {
+            assert(result.unwrap(codec.take_varint(mut reader)) == expected)
+            assert(bitpack.position(reader) == stop)
+            assert(result.unwrap(codec.read_varint(packet, mut pos, end)) == expected)
+            assert(pos == stop)
+            assert(result.unwrap(read_frame(mut frames, packet)) == Some(MaxData(expected)))
+            assert(result.unwrap(read_frame(mut frames, packet)) == None)
+        } else {
+            let Error(Truncated) = codec.take_varint(mut reader) else {
+                fail("cursor read the tail past its bound")
+            }
+            assert(bitpack.position(reader) == order.min(3u64, end))
+            let Error(Truncated) = codec.read_varint(packet, mut pos, end) else {
+                fail("varint read the tail past the packet")
+            }
+            assert(pos == 2)
+            let Error(FrameEncodingError(0x10)) = read_frame(mut frames, packet) else {
+                fail("MAX_DATA used bytes past the frame boundary")
+            }
+            assert(codec.frame_position(frames) == (1, end))
+        }
+    }
     let mut out: Bytes = list.with_capacity(8)
     result.unwrap(codec.write_varint(mut out, expected))
     if out != canonical {
@@ -106,6 +139,21 @@ fn check_headers() {
     list.append(mut packet, short)
     list.append(mut packet, cipher18)
     list.push(mut packet, 0xff)
+    for end in 1u64 .. 35 {
+        let mut pos = 1u64
+        let Error(Truncated) = codec.read_header(packet, mut pos, end, 1) else {
+            fail("Initial read a field past its datagram")
+        }
+        assert(pos == 1)
+    }
+    for end in 66u64 .. 68 {
+        let mut pos = 64u64
+        let partial = result.unwrap(codec.read_header(packet, mut pos, end, 1))
+        assert(pos == end)
+        let Error(Truncated) = codec.read_open_header(packet, partial) else {
+            fail("short header read a packet number past its body")
+        }
+    }
     let mut at = 1u64
     let first = result.unwrap(codec.read_header(packet, mut at, 86, 1))
     if first.kind != Initial

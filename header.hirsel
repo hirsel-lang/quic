@@ -31,10 +31,27 @@ pub type OpenHeader {
     key_phase: bool
 }
 
-fn connection_id(mut c: bitpack.Cursor) -> Result[Span, CodecError] noalloc {
-    let octet: u8 = bitpack.take_be(mut c) ?=> |_| Truncated
-    let len: u64 = int.widen(octet)
-    take_span(mut c, len)
+fn connection_id(input: Bytes, mut pos: u64) -> Result[Span, CodecError] noalloc {
+    if pos == list.len(input) {
+        return Error(Truncated)
+    }
+    let len: u64 = int.widen(input[pos])
+    pos += 1
+    take_span(mut pos, list.len(input), len)
+}
+
+fn check_v1_header(
+    first: u8,
+    destination_len: u64,
+    source_len: u64,
+) -> Result[(), CodecError] noalloc {
+    if (first & 0x40) == 0 {
+        return Error(FixedBit)
+    }
+    if destination_len > 20 || source_len > 20 {
+        return Error(ConnectionIdLength)
+    }
+    Ok(())
 }
 
 /// Walk a datagram using its absolute end. The Long Header Length bounds each protected
@@ -47,73 +64,81 @@ pub fn read_header(
     short_cid_len: u8,
 ) -> Result[Header, CodecError] noalloc {
     let start = at
-    let mut c = cursor(input, at, end)?
-    let first: u8 = bitpack.take_be(mut c) ?=> |_| Truncated
-    let mut version = 1u32
-    let mut kind = OneRtt
-    let mut source = Span(at: bitpack.position(c), len: 0)
-    let mut token = source
-    let destination = if (first & 0x80) == 0 {
-        take_span(mut c, int.widen(short_cid_len))?
-    } else {
-        version = bitpack.take_be(mut c) ?=> |_| Truncated
-        let id = connection_id(mut c)?
-        source = connection_id(mut c)?
-        kind = if version == 0 {
-            Negotiation
-        } else if version != 1 {
-            OtherVersion
-        } else {
-            match (first >> 4) & 3 {
-                0 => Initial,
-                1 => ZeroRtt,
-                2 => Handshake,
-                _ => Retry,
-            }
-        }
-        id
+    check_window(input, start, end)?
+    if start == end {
+        return Error(Truncated)
     }
+    let wire = list.slice(input, 0, end)
+    let first = wire[start]
+    let mut pos = start + 1
+    let empty = Span(at: pos, len: 0)
+    if (first & 0x80) == 0 {
+        let destination = take_span(mut pos, end, int.widen(short_cid_len))?
+        at = end
+        check_v1_header(first, destination.len, 0)?
+        return Ok(Header(
+            kind: OneRtt,
+            version: 1,
+            first: first,
+            packet: Span(at: start, len: end - start),
+            destination: destination,
+            source: empty,
+            token: empty,
+            body: Span(at: pos, len: end - pos),
+        ))
+    }
+    if end - pos < 4 {
+        return Error(Truncated)
+    }
+    let version: u32 = list.word_be(wire, pos)
+    pos += 4
+    let destination = connection_id(wire, mut pos)?
+    let source = connection_id(wire, mut pos)?
+    let kind = if version == 0 {
+        Negotiation
+    } else if version != 1 {
+        OtherVersion
+    } else {
+        match (first >> 4) & 3 {
+            0 => Initial,
+            1 => ZeroRtt,
+            2 => Handshake,
+            _ => Retry,
+        }
+    }
+    let mut token = empty
     let body = match kind {
-        _ if kind == Initial || kind == ZeroRtt || kind == Handshake => {
+        Initial | ZeroRtt | Handshake => {
             if kind == Initial {
-                let len = take_varint(mut c)?
-                token = take_span(mut c, len)?
+                let len = wire_varint(wire, mut pos)?
+                token = take_span(mut pos, end, len)?
             }
-            let len = take_varint(mut c)?
-            take_span(mut c, len)?
+            let len = wire_varint(wire, mut pos)?
+            take_span(mut pos, end, len)?
         },
         Retry => {
             at = end
-            if end - bitpack.position(c) <= 16 {
+            if end - pos <= 16 {
                 return Error(RetryToken)
             }
-            let len = end - bitpack.position(c) - 16
-            token = take_span(mut c, len)?
-            take_span(mut c, 16)?
+            token = Span(at: pos, len: end - pos - 16)
+            pos = end
+            Span(at: end - 16, len: 16)
         },
-        codec.Initial
-            | codec.ZeroRtt
-            | codec.Handshake
-            | codec.OneRtt
-            | codec.Negotiation
-            | codec.OtherVersion => {
-            let len = end - bitpack.position(c)
-            take_span(mut c, len)?
+        codec.OneRtt | codec.Negotiation | codec.OtherVersion => {
+            let rest = Span(at: pos, len: end - pos)
+            pos = end
+            rest
         },
     }
-    at = bitpack.position(c)
+    at = pos
     if kind == Negotiation {
         if body.len == 0 || body.len % 4 != 0 {
             return Error(VersionList)
         }
     } else if kind != OtherVersion {
         // Version Negotiation's Unused field is ignored. The fixed bit is a v1 rule.
-        if (first & 0x40) == 0 {
-            return Error(FixedBit)
-        }
-        if destination.len > 20 || source.len > 20 {
-            return Error(ConnectionIdLength)
-        }
+        check_v1_header(first, destination.len, source.len)?
     }
     Ok(Header(
         kind: kind,
@@ -137,7 +162,7 @@ pub fn read_first_header(
     short_cid_len: u8,
     server: bool,
 ) -> Result[Header, CodecError] noalloc {
-    let _ = cursor(input, at, end)?
+    check_window(input, at, end)?
     let len = end - at
     if len < 21 {
         return Error(DatagramTooShort)
@@ -165,8 +190,9 @@ pub fn read_coalesced_header(
     short_cid_len: u8,
     first_destination: Span,
 ) -> Result[Header, CodecError] noalloc {
-    let mut first = cursor(input, first_destination.at, at)?
-    let original = take_span(mut first, first_destination.len)?
+    let mut first_end = first_destination.at
+    check_window(input, first_end, at)?
+    let original = take_span(mut first_end, at, first_destination.len)?
     let h = read_header(input, mut at, end, short_cid_len)?
     if !numbered(h.kind) {
         return Error(CoalescedUnnumbered)
@@ -175,7 +201,7 @@ pub fn read_coalesced_header(
     if id.len != original.len
         || list.compare_bytes(
             list.slice(input, id.at, id.at + id.len),
-            list.slice(input, original.at, bitpack.position(first)),
+            list.slice(input, original.at, first_end),
         )
             != Equal {
         return Error(CoalescedDestination)
@@ -213,23 +239,18 @@ pub fn read_open_header(input: Bytes, h: Header) -> Result[OpenHeader, CodecErro
     let first = input[h.packet.at]
     let size = (first & 3) + 1
     let end = h.body.at + h.body.len
-    let mut c = cursor(input, h.body.at, end)?
-    let n: u64 = match size {
-        1 => {
-            let word: u8 = bitpack.take_be(mut c) ?=> |_| Truncated
-            int.widen(word)
-        },
-        2 => {
-            let word: u16 = bitpack.take_be(mut c) ?=> |_| Truncated
-            int.widen(word)
-        },
-        3 => int.widen(bitpack.take_u24_be(mut c) ?=> |_| Truncated),
-        _ => {
-            let word: u32 = bitpack.take_be(mut c) ?=> |_| Truncated
-            int.widen(word)
-        },
+    let width: u64 = int.widen(size)
+    if width > h.body.len {
+        return Error(Truncated)
     }
-    let payload_at = bitpack.position(c)
+    let start = h.body.at
+    let n: u64 = match size {
+        1 => int.widen(input[start]),
+        2 => int.widen(list.word_be::[u16](input, start)),
+        3 => (int.widen(input[start]) << 16) | int.widen(list.word_be::[u16](input, start + 1)),
+        _ => int.widen(list.word_be::[u32](input, start)),
+    }
+    let payload_at = start + width
     let short = h.kind == OneRtt
     Ok(OpenHeader(
         number: Number(truncated: n, size: size),
