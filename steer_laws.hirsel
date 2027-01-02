@@ -616,11 +616,7 @@ fn native_exchange(
 /// NET-16 and RFC 9000 §§5.1, 9 and 10.2.2. Both connections use the same pair of
 /// source ports, so steering on the address tuple alone cannot pass.
 @test
-fn steer_units_keep_owner_through_drain(
-    n: Net,
-    clock: Clock,
-    tasks: Tasks,
-) -> Result[(), ()] {
+fn steer_units_keep_owner_through_drain(n: Net, clock: Clock, tasks: Tasks) -> Result[(), ()] {
     let mut sockets: List[UdpSocket] = list.with_capacity(2)
     let server = result
         .unwrap(host.udp_bind_group(n, std.net.localhost(0), sim_socket(), 2, Quic, mut sockets))

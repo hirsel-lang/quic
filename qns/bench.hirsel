@@ -284,14 +284,7 @@ fn trial(
     Sample(handshake: handshake, elapsed: end - sent, finishes: take finishes, ticket: take saved)
 }
 
-fn bench(
-    a: Args,
-    n: Net,
-    clock: Clock,
-    r: Random,
-    out: Stdout,
-    kind: String,
-) -> Result[(), Exit] {
+fn bench(a: Args, n: Net, clock: Clock, r: Random, out: Stdout, kind: String) -> Result[(), Exit] {
     let pin = argument(a, 2)
     let warmup: u64 = result.unwrap(int.parse(argument(a, 3)))
     let repeats: u64 = result.unwrap(int.parse(argument(a, 4)))

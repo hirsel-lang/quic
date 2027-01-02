@@ -23,8 +23,13 @@ jobs:
       seed: bootstrap-de549aea
       seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
       package-store: vendor
+      paths: |-
+        .
+        interop
+        qns
+        qns/verdict
       tests: |-
-        . --grant Tasks --grant Random --grant Clock --grant Net
+        .
       required: |-
         hirsel.ai/quic@4/laws/bbr_starts_at_the_first_flight
         hirsel.ai/quic@4/laws/fresh_streams_cannot_monopolize_packets
@@ -205,13 +210,13 @@ jobs:
         hirsel.ai/quic@4/laws/transport_parameters_and_packet_header_fuzz_oracle
         hirsel.ai/quic@4/laws/stream_reassembly_flow_control_and_space_oracle
         hirsel.ai/quic@4/laws/loss_recovery_and_ecn_fuzz_oracle
-      floors: '{". --grant Tasks --grant Random --grant Clock --grant Net":168}'
+      floors: '{".":168}'
       corpus: |-
-        . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@4/laws/rfc9000_final_size_traces
-        . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@4/laws/reviewed_crypto_stream
-        . --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@4/laws/rfc9001_client_initial_parses
+        . --exact hirsel.ai/quic@4/laws/rfc9000_final_size_traces
+        . --exact hirsel.ai/quic@4/laws/reviewed_crypto_stream
+        . --exact hirsel.ai/quic@4/laws/rfc9001_client_initial_parses
       corpus-required: |-
         hirsel.ai/quic@4/laws/rfc9000_final_size_traces
         hirsel.ai/quic@4/laws/reviewed_crypto_stream
         hirsel.ai/quic@4/laws/rfc9001_client_initial_parses
-      corpus-floors: '{". --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@4/laws/rfc9000_final_size_traces":1,". --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@4/laws/reviewed_crypto_stream":1,". --grant Tasks --grant Random --grant Clock --grant Net --exact hirsel.ai/quic@4/laws/rfc9001_client_initial_parses":1}'
+      corpus-floors: '{". --exact hirsel.ai/quic@4/laws/rfc9000_final_size_traces":1,". --exact hirsel.ai/quic@4/laws/reviewed_crypto_stream":1,". --exact hirsel.ai/quic@4/laws/rfc9001_client_initial_parses":1}'

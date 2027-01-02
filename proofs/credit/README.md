@@ -24,7 +24,7 @@ The last section proves that four broken versions fail the laws the proof uses: 
 
 ## Run it
 
-`.github/workflows/proofs.yml` runs this proof alongside the TLA+ specs in `proofs/`. To run it locally after changing `credit.hirsel` or a caller of it, from the package root set `HL` to a matching Hirsel source checkout, `HIRSEL` to its compiler and `WORK` to an empty directory, all absolute. Lean's version is in `$HL/tools/lean/lean-toolchain`.
+`Conservation.lean` was written against the legacy `hirsel lean extract` command and the `ab12d5dd` Lean prelude, which were removed in `bootstrap-de549aea` (superseded by `@prove` and `hirsel prove`). `.github/workflows/proofs.yml` runs the TLA+ model checks in `proofs/` while `Conservation.lean` awaits migration to `@prove`.
 
 ```sh
 cp "$HL"/tools/lean/{Hirsel.lean,Store.lean,lean-toolchain} proofs/credit/Conservation.lean "$WORK"

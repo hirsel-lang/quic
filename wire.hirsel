@@ -63,6 +63,12 @@ pub fn varint_wire_len(first: u8) -> u64 noalloc {
     1u64 << shift
 }
 
+fn decode_varint_bytes(input: Bytes) -> Result[u64, CodecError] noalloc {
+    let mut cur = std.cursor.new(input)
+    let value = std.cursor.quic_varint(mut cur) ?=> |_| Truncated
+    Ok(value)
+}
+
 /// Takes an RFC 9000 §16 varint from a bounded cursor.
 /// If the tail is truncated, only the leading byte is consumed.
 pub fn take_varint(mut c: bitpack.Cursor) -> Result[u64, CodecError] noalloc {
@@ -70,45 +76,26 @@ pub fn take_varint(mut c: bitpack.Cursor) -> Result[u64, CodecError] noalloc {
     if first < 64 {
         return Ok(int.widen(first))
     }
-    let tail = bitpack.take_bytes(mut c, varint_wire_len(first) - 1) ?=> |_| Truncated
-    Ok(varint_tail(first, tail, 0))
-}
-
-fn varint_tail(first: u8, input: Bytes, at: u64) -> u64 noalloc {
-    let high: u64 = int.widen(first & 0x3f)
-    if first < 128 {
-        return (high << 8) | int.widen(input[at])
+    let width = varint_wire_len(first)
+    let tail = bitpack.take_bytes(mut c, width - 1) ?=> |_| Truncated
+    let mut raw: Inline[u8, 8] = [0; 8]
+    raw[0] = first
+    for i in 0u64 .. width - 1 {
+        raw[i + 1] = tail[i]
     }
-    if first < 192 {
-        let low: u16 = list.word_be(input, at + 1)
-        return (high << 24) | (int.widen(input[at]) << 16) | int.widen(low)
-    }
-    let middle: u32 = list.word_be(input, at)
-    let low: u32 = list.word_be(input, at + 3)
-    (high << 56) | (int.widen(middle) << 24) | int.widen(low & 0xffffff)
+    decode_varint_bytes(bytebuf.view_inline(raw, 0, width))
 }
 
 fn wire_varint(input: Bytes, mut at: u64) -> Result[u64, CodecError] noalloc {
-    let start = at
-    if start == list.len(input) {
-        return Error(Truncated)
-    }
-    let first = input[start]
-    if first < 64 {
-        at += 1
-        return Ok(int.widen(first))
-    }
-    let width = varint_wire_len(first)
-    if width > list.len(input) - start {
-        return Error(Truncated)
-    }
-    at += width
-    Ok(varint_tail(first, input, start + 1))
+    read_varint(input, mut at, list.len(input))
 }
 
 pub fn read_varint(input: Bytes, mut at: u64, end: u64) -> Result[u64, CodecError] noalloc {
-    check_window(input, at, end)?
-    wire_varint(list.slice(input, 0, end), mut at)
+    let mut cur = std.cursor.over(input, at, end) ?=> |_| Bounds
+    let start = std.cursor.remaining(cur)
+    let value = std.cursor.quic_varint(mut cur) ?=> |_| Truncated
+    at += start - std.cursor.remaining(cur)
+    Ok(value)
 }
 
 /// Appends the low `size` bytes of n, for a size of 1, 2, 3, 4 or 8, where `out` has room.
@@ -153,7 +140,18 @@ pub fn write_varint(mut out: Bytes, n: u64) -> Result[(), CodecError] noalloc {
         return Error(VarintOverflow)
     }
     let size = varint_len(n)
-    roomy(put_uint(mut out, tagged_varint(n, size), size))
+    match bytebuf.within(
+        mut out,
+        size,
+        scoped fn(mut t: bytebuf.Tail) -> Result[(), bytebuf.VarintError] noalloc {
+            let _ = bytebuf.put_quic_varint(t, n)?
+            Ok(())
+        },
+    ) {
+        Ok(()) => Ok(()),
+        Error(ShortBuffer) => Error(Bounds),
+        Error(Refused(_)) => Error(VarintOverflow),
+    }
 }
 
 /// Appends a minimal varint and grows `out` for it. Raises on overflow or allocation failure.
@@ -165,7 +163,7 @@ pub fn append_varint(mut out: Bytes, n: u64) {
     if list.capacity(out) - list.len(out) < size {
         list.reserve(mut out, order.max(size, list.len(out)))
     }
-    let _ = put_uint(mut out, tagged_varint(n, size), size)
+    let _ = write_varint(mut out, n)
 }
 
 pkg fn tagged_varint(n: u64, size: u64) -> u64 noalloc {
